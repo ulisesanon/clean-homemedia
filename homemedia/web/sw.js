@@ -2,7 +2,7 @@
 // "Can't reach homemedia") even when the server is unreachable.
 // Always tries the network first, so updates show up straight away.
 // Never stores anything from /api (your library, videos, logins).
-const CACHE = 'homemedia-shell-v1';
+const CACHE = 'homemedia-shell-v2';
 const SHELL = [
   './', 'index.html', 'theme.css', 'app.css', 'manifest.webmanifest',
   'vendor/preact-htm.js',

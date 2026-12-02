@@ -115,6 +115,11 @@ button.avatar:active { transform: scale(0.94); }
 .row-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 0 var(--gutter) 12px; }
 .row-head.pad { padding-left: max(var(--gutter), env(safe-area-inset-left)); }
 .row-head h2 { font-size: 1.25rem; }
+@media (min-width: 700px) {
+  .row-head h2 { font-size: 1.5rem; }
+  .row { margin-top: 40px; }
+  .hscroll:not(.chips) { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 64px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 64px), transparent); }
+}
 .row-link { color: var(--accent); font-weight: 500; font-size: 0.875rem; min-height: var(--tap); display: inline-flex; align-items: center; margin: -12px 0; }
 
 /* ---- Posters ------------------------------------------------------------------ */
@@ -122,15 +127,24 @@ button.avatar:active { transform: scale(0.94); }
 .poster-frame {
   position: relative; aspect-ratio: 2 / 3; border-radius: var(--radius-poster); overflow: hidden;
   background: var(--block-bg); color: var(--block-fg);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
   transition: transform var(--speed) var(--ease), box-shadow var(--speed);
 }
 .poster:active .poster-frame { transform: scale(0.97); }
-@media (hover: hover) { .poster:hover .poster-frame { transform: translateY(-3px); box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45); } }
+@media (hover: hover) { .poster:hover .poster-frame { transform: translateY(-4px); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12), 0 14px 30px rgba(0, 0, 0, 0.5); } }
 .poster-frame .art { width: 100%; height: 100%; object-fit: cover; }
-.poster-block { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between; padding: 10px; }
+.poster-block { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between; padding: 11px 11px 12px; }
+/* Soft light from the top and a little depth at the bottom, so colour blocks read as posters */
+.poster-block::before, .tile-block::before, .hero-block::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background:
+    radial-gradient(140% 70% at 0% 0%, rgba(255, 255, 255, 0.16), transparent 55%),
+    linear-gradient(to bottom, transparent 55%, rgba(0, 0, 0, 0.18));
+}
+.poster-block > * { position: relative; }
+.poster-block .poster-title::before { content: ""; display: block; width: 22px; height: 2px; background: currentColor; opacity: 0.7; margin-bottom: 8px; }
 .poster-year { font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
-.poster-title { font-family: var(--font-heading); font-weight: 700; font-size: 1.0625rem; line-height: 1.05; overflow-wrap: anywhere; }
+.poster-title { font-family: var(--font-heading); font-weight: 700; font-size: 1.0625rem; line-height: 1.02; letter-spacing: -0.01em; overflow-wrap: anywhere; text-wrap: balance; }
 .poster-badge { display: block; margin-top: 6px; font-size: 0.75rem; font-weight: 600; color: var(--accent); }
 .grid .poster-title { font-size: 0.9375rem; }
 
@@ -148,7 +162,8 @@ button.avatar:active { transform: scale(0.94); }
 .tile-main:active .tile-frame { transform: scale(0.98); }
 .tile-frame .art { width: 100%; height: 100%; object-fit: cover; }
 .tile-block { position: absolute; inset: 0; display: flex; align-items: flex-end; padding: 12px 12px 16px; }
-.tile-block span { font-family: var(--font-heading); font-weight: 700; font-size: 1.25rem; line-height: 1; }
+.tile-block span { position: relative; font-family: var(--font-heading); font-weight: 700; font-size: 1.25rem; line-height: 1; text-wrap: balance; }
+.tile-frame { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06); }
 .tile-play {
   position: absolute; left: 10px; top: 10px; width: 36px; height: 36px; border-radius: 50%;
   background: rgba(14, 15, 18, 0.6); color: var(--text); display: grid; place-items: center; padding-left: 2px;
@@ -165,8 +180,12 @@ button.avatar:active { transform: scale(0.94); }
 
 /* ---- Home ---------------------------------------------------------------------- */
 .home-header {
+  position: sticky; top: 0; z-index: 20;
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: 12px var(--gutter) 14px;
+  margin-top: calc(-1 * max(env(safe-area-inset-top), 12px));
+  padding: calc(max(env(safe-area-inset-top), 12px) + 10px) var(--gutter) 12px;
+  background: linear-gradient(to bottom, rgba(14, 15, 18, 0.92), rgba(14, 15, 18, 0.72));
+  backdrop-filter: saturate(150%) blur(18px); -webkit-backdrop-filter: saturate(150%) blur(18px);
 }
 .home-brand { display: flex; align-items: center; gap: 10px; }
 
@@ -240,6 +259,7 @@ button.avatar:active { transform: scale(0.94); }
 }
 .hero-art .art { width: 100%; height: 100%; object-fit: cover; }
 .hero-block { position: absolute; inset: 0; background: radial-gradient(120% 90% at 70% 20%, var(--block-bg), var(--tint)); }
+.hero-block::after { opacity: 0.6; }
 .hero-shade {
   position: absolute; inset: 0;
   background: linear-gradient(to bottom, rgba(0, 0, 0, 0.35) 0%, transparent 28%, transparent 45%, var(--tint) 100%);
@@ -250,7 +270,7 @@ button.avatar:active { transform: scale(0.94); }
   display: flex; flex-direction: column; align-items: flex-start; gap: 10px;
 }
 .hero-title { width: 100%; }
-.hero-title-text { display: block; font-size: clamp(2.25rem, 10vw, 3.75rem); line-height: 0.95; letter-spacing: -0.01em; overflow-wrap: anywhere; text-wrap: balance; }
+.hero-title-text { text-shadow: 0 2px 24px rgba(0, 0, 0, 0.35); display: block; font-size: clamp(2.25rem, 10vw, 3.75rem); line-height: 0.95; letter-spacing: -0.01em; overflow-wrap: anywhere; text-wrap: balance; }
 .hero-title .title-logo { max-width: min(80%, 420px); max-height: 140px; object-fit: contain; object-position: left bottom; }
 .hero-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 0.875rem; color: var(--text-soft); font-weight: 500; }
 .rating-badge { height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid rgba(243, 241, 236, 0.45); font-size: 0.75rem; font-weight: 600; display: inline-flex; align-items: center; color: var(--text); }
