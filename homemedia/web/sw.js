@@ -3,7 +3,7 @@
 // Always tries the network first, so updates show up straight away.
 // Never stores anything from /api (your library, videos, logins).
 const PREFIX = 'homemedia-shell-';
-const CACHE = PREFIX + 'v5';
+const CACHE = PREFIX + 'v6';
 const SHELL = [
   './', 'index.html', 'theme.css', 'app.css', 'manifest.webmanifest',
   'vendor/preact-htm.js',
@@ -29,7 +29,13 @@ async function isAppFile(url, res) {
 }
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // Same check as below: a start page that isn't the app's is never stored.
+  e.waitUntil(caches.open(CACHE).then((c) => Promise.all(SHELL.map(async (p) => {
+    const req = new Request(new URL(p, self.registration.scope));
+    const res = await fetch(req, { cache: 'no-cache' });
+    if (!res.ok) throw new TypeError(`Couldn't fetch ${p}: ${res.status}`);
+    if (await isAppFile(new URL(req.url), res.clone())) await c.put(req, res);
+  }))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -52,7 +58,7 @@ self.addEventListener('fetch', (e) => {
         }
         return res;
       })
-      .catch(() => caches.match(e.request, { ignoreSearch: true })
+      .catch(() => caches.open(CACHE).then((c) => c.match(e.request, { ignoreSearch: true })) // only homemedia's own copy
         .then((hit) => hit || Response.error())),
   );
 });

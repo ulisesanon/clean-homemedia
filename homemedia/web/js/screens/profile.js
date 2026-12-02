@@ -1,7 +1,7 @@
 // Profile and settings.
 import { html, useState } from '../../vendor/preact-htm.js';
 import { api, forget } from '../api.js';
-import { applySettings, go, setSession, setState, state, toast, useStore } from '../store.js';
+import { applySettings, forgetProfile, go, setSession, setState, state, toast, useStore } from '../store.js';
 import { signedOut } from '../hooks.js';
 import { Avatar, PinPad, Segmented, Toggle } from '../ui.js';
 
@@ -48,6 +48,7 @@ export function ProfileScreen() {
       setPinOpen(false);
       forget();
       setSession(null);
+      forgetProfile(); // tells other open tabs that the Kids login has ended
       go('/who');
     } catch (err) {
       if (err.status === 429) setPinError('Too many tries. Wait a few minutes, then try again.');
