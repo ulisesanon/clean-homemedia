@@ -201,6 +201,28 @@ filter that can only return nothing.
 Without `facets` the app shows only Type, Genre (from `/api/home`) and Sort,
 exactly as in stage 1, and never sends the new parameters.
 
+### P3. Player: audio tracks, up-next queue, credits time
+
+`GET /api/play/{id}` adds three optional fields:
+
+```json
+"audio_tracks": [{"id": "a1", "label": "English", "lang": "en", "detail": "DTS-HD MA 5.1", "default": true},
+                 {"id": "a2", "label": "English · Commentary", "lang": "en", "detail": "AAC 2.0"}],
+"queue": [{"id": "vi…", "title": "S1 E4 · Picnic", "runtime": 540, "still": "/api/art/vi…/still?w=320"}],
+"credits_at": 1260
+```
+
+- `audio_tracks`: what's in the file. The browser does the switching
+  (`video.audioTracks`, Safari, for HLS and multi-audio MP4); this list lets
+  other browsers at least show what's there. One track or missing: no Audio
+  section.
+- `queue`: the next few episodes (up to 3), first one equal to `next`. Missing:
+  the panel's Up next list shows `next` alone.
+- `credits_at`: seconds where the credits start; the Up next card appears
+  there (this is the stage 2 credits marker). Missing: the last 20 seconds.
+
+Subtitle timing and playback speed need nothing from the server.
+
 ## Later stages (shape to be filled in when built)
 
 | Stage | Endpoints |

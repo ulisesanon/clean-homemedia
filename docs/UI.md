@@ -143,10 +143,23 @@ Laid out like a cinema "title card" (owner's reference, Dec 2026):
 
 ### Player (stage 1 basic, stage 2 and 5 extras)
 - Native `<video>` (so AirPlay and Picture in Picture work), custom controls
-  on top: close, title + episode, **AirPlay**, **captions** toggle; −10 s,
-  play/pause (accent, 76 px), +10 s; timeline with times.
-- Stage 2: resume, captions from the server, **Up next** card with an
-  8-second countdown at the credits (Play now / Cancel), autoplay setting.
+  on top: close, title + episode, **AirPlay**, **captions** toggle, **settings**
+  (sliders icon; a small accent mark when speed or subtitle timing is changed);
+  −10 s, play/pause (accent, 76 px), +10 s; timeline with tabular times; the
+  speed ("1.5×") shows above the timeline when it isn't normal.
+- **Settings panel**: a right-hand side panel on iPad/desktop, a bottom sheet
+  on phone, each section in 1px-bordered lists:
+  - **Subtitles**: Off / each language; **Timing** stepper (−/+ 0.25 s, up to
+    ±10 s, "Subtitles later/earlier", Reset). Done in the browser by moving
+    the caption cues.
+  - **Audio**: shown only with 2+ tracks. Switchable where the browser can
+    (Safari); elsewhere the list is shown with a note.
+  - **Speed**: 0.5× · 0.75× · Normal · 1.25× · 1.5× · 2× (`playbackRate`).
+  - **Up next**: the next few episodes (01, 02, 03 with length), tap to play.
+- **Up next card** at the credits (server `credits_at`, else the last 20 s):
+  thumbnail, "Up next in 8", episode name, **Play now** / **Cancel**, an accent
+  line that runs down with the countdown. With Autoplay off it waits for a tap.
+  The countdown pauses while the video is paused.
 - Stage 5: **Skip intro** button (top-right of the video), scrubbing
   preview image above the timeline.
 - Captions use the style chosen in settings (Default / Large / High contrast).

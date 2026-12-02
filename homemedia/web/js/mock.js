@@ -313,8 +313,24 @@ export async function handle(method, fullPath, body, mode) {
     const found = findVideo(parts[1]);
     if (!found) return fail(404, 'not_found', 'That video isn’t in the library.');
     if (found.title.preparing) return fail(409, 'needs_preparing', 'This one is being converted so it plays on iPhone. It should be ready tonight.');
+    // next: the following episode (stage 2 field). audio_tracks, queue and
+    // credits_at are PROPOSED (docs/API.md), so the demo shows them.
+    let next = null, queue = [];
+    if (found.episode) {
+      const eps = found.title.seasons.flatMap((s) => s.episodes.map((e) => ({ s, e })));
+      const i = eps.findIndex((x) => x.e.id === found.episode.id);
+      queue = eps.slice(i + 1, i + 4).map(({ s, e }) => ({ id: e.id, title: `S${s.number} E${e.number} · ${e.title}`, runtime: e.runtime,
+        still: found.title.art ? backdropSvg(found.title.colors.bg, found.title.colors.fg, e.number * 7 + s.number) : null }));
+      next = queue[0] ? { id: queue[0].id, title: queue[0].title } : null;
+    }
+    const audio_tracks = found.title.tech && Number(found.title.tech.audio_channels) >= 5
+      ? [{ id: 'a1', label: 'English', lang: 'en', detail: `${found.title.tech.audio_codec} ${found.title.tech.audio_channels}`, default: true },
+         { id: 'a2', label: 'English · Commentary', lang: 'en', detail: 'AAC 2.0' },
+         { id: 'a3', label: 'Español', lang: 'es', detail: 'AC-3 5.1' }]
+      : null;
     return json(200, { url: 'demo/sample.mp4', type: 'video/mp4', start_at: prog()[parts[1]] ? 8 : 0,
-      captions: [{ label: 'English', lang: 'en', url: 'demo/sample.en.vtt' }], next: null });
+      captions: [{ label: 'English', lang: 'en', url: 'demo/sample.en.vtt' }, { label: 'Español', lang: 'es', url: 'demo/sample.en.vtt' /* demo reuses the English file */ }],
+      next, queue, credits_at: next ? 9 : null, ...(audio_tracks ? { audio_tracks } : {}) });
   }
 
   if (method === 'POST' && path === '/progress') {

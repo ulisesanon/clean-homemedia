@@ -25,6 +25,8 @@ const PATHS = {
   wifiOff: html`<path d="M2 9a16 16 0 0 1 20 0"/><path d="M5.5 12.5a11 11 0 0 1 13 0"/><path d="M9 16a6 6 0 0 1 6 0"/><path d="M12 20h.01"/><path d="M3 3l18 18"/>`,
   film: html`<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 5v14M17 5v14M12 9v6M9 12h6"/>`,
   alert: html`<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/>`,
+  sliders: html`<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>`,
+  minus: html`<path d="M5 12h14"/>`,
   lock: html`<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>`,
 };
 export function Icon({ name, size = 20, class: cls = '', stroke = 2 }) {
