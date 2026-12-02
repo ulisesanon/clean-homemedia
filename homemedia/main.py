@@ -24,6 +24,18 @@ from .videos import VideoScanner
 log = logging.getLogger("homemedia")
 
 
+def split_host(host: str) -> tuple[str, str]:
+    """'box.local:4533' -> ('box.local', '4533'); '[fe80::1]:4533' -> ('[fe80::1]', '4533')."""
+    if host.startswith("["):
+        end = host.find("]")
+        rest = host[end + 1:]
+        return host[: end + 1], rest[1:] if rest.startswith(":") else ""
+    if host.count(":") == 1:
+        name, port = host.split(":")
+        return name, port
+    return host, ""
+
+
 def create_app(cfg: config.Config) -> FastAPI:
     db.init(cfg.db_path)
     scanner = Scanner(cfg.music_dir, cfg.db_path)
@@ -104,6 +116,16 @@ def create_app(cfg: config.Config) -> FastAPI:
         finally:
             conn.close()
         host = request.headers.get("host") or f"{socket.gethostname()}.local:{cfg.port}"
+        # Through `tailscale serve` (HTTPS on a .ts.net address) the apps need
+        # https and port 443, not the plain address and port 4533.
+        hostname, port = split_host(host)
+        secure = (request.headers.get("x-forwarded-proto") == "https" or request.url.scheme == "https"
+                  or hostname.endswith(".ts.net"))
+        if secure:
+            app_url, dav_port, dav_https = f"https://{hostname}", "443", "on"
+        else:
+            port = port or str(cfg.port)
+            app_url, dav_port, dav_https = f"http://{hostname}:{port}", port, "off"
         state = "Scanning now…" if (scanner.scanning or video_scanner.scanning) else f"Last scan: {scanner.last_scan or 'not yet'}"
         e = html.escape
         problem_html = ""
@@ -154,14 +176,14 @@ def create_app(cfg: config.Config) -> FastAPI:
 </div>
 <div class="card">
  <b>Connect your phone (Amperfy)</b>
- <p>Server URL: <code>http://{e(host)}</code><br>Username: <code>{e(cfg.username)}</code><br>
+ <p>Server URL: <code>{e(app_url)}</code><br>Username: <code>{e(cfg.username)}</code><br>
  Password: the one you chose during install.</p>
  <p class="l">Music folder on the server: <code>{e(str(cfg.music_dir))}</code></p>
 </div>
 <div class="card">
  <b>Connect Infuse (videos)</b>
- <p>Add Files → <b>WebDAV</b><br>Address: <code>{e(host.split(':')[0])}</code><br>
- Port: <code>{e(host.split(':')[1] if ':' in host else str(cfg.port))}</code><br>
+ <p>Add Files → <b>WebDAV</b><br>Address: <code>{e(hostname)}</code><br>
+ Port: <code>{e(dav_port)}</code><br>HTTPS: <code>{dav_https}</code><br>
  Path: <code>/dav</code><br>Same username and password as above.</p>
  <p class="l">Videos folder on the server: <code>{e(str(cfg.videos_dir))}</code></p>
 </div>

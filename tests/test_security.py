@@ -63,3 +63,18 @@ def test_backup_keeps_newest(client, tmp_path):
     name = sqlite3.connect(paths[-1]).execute("SELECT name FROM playlists").fetchone()[0]
     assert name == "Keep me"
     assert oct(paths[-1].stat().st_mode & 0o777) == "0o600"
+
+
+def test_split_host():
+    from homemedia.main import split_host
+    assert split_host("homemedia.local:4533") == ("homemedia.local", "4533")
+    assert split_host("homemedia.tail1234.ts.net") == ("homemedia.tail1234.ts.net", "")
+    assert split_host("[fe80::1]:4533") == ("[fe80::1]", "4533")
+    assert split_host("192.168.1.42:4533") == ("192.168.1.42", "4533")
+
+
+def test_status_page_connection_details(client):
+    page = client.get("/", auth=(USER, PASSWORD), headers={"host": "homemedia.local:4533"}).text
+    assert "http://homemedia.local:4533" in page and "<code>off</code>" in page
+    page = client.get("/", auth=(USER, PASSWORD), headers={"host": "homemedia.tail1234.ts.net"}).text
+    assert "https://homemedia.tail1234.ts.net<" in page and "<code>443</code>" in page and "<code>on</code>" in page

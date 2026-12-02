@@ -58,13 +58,15 @@ Tips:
    go to Settings → Shares → Add Share.
 3. Fill in:
 
-   | Field | Value |
-   |---|---|
-   | Address | `homemedia.local`, or `homemedia` if you use Tailscale |
-   | Port | `4533` |
-   | Path | `/dav` |
-   | HTTPS | off |
-   | Username / password | your homemedia (music app) login |
+   | Field | At home / Tailscale | With HTTPS ([SECURITY.md](SECURITY.md), step 2) |
+   |---|---|---|
+   | Address | `homemedia.local`, or `homemedia` with Tailscale | your address, like `homemedia.tail1234.ts.net` |
+   | Port | `4533` | `443` |
+   | HTTPS | off | on |
+   | Path | `/dav` | `/dav` |
+   | Username / password | your homemedia (music app) login | same |
+
+   The status page (<http://homemedia.local:4533>) shows the exact values to use.
 
 4. Save. Infuse scans the share and builds your library with posters, which
    takes a few minutes the first time.
@@ -79,9 +81,13 @@ set the address to `homemedia`.
 
 - **Videos play in their original quality.** There's no conversion, so the
   laptop doesn't need to be powerful. Infuse handles every format itself.
-- **Streaming away from home** sends the whole file, which needs a decent
-  connection. A typical 1080p movie uses 2–5 GB per hour of video. For trips,
-  download in Infuse first.
+- **Streaming away from home** sends the original file. Infuse can't lower
+  the quality, so it needs a connection faster than the file. A typical 1080p
+  movie needs about 5–10 Mbps (2–5 GB per hour), which can be all of
+  Starlink's upload, especially in the evening, so expect stutters and use
+  one remote viewer at a time. **For trips, download in Infuse first.**
+  (homemedia's own video app, in [PLAN.md](PLAN.md), will lower the quality
+  automatically instead.)
 - **Offline downloads and some surround-sound formats** may need **Infuse
   Pro**, which is a paid upgrade.
 - **Watch progress** syncs between your Apple devices through Infuse's own

@@ -30,21 +30,23 @@ is more reliable when several people watch at once. With Starlink:
   and look at *System type*. It should say "64-bit". Nearly every laptop from
   2010 or later is. If it says 32-bit, stop and tell me, because Ubuntu won't
   install.
-- **Mind the battery.** An old laptop plugged in 24/7 keeps its battery at
-  100%, and old batteries can swell over time. Dell laptops can stop charging
-  early:
-  1. Restart the laptop and tap **F2** as soon as the Dell logo appears. This
-     opens the setup screen (BIOS).
-  2. Find the battery charging setting. On most Latitudes it's under **Power
-     Management** (or **Power**), called **Primary Battery Charge
-     Configuration** or **Battery Charge Configuration**.
-  3. Choose **Primarily AC Use**, or **Custom** with charging stopping at
-     **80%**.
-  4. **Apply**, then **Exit**.
+- **Two settings in the Dell setup screen.** Restart the laptop and tap **F2**
+  as soon as the Dell logo appears. This opens the setup screen (BIOS). Then:
+  1. **Battery:** an old laptop plugged in 24/7 keeps its battery at 100%, and
+     old batteries can swell over time. Find the battery charging setting. On
+     most Latitudes it's under **Power Management** (or **Power**), called
+     **Primary Battery Charge Configuration** or **Battery Charge
+     Configuration**. Choose **Primarily AC Use**, or **Custom** with charging
+     stopping at **80%**.
+  2. **Disk mode:** under **System Configuration** (or **Storage**), find
+     **SATA Operation** (or **SATA/NVMe Operation**). If it says **RAID On**,
+     change it to **AHCI**. Otherwise the Ubuntu installer may not see the
+     drive at all. (This would stop Windows from starting, which doesn't
+     matter, since Ubuntu replaces it.)
+  3. **Apply**, then **Exit**.
 
-  Other brands often have a similar *battery charge limit* in their setup
-  screen. Either way, glance at the laptop now and then: if the case starts
-  bulging, unplug it and replace the battery.
+  Glance at the laptop now and then: if the case starts bulging, unplug it
+  and replace the battery.
 
 ---
 
@@ -75,9 +77,9 @@ is more reliable when several people watch at once. With Starlink:
 3. Go through the installer. Use the arrow keys, Space and Enter:
    - **Language / keyboard:** English / your layout.
    - **Type of install:** Ubuntu Server (the default).
-   - **Network:** If you're on a cable it connects by itself. For Wi-Fi,
-     pick the Wi-Fi adapter → *Edit Wi-Fi* → enter your network name and
-     password.
+   - **Network:** Easiest with the laptop plugged into the Starlink router by
+     cable: it connects by itself. For Wi-Fi, pick the Wi-Fi adapter → *Edit
+     Wi-Fi* → enter your network name and password.
    - **Proxy / mirror:** leave as is, then Done.
    - **Storage:** *Use an entire disk* → Done → **Continue**. This is the
      step that erases Windows.
@@ -186,7 +188,7 @@ lid closed.
    are messy, the free app **MusicBrainz Picard** fixes them automatically.
 
 4. New music shows up within 15 minutes, or open the status page and click
-   **Scan for new music**.
+   **Scan for new music & videos**.
 
 Supported formats: MP3, AAC/M4A (including Apple Lossless), FLAC, Ogg, Opus,
 WAV, AIFF.
@@ -229,6 +231,12 @@ the internet.
    It prints a link. Open it on your Mac and sign up or log in. Signing in
    with Apple or Google works.
 
+   **Then stop the server being logged out after 6 months.** Tailscale makes
+   each device sign in again every 180 days by default, which would silently
+   cut off remote access to an unattended server. Open
+   <https://login.tailscale.com/admin/machines>, click **⋯** next to
+   `homemedia`, and choose **Disable key expiry**.
+
 2. On your iPhone, install the **Tailscale** app, log in with the **same
    account**, and switch it on.
 3. In Amperfy, change the server URL to:
@@ -238,6 +246,9 @@ the internet.
    ```
 
    This address works both at home and away, as long as Tailscale is on.
+   (The short name `homemedia` relies on Tailscale's **MagicDNS**, which is
+   on by default.) For an `https://` address instead, see step 2 of
+   [SECURITY.md](SECURITY.md).
 
 ### If your internet is Starlink
 
@@ -255,24 +266,23 @@ the internet.
 - To check your upload speed, run a test at <https://speedtest.net> on any
   device at home, ideally in the evening, and note the **Upload** number.
 
-## Security
-
-The installer already turns on a firewall, a limit on password guessing,
-automatic security updates and nightly backups. Four short steps need you,
-including HTTPS and logging in with a key: see **[SECURITY.md](SECURITY.md)**.
-
 ## Part 7: Videos (Infuse)
 
 Movies and TV shows go in the **videos** folder of the same shared folder.
 Follow **[VIDEOS.md](VIDEOS.md)** to name them so posters show up and to
 connect Infuse.
 
+## Part 8: Security
+
+The installer already turns on a firewall, a limit on password guessing,
+automatic security updates and nightly backups. Four short steps need you,
+including HTTPS and logging in with a key: see **[SECURITY.md](SECURITY.md)**.
+
 ---
 
 ## Everyday stuff
 
-**Update homemedia** when new features are added. If you set up homemedia
-before videos were added, this is all you need to get them:
+**Update homemedia** when new features are added:
 
 ```bash
 ssh YOUR-USERNAME@homemedia.local
@@ -296,13 +306,26 @@ Save with Ctrl+O, Enter, then Ctrl+X. Then restart:
 sudo systemctl restart homemedia
 ```
 
+**If you changed the password,** the shared folder keeps its own copy, so set
+it there too (use your laptop username; it asks for the new password twice):
+
+```bash
+sudo smbpasswd YOUR-USERNAME
+```
+
+Then update the password in Amperfy and Infuse.
+
 ## Something's wrong?
 
 | Problem | Try |
 |---|---|
+| The Ubuntu installer can't find a disk | In the Dell setup screen (F2), set **SATA Operation** to **AHCI** (see the checks at the top) |
 | `homemedia.local` doesn't work | Use the number address from `hostname -I` instead, like `http://192.168.1.42:4533` |
 | The status page won't load | Check whether it's running with `sudo systemctl status homemedia`. See errors with `sudo journalctl -u homemedia -n 50` |
-| Songs are missing | Make sure they're inside the **music** folder, then click *Scan for new music*. Unusual formats such as WMA are skipped |
+| Songs are missing | Make sure they're inside the **music** folder, then click *Scan for new music & videos*. Unusual formats such as WMA are skipped |
 | Wrong artist or album names | Fix the file tags with MusicBrainz Picard, then rescan |
 | Amperfy says wrong password | Use the **music app** login, not your laptop login |
+| Amperfy or Infuse says "too many wrong passwords" | That device typed a wrong password 10 times. Wait 15 minutes, then try again with the right one |
+| Amperfy won't accept an `http://` address | Set up HTTPS (step 2 of [SECURITY.md](SECURITY.md)) and use the `https://` address |
+| Remote access stopped working after months | Tailscale key expiry: sign the server in again with `sudo tailscale up`, then **Disable key expiry** (Part 6) |
 | The laptop turns off when the lid closes | Run `sudo reboot` once after installing |

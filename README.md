@@ -18,13 +18,12 @@ best existing iPhone apps instead of needing its own.
 
 ## Status
 
-| Stage | What | Status |
-|---|---|---|
-| 1 | Music library: scan folders, read tags and cover art, SQLite | ✅ |
-| 2 | Subsonic API: browse, search, stream, cover art, playlists, favorites, play counts, transcoding over cellular | ✅ |
-| 3 | Video library: movies and shows detected from names, read-only WebDAV share for Infuse, naming checks | ✅ |
-| 4 | Web app: browse and manage the library, upload from a browser | ⏳ |
-| 5 | Extras: lyrics, multiple users, synced "continue where I left off" | ⏳ |
+**Done:** music server for Amperfy (browse, search, stream, cover art,
+playlists, favourites, play counts, lower quality over cellular); video
+library and read-only WebDAV share for Infuse with naming checks; installer
+with firewall, login limits, automatic updates and nightly backups.
+
+**Next:** homemedia's own video app, in five stages. See [docs/PLAN.md](docs/PLAN.md).
 
 ## How it works
 
@@ -37,9 +36,10 @@ homemedia/
   videos.py     scans the videos folder, works out movie / episode from names
   webdav.py     read-only WebDAV share of the videos folder for Infuse (/dav)
   main.py       web server, status page, background rescans
-install.sh      one-shot installer for Ubuntu/Debian (systemd service, Samba share)
-install-macos.sh  backup option: installer for a Mac (background service, keeps the Mac awake).
-                  Syntax-checked but not yet run on a real Mac
+  security.py   limits on password guessing, security headers
+  backup.py     nightly backup of the database and settings
+install.sh      one-shot installer for Ubuntu/Debian (service, shared folder, firewall,
+                automatic updates, nightly backup)
 ```
 
 - Albums are grouped by album name within a folder. Compilations with a

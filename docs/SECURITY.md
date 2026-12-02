@@ -119,7 +119,8 @@ homemedia and nothing else on your network:
 2. Go to **Machines** → the `homemedia` laptop → **⋯** → **Edit ACL tags** →
    add `tag:homemedia`.
 
-You (the admin) keep full access. Everyone else can only use homemedia.
+You (the admin) keep full access. Everyone else can only use homemedia. Tagging the server also turns off Tailscale's key expiry for it, so it never
+gets logged out.
 
 ## Restore a backup
 

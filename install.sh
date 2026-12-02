@@ -13,6 +13,8 @@ CONF_DIR=/etc/homemedia
 CONF=$CONF_DIR/config.toml
 MEDIA_DIR=/srv/media
 PORT=4533
+# Devices allowed to use the shared folder: this machine, the home network, Tailscale.
+SMB_HOSTS="127.0.0.1 10. 172.16.0.0/12 192.168. 100.64.0.0/10 fe80::/10 fc00::/7"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 say()  { printf '\n\033[1;34m==>\033[0m \033[1m%s\033[0m\n' "$*"; }
@@ -206,7 +208,7 @@ if [[ "${SETUP_SHARE:-n}" =~ ^[Yy] ]]; then
    comment = homemedia music and videos
    path = $MEDIA_DIR
    valid users = $LOGIN_USER
-   hosts allow = 127.0.0.1 10. 172.16.0.0/12 192.168. 100.64.0.0/10 fe80::/10 fc00::/7
+   hosts allow = $SMB_HOSTS
    read only = no
    create mask = 0644
    directory mask = 0755
@@ -221,7 +223,7 @@ fi
 # Shared folders set up by older versions: only answer home-network and Tailscale devices.
 if [[ -f /etc/samba/smb.conf ]] && grep -q '^\[media\]' /etc/samba/smb.conf && \
    ! sed -n '/^\[media\]/,/^\[/p' /etc/samba/smb.conf | grep -q "hosts allow"; then
-  sed -i '/^\[media\]/a\   hosts allow = 127.0.0.1 10. 172.16.0.0/12 192.168. 100.64.0.0/10 fe80::/10 fc00::/7' /etc/samba/smb.conf
+  sed -i "/^\[media\]/a\   hosts allow = $SMB_HOSTS" /etc/samba/smb.conf
   systemctl restart smbd 2>/dev/null || true
 fi
 
@@ -254,6 +256,10 @@ fw default deny incoming
 fw default allow outgoing
 allow_port 22 tcp "remote login (SSH)"
 allow_port "$PORT" tcp "music, videos and status page"
+# HTTPS through `tailscale serve` (see docs/SECURITY.md) arrives on Tailscale only.
+fw allow in on tailscale0 to any port 443 proto tcp comment "homemedia: HTTPS (Tailscale)"
+# Lets Tailscale connect devices directly instead of through its slower relays.
+fw allow 41641/udp comment "Tailscale direct connections"
 for src in "${LAN_RANGES[@]}"; do
   fw allow from "$src" to any port 5353 proto udp comment "homemedia: homemedia.local names"
 done
