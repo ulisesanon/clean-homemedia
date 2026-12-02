@@ -5,7 +5,7 @@ import { api, cached } from '../api.js';
 import { useLoad, useScrollMemory } from '../hooks.js';
 import { go } from '../store.js';
 import { count } from '../format.js';
-import { Icon, Poster, Problem, Segmented, SkeletonGrid } from '../ui.js';
+import { Icon, LargeTitle, Poster, Problem, Segmented, SkeletonGrid } from '../ui.js';
 
 const TYPES = [{ value: 'all', label: 'All' }, { value: 'movie', label: 'Movies' }, { value: 'show', label: 'Shows' }];
 const SORTS = [{ value: 'added', label: 'Recently added' }, { value: 'title', label: 'A–Z' }, { value: 'year', label: 'Year' }];
@@ -91,11 +91,9 @@ function LibraryResults({ cacheKey, params }) {
   }, [data, hasMore, pageStatus]);
 
   const total = data ? data.total : null;
-  return html`<main class="screen library">
-    <div class="pad library-head">
-      <h1 class="page-title">${genre || 'Library'}</h1>
-      <span class="library-count num" aria-live="polite">${total === null ? '' : `${count(total)} ${total === 1 ? 'title' : 'titles'}`}</span>
-    </div>
+  return html`<main class="screen library with-navbar">
+    <${LargeTitle} title=${genre || 'Library'}
+      sub=${html`<span class="library-count num" aria-live="polite">${total === null ? '' : `${count(total)} ${total === 1 ? 'title' : 'titles'}`}</span>`} />
     <div class="filter-bar">
       <div class="pad filter-bar-inner">
         <${Segmented} label="Type" options=${TYPES} value=${type} onChange=${(v) => update({ type: v })} class="filter-type" />

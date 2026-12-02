@@ -23,45 +23,53 @@ Data comes from the server through [API.md](API.md). The build order is in
   layout (large type, focus states) for AirPlay and later Apple TV.
 - **All design tokens in one file** (`web/theme.css`) so the look can be tuned
   later with the real library.
+- **Apple-native feel**, following Apple's Human Interface Guidelines (iOS):
+  large titles that collapse into a compact bar on scroll, an iOS tab bar,
+  segmented controls, grouped inset lists like iOS Settings, bottom sheets
+  with a grabber, 44pt touch targets, player controls laid out like the
+  iPhone's own player. Text uses the device's **system font** (SF Pro on
+  iPhone, iPad and Mac). **SF Pro fonts and SF Symbols are not shipped**:
+  Apple's licence doesn't allow them in web apps, so no font files are bundled
+  and the icons are homemedia's own drawings in a similar line style.
 
 ## Design tokens
 
-Style: **warm industrial gray** (tech-editorial). Warm near-black surfaces in
-three steps, crisp 1px lines instead of shadows, small square-ish corners, one
-amber accent, tabular numbers for times and counts. Every value below lives in
+Style: **Apple-native feel** (see Technical approach) in a **warm gray**
+palette with one **amber accent**. Every value below lives in
 `web/theme.css`; `app.css` uses only these variables (no raw colours, no
 one-off spacing).
 
 | Token | Value | Use |
 |---|---|---|
 | `--bg` | `#131211` | Page background (dark theme) |
-| `--surface` | `#1B1A18` | Cards, rows, notices |
-| `--surface-2` | `#24221F` | Buttons, chips, inputs |
-| `--surface-3` | `#2E2B28` | Loading placeholders, toasts, pressed controls |
-| `--border` / `--border-strong` | `#36332F` / `#55504A` | 1px hairlines / hover and outlined buttons |
-| `--line` | `1px` | Every border and divider |
+| `--surface` | `#1B1A18` | Grouped lists, cards, sheets, notices |
+| `--surface-2` / `--surface-3` | `#24221F` / `#2E2B28` | Hover / pressed rows, loading placeholders |
+| `--surface-4` | `#45413C` | Selected segment of a segmented control |
+| `--glass-strong` / `--track` | 12% / 16% warm white | Tinted button and chip fills, segmented track, switch off |
+| `--border` | `#36332F` | Separators, drawn as `--hairline` (0.5px; inset from the left in lists) |
 | `--text` | `#ECE8E1` | Main text |
 | `--text-soft` | `#D4CFC7` | Text on artwork and tinted pages |
 | `--muted` | `#A8A39A` | Secondary text (7:1 on `--bg`, 6:1 on title tints) |
 | `--disabled` | `#7D786F` | Greyed-out controls |
-| `--accent` | `#F2A541` (hover `#FFBE66`, pressed `#D98D2B`) | Primary buttons, active tab and season, progress, focus ring |
+| `--accent` | `#F2A541` (hover `#FFBE66`) | Filled buttons, selected tab, switches on, progress, focus ring |
 | `--on-accent` | `#1A1206` | Text on accent |
 | `--ok` / `--info` / `--danger` | `#6EDBA8` / `#7FB2FF` / `#FF8A7A` | Added / Approved / errors |
-| Fonts | **Space Grotesk** 700 for headings and title logos; **IBM Plex Sans** 400–600 for text | Self-hosted files in `web/fonts/` (SIL Open Font License), never Google's servers or a CDN |
-| Type scale | 11 (labels, uppercase, 0.12em tracking) · 12 · 13 · 15 (16 on wide screens) · 20 · 28 · display `clamp(36px, 9vw, 72px)` | `--fs-label` … `--fs-display` |
+| `--material` | translucent warm gray + blur | Bars and cards over video and artwork |
+| Fonts | **System font** for everything: `-apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", Roboto, …` (SF Pro on Apple devices); `ui-rounded` for profile initials | Nothing downloaded. SF fonts are not bundled (licence) |
+| Type scale | iOS text styles: caption 2 11 · caption 1 12 · footnote 13 · subheadline 15 · body 17 · title 2 22 · large title 34 · title page `clamp(34px, 9vw, 68px)` | `--fs-label` … `--fs-display` |
 | Numbers | `font-variant-numeric: tabular-nums` | Times, counts, years, episode codes (`.num`) |
 | Space | 4 · 8 · 12 · 16 · 24 · 32 · 48 · 64 px | `--space-1` … `--space-8` |
-| Radius | posters 4, cards 6, title card/banner 8, buttons 4, **chips 4**, sheets 8 | Nothing fully round except avatars' soft corners, the player's play button and PIN dots |
-| Shadows | none, except toasts and dialogs (`--shadow-pop`) | Depth comes from surface steps and 1px lines |
-| Touch targets | **at least 44×44 px** | Everything tappable |
+| Radius | posters and episode pictures 8, lists and cards 12, buttons 12, chips and pull-down buttons 8, banner 14, sheets 14, segmented control 9 (thumb 7) | Icon buttons, avatars, switches and PIN keys are round, as on iOS |
+| Sizes | buttons 44, large buttons 50, navigation bar 44, segmented control 32 (with a 44pt tap area), tab bar 49 + safe area | |
+| Shadows | only toasts, dialogs, menus (`--shadow-pop`) and the segmented thumb / switch knob (`--shadow-thumb`) | |
+| Touch targets | **at least 44×44 pt** | Everything tappable |
 
-**Chips** are small rectangles with a 1px border (not pills). **Tab bar**: on
-phone a full-width bar with a 1px top line; on iPad/desktop a docked bar with a
-1px border and small corners, tabs divided by 1px lines, the current tab
-underlined in accent (not a floating pill).
+**Chips** are filled rounded rectangles. **Tab bar**: full-width translucent
+bar at the bottom (icon over label on phone, icon beside label on iPad and
+desktop), selected tab in accent.
 
 Posters with no artwork: a block in the title's `colors.bg` with the title in
-Space Grotesk in `colors.fg`, the year above (as in the mockup).
+bold in `colors.fg`, the year above (as in the mockup).
 
 ## Navigation
 
@@ -83,7 +91,7 @@ profile needs one. "Manage profiles" (admin) at the bottom.
 Order, top to bottom:
 1. Header: logo, KIDS badge on kids profiles, profile avatar (→ Profile).
 2. **Featured banner** (~340 px tall on phone): backdrop, the title logo
-   (or the title in Space Grotesk caps with thin rules above and below), a
+   (or the title in bold caps with thin rules above and below), a
    dark band with year · runtime · genres, **Play/Resume** (accent) and
    **More info**.
 3. **Continue watching hub**: one sideways row that mixes what you're in the
@@ -122,7 +130,7 @@ lazily. Empty: "Nothing here yet. Try another genre or type." With filters:
 Laid out like a cinema "title card" (owner's reference, Dec 2026):
 - **Title card** at the top: backdrop (or colour block) filling the card, with
   the details on top of it: small "Movie" / "Show · 6 episodes" label, title
-  logo (or the title in Space Grotesk), meta line + rating badge, genre chips
+  logo (or the title in bold), meta line + rating badge, genre chips
   (→ Library), overview (3 lines, "More" to expand), then **Play/Resume/Play
   again** (accent) and **My list** (toggles, toast), **Mark watched**,
   **Download in app** (greyed out; offline needs the future native app).

@@ -94,11 +94,11 @@ function Hub({ inProgress, recent, onRemove }) {
   return html`<section class="row hub" aria-labelledby="hub-title">
     <div class="row-head hub-head">
       <h2 id="hub-title">Continue watching</h2>
-      <div class="hub-tabs" role="group" aria-label="Show">
-        ${HUB_TABS.map((t) => html`<button class="hub-tab" aria-pressed=${show === t.value ? 'true' : 'false'} disabled=${!counts[t.value]}
+      <div class="segmented hub-tabs" role="group" aria-label="Show">
+        ${HUB_TABS.map((t) => html`<button aria-pressed=${show === t.value ? 'true' : 'false'} disabled=${!counts[t.value]}
           onClick=${() => setTab(t.value)}>${t.label}<span class="hub-count num">${counts[t.value]}</span></button>`)}
       </div>
-      ${fresh.length ? html`<a class="row-link hub-all" href="#/library">See all new</a>` : null}
+      ${fresh.length ? html`<a class="row-link hub-all" href="#/library">See All</a>` : null}
     </div>
     <div class="hscroll">
       ${show !== 'new' ? inProgress.map((it) => html`<${ContinueTile} item=${it} key=${it.id} onRemove=${onRemove}

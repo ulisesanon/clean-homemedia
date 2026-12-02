@@ -2,15 +2,11 @@
  * homemedia theme: every colour, font, size, space and corner radius lives here.
  * Change a value below and the whole app follows. (Spec: docs/UI.md, "Design tokens".)
  *
- * Style: "warm industrial gray". Warm near-black surfaces in three steps,
- * crisp 1px lines instead of shadows, small square-ish corners, one amber
- * accent, tabular numbers for times and counts.
+ * Style: Apple-native feel (Human Interface Guidelines) in a warm gray palette
+ * with one amber accent. Text uses the device's own system font (SF Pro on
+ * iPhone, iPad and Mac): no font files are shipped, and Apple's SF fonts and
+ * SF Symbols are never bundled (their licence doesn't allow it in web apps).
  */
-
-@font-face { font-family: "IBM Plex Sans"; font-weight: 400; font-style: normal; font-display: swap; src: url("fonts/ibm-plex-sans-latin-400-normal.woff2") format("woff2"); }
-@font-face { font-family: "IBM Plex Sans"; font-weight: 500; font-style: normal; font-display: swap; src: url("fonts/ibm-plex-sans-latin-500-normal.woff2") format("woff2"); }
-@font-face { font-family: "IBM Plex Sans"; font-weight: 600; font-style: normal; font-display: swap; src: url("fonts/ibm-plex-sans-latin-600-normal.woff2") format("woff2"); }
-@font-face { font-family: "Space Grotesk"; font-weight: 700; font-style: normal; font-display: swap; src: url("fonts/space-grotesk-latin-700-normal.woff2") format("woff2"); }
 
 :root {
   color-scheme: dark;
@@ -20,9 +16,11 @@
   --surface: #1B1A18;     /* cards, rows, notices */
   --surface-2: #24221F;   /* buttons, chips, inputs */
   --surface-3: #2E2B28;   /* loading placeholders, toasts, pressed */
+  --surface-4: #45413C;   /* selected segment (iOS segmented control thumb) */
 
   /* ---- Lines (always 1px: --line) --------------------------------------- */
   --line: 1px;
+  --hairline: 0.5px;      /* iOS-style separators (1 device pixel on Retina screens) */
   --border: #36332F;        /* hairlines, chip and input borders */
   --border-strong: #55504A; /* hover, outlined buttons */
 
@@ -59,7 +57,9 @@
   --line-on-art-strong: rgba(236, 232, 225, 0.45);
   --track: rgba(236, 232, 225, 0.16);      /* empty part of progress bars */
   --tabbar-bg: rgba(19, 18, 17, 0.94);
-  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.40); /* toasts and sheets only */
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.40); /* toasts, sheets, menus */
+  --shadow-thumb: 0 3px 8px rgba(0, 0, 0, 0.12), 0 3px 1px rgba(0, 0, 0, 0.04); /* segmented thumb, switch knob */
+  --material: rgba(30, 28, 26, 0.82);      /* translucent bars and cards over video */
 
   /* Caption styles (Profile → Caption style) */
   --cap-bg: rgba(0, 0, 0, 0.6);
@@ -70,17 +70,21 @@
   --cap-preview-b: #2F4A6D;
 
   /* ---- Type ------------------------------------------------------------------ */
-  --font-heading: "Space Grotesk", system-ui, sans-serif;
-  --font-text: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+  --font-text: -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --font-heading: var(--font-text); /* SF Pro Display on Apple devices: same family, bold */
+  --font-rounded: ui-rounded, -apple-system, BlinkMacSystemFont, system-ui, sans-serif; /* profile initials */
   --text-base: 16px;      /* grows with "Larger text" */
-  --fs-label: 0.6875rem;  /* 11px  uppercase labels, eyebrows */
-  --fs-xs: 0.75rem;       /* 12px  small print */
-  --fs-sm: 0.8125rem;     /* 13px  secondary lines */
-  --fs-md: 0.9375rem;     /* 15px  body on phone */
-  --fs-lg: 1.25rem;       /* 20px  section headings */
-  --fs-xl: 1.75rem;       /* 28px  page titles */
-  --fs-display: clamp(2.25rem, 9vw, 4.5rem); /* title-page title */
-  --track-label: 0.12em;  /* letter spacing for uppercase labels */
+  /* iOS text styles (Dynamic Type "Large" sizes) */
+  --fs-label: 0.6875rem;  /* 11  caption 2: small uppercase labels */
+  --fs-xs: 0.75rem;       /* 12  caption 1 */
+  --fs-sm: 0.8125rem;     /* 13  footnote: secondary lines */
+  --fs-md: 0.9375rem;     /* 15  subheadline */
+  --fs-body: 1.0625rem;   /* 17  body, headline, list rows */
+  --fs-lg: 1.375rem;      /* 22  title 2: section headings */
+  --fs-xl: 2.125rem;      /* 34  large title */
+  --fs-display: clamp(2.125rem, 9vw, 4.25rem); /* title-page title */
+  --track-label: 0.06em;  /* letter spacing for uppercase labels */
+  --track-large: 0.01em;  /* large titles */
   --lh-tight: 1.05;
   --lh-text: 1.5;
 
@@ -94,24 +98,29 @@
   --space-7: 48px;
   --space-8: 64px;
 
-  /* ---- Corner radius (small and square-ish; nothing fully round) -------------- */
-  --radius-poster: 4px;
-  --radius-card: 6px;
-  --radius-banner: 8px;
-  --radius-button: 4px;
-  --radius-chip: 4px;
-  --radius-sheet: 8px;
+  /* ---- Corner radius (iOS-like rounded rectangles) ------------------------------ */
+  --radius-poster: 8px;
+  --radius-card: 12px;    /* grouped lists, cards, notices */
+  --radius-banner: 14px;
+  --radius-button: 12px;
+  --radius-chip: 8px;
+  --radius-sheet: 14px;
+  --radius-seg: 9px;      /* segmented control track */
+  --radius-seg-thumb: 7px;
+  --radius-small: 6px;    /* small labels, thumbnails */
 
   /* ---- Sizes ------------------------------------------------------------------ */
   --tap: 44px;            /* smallest touch target */
-  --control-h: 48px;      /* standard button height */
-  --play-h: 52px;         /* title-page Play button */
+  --control-h: 44px;      /* standard button height */
+  --play-h: 50px;         /* large filled button (Play) */
+  --navbar-h: 44px;       /* compact navigation bar */
+  --seg-h: 32px;          /* segmented control (iOS) */
   --gutter: 16px;         /* side padding on phone */
   --poster-w: 112px;      /* poster width in rows on phone */
   --tile-w: 232px;        /* Continue watching tile width on phone */
   --episode-w: 248px;     /* episode card width on the title page */
   --banner-h: 340px;      /* featured banner height on phone */
-  --tabbar-h: 64px;
+  --tabbar-h: 56px;
   --play-big: 76px;       /* player play/pause button */
   --page-max: 1440px;
 

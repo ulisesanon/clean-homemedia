@@ -80,7 +80,6 @@ export function WhoScreen() {
 function PasswordSheet({ profile, error, busy, onSubmit, onCancel }) {
   const [password, setPassword] = useState('');
   return html`<${Sheet} label=${`Password for ${profile.name}`} onClose=${onCancel}>
-    <div class="sheet-handle"></div>
     <div class="sheet-who"><${Avatar} profile=${profile} size=${56} /><div><h2 class="sheet-title">${profile.name}</h2><p class="sheet-text">Enter your password to continue.</p></div></div>
     <form onSubmit=${(e) => { e.preventDefault(); if (password) onSubmit(password); }}>
       <input type="text" name="username" autocomplete="username" value=${profile.name} hidden readonly />

@@ -4,32 +4,37 @@ import { go, useStore } from './store.js';
 import { addedAgo, initial, left, percent } from './format.js';
 
 // ---- Icons (simple line drawings, sized by the surrounding text) ------------
+// Drawn for homemedia in an SF-Symbols-like style (even stroke, rounded
+// caps and joins). Not copied from SF Symbols, which can't ship in web apps.
+const TEN = (x) => html`<text x=${x} y="15.4" font-size="6.6" font-weight="600" text-anchor="middle" fill="currentColor" stroke="none" font-family="-apple-system, system-ui, sans-serif">10</text>`;
 const PATHS = {
-  play: html`<path d="M7 4.5v15a.8.8 0 0 0 1.2.7l12-7.5a.8.8 0 0 0 0-1.4l-12-7.5A.8.8 0 0 0 7 4.5z" fill="currentColor" stroke="none"/>`,
-  pause: html`<rect x="6" y="4" width="4" height="16" rx="1.2" fill="currentColor" stroke="none"/><rect x="14" y="4" width="4" height="16" rx="1.2" fill="currentColor" stroke="none"/>`,
-  back: html`<path d="M15 5l-7 7 7 7"/>`,
-  close: html`<path d="M6 6l12 12M18 6L6 18"/>`,
-  chevron: html`<path d="M9 5l7 7-7 7"/>`,
-  chevronDown: html`<path d="M6 9l6 6 6-6"/>`,
-  plus: html`<path d="M12 5v14M5 12h14"/>`,
-  check: html`<path d="M5 12.5l4.5 4.5L19 7.5"/>`,
-  download: html`<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>`,
-  home: html`<path d="M4 10.5L12 4l8 6.5V20a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z"/>`,
-  search: html`<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>`,
-  library: html`<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7.5 5v14M16.5 5v14"/>`,
-  dice: html`<rect x="3" y="3" width="18" height="18" rx="4.5"/><circle cx="8" cy="8" r="1.3" fill="currentColor"/><circle cx="16" cy="8" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="8" cy="16" r="1.3" fill="currentColor"/><circle cx="16" cy="16" r="1.3" fill="currentColor"/>`,
-  airplay: html`<path d="M6 17H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-2"/><path d="M12 15l5 6H7z" fill="currentColor"/>`,
-  captions: html`<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 13h4M13 13h4M7 16h6"/>`,
-  rewind: html`<path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4h4"/><text x="12.4" y="15.6" font-size="7" font-weight="600" text-anchor="middle" fill="currentColor" stroke="none" font-family="IBM Plex Sans, sans-serif">10</text>`,
-  forward: html`<path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v4h-4"/><text x="11.6" y="15.6" font-size="7" font-weight="600" text-anchor="middle" fill="currentColor" stroke="none" font-family="IBM Plex Sans, sans-serif">10</text>`,
-  wifiOff: html`<path d="M2 9a16 16 0 0 1 20 0"/><path d="M5.5 12.5a11 11 0 0 1 13 0"/><path d="M9 16a6 6 0 0 1 6 0"/><path d="M12 20h.01"/><path d="M3 3l18 18"/>`,
-  film: html`<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 5v14M17 5v14M12 9v6M9 12h6"/>`,
-  alert: html`<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/>`,
-  sliders: html`<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>`,
-  minus: html`<path d="M5 12h14"/>`,
-  lock: html`<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>`,
+  play: html`<path d="M7.5 5.2v13.6a1.2 1.2 0 0 0 1.8 1l10.6-6.8a1.2 1.2 0 0 0 0-2L9.3 4.2a1.2 1.2 0 0 0-1.8 1z" fill="currentColor" stroke="none"/>`,
+  pause: html`<rect x="6.5" y="4.5" width="3.6" height="15" rx="1.3" fill="currentColor" stroke="none"/><rect x="13.9" y="4.5" width="3.6" height="15" rx="1.3" fill="currentColor" stroke="none"/>`,
+  back: html`<path d="M14.8 5.2 8 12l6.8 6.8"/>`,
+  close: html`<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>`,
+  chevron: html`<path d="M9.2 5.2 16 12l-6.8 6.8"/>`,
+  chevronDown: html`<path d="M6 9.5l6 6 6-6"/>`,
+  chevronUpDown: html`<path d="M8 9.5l4-4 4 4M8 14.5l4 4 4-4"/>`,
+  plus: html`<path d="M12 5.5v13M5.5 12h13"/>`,
+  minus: html`<path d="M5.5 12h13"/>`,
+  check: html`<path d="M5.5 12.8l4.2 4.2 8.8-9.6"/>`,
+  download: html`<path d="M12 4.5v10.5M7.5 10.8 12 15.3l4.5-4.5M5.5 19.5h13"/>`,
+  home: html`<path d="M4 10.4 12 4l8 6.4V19a1.5 1.5 0 0 1-1.5 1.5H15v-5.2a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v5.2H5.5A1.5 1.5 0 0 1 4 19z"/>`,
+  search: html`<circle cx="10.8" cy="10.8" r="6.3"/><path d="M15.5 15.5 20 20"/>`,
+  library: html`<rect x="3.5" y="8" width="17" height="12" rx="2.2"/><path d="M6 5h12M8 2.5h8"/>`,
+  dice: html`<rect x="3.5" y="3.5" width="17" height="17" rx="4"/><circle cx="8.3" cy="8.3" r="1.2" fill="currentColor" stroke="none"/><circle cx="15.7" cy="8.3" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="8.3" cy="15.7" r="1.2" fill="currentColor" stroke="none"/><circle cx="15.7" cy="15.7" r="1.2" fill="currentColor" stroke="none"/>`,
+  airplay: html`<path d="M6.5 17H5a1.5 1.5 0 0 1-1.5-1.5v-10A1.5 1.5 0 0 1 5 4h14a1.5 1.5 0 0 1 1.5 1.5v10A1.5 1.5 0 0 1 19 17h-1.5"/><path d="M12 14.2 16.3 20H7.7z" fill="currentColor"/>`,
+  captions: html`<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10.4 10.2a2.2 2.2 0 1 0 0 3.6M16.9 10.2a2.2 2.2 0 1 0 0 3.6"/>`,
+  rewind: html`<path d="M4.6 12a7.4 7.4 0 1 0 2.2-5.3"/><path d="M4.4 3.8v3.6H8"/>${TEN(12.3)}`,
+  forward: html`<path d="M19.4 12a7.4 7.4 0 1 1-2.2-5.3"/><path d="M19.6 3.8v3.6H16"/>${TEN(11.7)}`,
+  wifiOff: html`<path d="M2.5 9.2a15 15 0 0 1 19 0"/><path d="M5.8 12.6a10 10 0 0 1 12.4 0"/><path d="M9.2 16a5 5 0 0 1 5.6 0"/><circle cx="12" cy="19.3" r="1" fill="currentColor" stroke="none"/><path d="M3.5 3.5l17 17"/>`,
+  film: html`<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M7.5 4.5v15M16.5 4.5v15M3.5 9.5h4M3.5 14.5h4M16.5 9.5h4M16.5 14.5h4"/>`,
+  alert: html`<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.3"/><circle cx="12" cy="16.3" r="1" fill="currentColor" stroke="none"/>`,
+  lock: html`<rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8.2 10.5V7.8a3.8 3.8 0 0 1 7.6 0v2.7"/>`,
+  sliders: html`<path d="M4 7.5h9M17.5 7.5H20M4 16.5h2.5M11 16.5h9"/><circle cx="15.2" cy="7.5" r="2.2"/><circle cx="8.8" cy="16.5" r="2.2"/>`,
+  ellipsis: html`<circle cx="12" cy="12" r="8.5"/><circle cx="8.2" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="15.8" cy="12" r="1.1" fill="currentColor" stroke="none"/>`,
 };
-export function Icon({ name, size = 20, class: cls = '', stroke = 2 }) {
+export function Icon({ name, size = 20, class: cls = '', stroke = 1.8 }) {
   return html`<svg class="icon ${cls}" width=${size} height=${size} viewBox="0 0 24 24" fill="none"
     stroke="currentColor" stroke-width=${stroke} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PATHS[name]}</svg>`;
 }
@@ -68,7 +73,7 @@ function colorStyle(colors) {
   return `--block-bg:${c.bg || 'var(--surface-2)'};--block-fg:${c.fg || 'var(--text)'}`;
 }
 
-/** Coloured poster block: year above, title in Space Grotesk (docs/UI.md). */
+/** Coloured poster block: year above, title in bold (docs/UI.md). */
 function PosterBlock({ item }) {
   return html`<div class="poster-block" style=${colorStyle(item.colors)}>
     <span class="poster-year">${item.year || (item.kind === 'show' ? 'SHOW' : '')}</span>
@@ -226,7 +231,7 @@ export function Sheet({ label, onClose, children, class: cls = '' }) {
     return () => { window.removeEventListener('keydown', onKey); if (prev && prev.focus) prev.focus(); };
   }, []);
   return html`<div class="scrim" onClick=${(e) => { if (e.target === e.currentTarget) onClose(); }}>
-    <div class="sheet ${cls}" role="dialog" aria-modal="true" aria-label=${label} ref=${ref}>${children}</div>
+    <div class="sheet ${cls}" role="dialog" aria-modal="true" aria-label=${label} ref=${ref}><div class="sheet-grabber" aria-hidden="true"></div>${children}</div>
   </div>`;
 }
 
@@ -262,6 +267,26 @@ export function PinPad({ title, message, error, busy, onSubmit, onCancel }) {
     </div>
     <button class="btn btn-ghost" onClick=${onCancel}>Cancel</button>
   </${Sheet}>`;
+}
+
+/**
+ * iOS-style large title that collapses on scroll: the big title scrolls away
+ * and a compact bar with the title in small type takes its place at the top.
+ */
+export function LargeTitle({ title, sub = null, action = null }) {
+  const ref = useRef(null);
+  const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !window.IntersectionObserver) return;
+    const io = new IntersectionObserver(([e]) => setCollapsed(!e.isIntersecting), { rootMargin: '-52px 0px 0px 0px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  return html`<div class=${'navbar ' + (collapsed ? 'is-collapsed' : '')}>
+      <div class="navbar-inner pad"><span class="navbar-title" aria-hidden="true">${title}</span>${action ? html`<span class="navbar-action">${action}</span>` : null}</div>
+    </div>
+    <div class="large-title-row pad"><h1 class="large-title" ref=${ref}>${title}</h1>${sub}</div>`;
 }
 
 export function BackButton({ onClick, label = 'Back' }) {

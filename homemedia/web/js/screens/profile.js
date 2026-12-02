@@ -3,7 +3,7 @@ import { html, useState } from '../../vendor/preact-htm.js';
 import { api, forget } from '../api.js';
 import { applySettings, forgetProfile, go, setSession, setState, state, toast, useStore } from '../store.js';
 import { signedOut } from '../hooks.js';
-import { Avatar, PinPad, Segmented, Toggle } from '../ui.js';
+import { Avatar, Icon, LargeTitle, PinPad, Segmented, Toggle } from '../ui.js';
 
 const KIND_TAG = { admin: 'Admin', kids: 'Kids · Family titles only', member: 'Member' };
 const CELLULAR = [{ value: 'saver', label: 'Data saver' }, { value: 'auto', label: 'Automatic' }, { value: 'best', label: 'Best' }];
@@ -59,10 +59,12 @@ export function ProfileScreen() {
 
   const switchProfile = () => (kids ? (setPinError(''), setPinOpen(true)) : go('/who'));
 
-  return html`<main class="screen profile pad">
+  return html`<main class="screen profile with-navbar">
+    <${LargeTitle} title="Profile" />
+    <div class="pad">
     <header class="profile-head">
-      <${Avatar} profile=${profile} size=${64} />
-      <div class="profile-name"><h1>${profile.name}</h1><span class="muted">${KIND_TAG[profile.kind] || ''}</span></div>
+      <${Avatar} profile=${profile} size=${60} />
+      <div class="profile-name"><h2>${profile.name}</h2><span class="muted">${KIND_TAG[profile.kind] || ''}</span></div>
       <button class="btn btn-outline btn-small" onClick=${switchProfile}>Switch</button>
     </header>
 
@@ -104,10 +106,11 @@ export function ProfileScreen() {
     ${profile.kind === 'admin' ? html`<a class="settings-group link-row" href="/status">
       <span class="setting-text"><span class="setting-label">Admin dashboard</span>
       <span class="setting-sub">Coming in a later update. Opens the server status page for now.</span></span>
-      <span class="chev" aria-hidden="true">›</span>
+      <span class="chev" aria-hidden="true"><${Icon} name="chevron" size=${16} stroke=${2.2} /></span>
     </a>` : null}
 
     <p class="credit">This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+    </div>
 
     ${pinOpen ? html`<${PinPad} title="Grown-ups only" message="Enter the household PIN to leave the Kids profile."
       error=${pinError} busy=${pinBusy} onSubmit=${leaveKids} onCancel=${() => setPinOpen(false)} />` : null}
