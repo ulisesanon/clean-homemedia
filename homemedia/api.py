@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from . import auth, db
 from .auth import AuthError
 from .config import Config
-from .library import RATINGS, WATCHED_AT, Library
+from .library import RATINGS, RESOLUTIONS, WATCHED_AT, Library
 from .security import LoginGuard, client_ip, minutes
 
 VIDEO_TYPES = {"mp4": "video/mp4", "m4v": "video/mp4", "mov": "video/quicktime"}
@@ -175,10 +175,16 @@ def make_router(cfg: Config, guard: LoginGuard, video_scanner=None, metadata=Non
 
     @router.get("/library")
     def library(profile=Depends(current), conn=Depends(get_conn), type: str = "all", genre: str | None = None,
-                sort: str = "added", offset: int = 0, limit: int = 60):
+                sort: str = "added", offset: int = 0, limit: int = 60, unwatched: bool = False,
+                decade: int | None = None, resolution: str | None = None):
         if type not in ("all", "movie", "show") or sort not in ("added", "title", "year"):
             raise AuthError(400, "bad_request", "type is all, movie or show; sort is added, title or year.")
-        return Library(conn, profile).library(type, genre, sort, max(0, offset), max(1, min(limit, 200)))
+        if resolution is not None and resolution not in RESOLUTIONS:
+            raise AuthError(400, "bad_request", "resolution is 4k, 1080p, 720p or sd.")
+        if decade is not None and decade % 10:
+            raise AuthError(400, "bad_request", "decade is a year ending in 0, like 1950.")
+        return Library(conn, profile).library(type, genre, sort, max(0, offset), max(1, min(limit, 200)),
+                                              unwatched, decade, resolution)
 
     @router.get("/titles/{item_id}")
     def title(item_id: str, profile=Depends(current), conn=Depends(get_conn)):
@@ -259,6 +265,7 @@ def make_router(cfg: Config, guard: LoginGuard, video_scanner=None, metadata=Non
         start = int(r["seconds"]) if r and not r["watched"] else 0
         return {"url": f"/api/stream/{video_id}", "type": VIDEO_TYPES.get(video["container"], "video/mp4"),
                 "start_at": start, "captions": [], "next": lib.next_episode(video_id),
+                "audio_tracks": json.loads(video["audio_tracks"] or "[]"), "queue": lib.queue(video_id),
                 "ticket": auth.make_ticket(conn, profile["id"], video_id)}
 
     @router.api_route("/stream/{video_id}", methods=["GET", "HEAD"])

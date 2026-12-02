@@ -17,12 +17,51 @@ from __future__ import annotations
 
 import json
 import time
+from collections import Counter
 
 from .scanner import sort_name
 from .videos import show_id
 
 NEW_DAYS = 14
 RATINGS = ("family", "teen", "adult")
+
+
+RESOLUTIONS = ("4k", "1080p", "720p", "sd")
+
+
+def picture_height(v) -> int | None:
+    """Vertical size, counting wide films by their width (1920x800 is a 1080p film)."""
+    if not v["height"]:
+        return None
+    return max(v["height"], round((v["width"] or 0) * 9 / 16))
+
+
+def resolution_bucket(height: int | None) -> str | None:
+    if not height:
+        return None
+    return "4k" if height >= 2000 else "1080p" if height >= 1000 else "720p" if height >= 700 else "sd"
+
+
+def tech_of(videos: list) -> dict | None:
+    """Technical details for one file, or the most common values across a show's episodes."""
+    from .videos import VIDEO_NAMES
+    rows = []
+    for v in videos:
+        h = picture_height(v)
+        rows.append({
+            "resolution": f"{h}p" if h else None, "hdr": v["hdr"],
+            "video_codec": VIDEO_NAMES.get(v["vcodec"], (v["vcodec"] or "").upper() or None),
+            "audio_codec": v["audio_label"], "audio_channels": v["audio_channels"],
+            "container": (v["container"] or "").upper() or None,
+        })
+    if not rows or not any(any(r.values()) for r in rows):
+        return None
+    tech = {}
+    for key in rows[0]:
+        values = [r[key] for r in rows if r[key]]
+        tech[key] = Counter(values).most_common(1)[0][0] if values else None
+    tech["size"] = sum(v["size"] or 0 for v in videos)  # a show: all its episodes together
+    return tech
 
 
 def in_family_folder(relpath: str) -> bool:
@@ -213,6 +252,7 @@ class Library:
         if self.profile["kind"] == "admin":
             # Where the rating came from: admin | folder | tmdb | null (unknown).
             out["rating_source"] = t["rating_source"]
+        out["tech"] = tech_of(self._videos_of(t))
         if t["kind"] == "movie":
             r = rows.get(t["id"])
             out["watched"] = bool(r and r["watched"])
@@ -243,12 +283,13 @@ class Library:
             ep = self.episode(vid)
             if t and t["kind"] == "movie":
                 duration = r["duration"] or t["runtime"]
-                item = {"id": vid, "kind": "movie", "title": t["title"], "year": t["year"],
+                item = {"id": vid, "title_id": vid, "kind": "movie", "title": t["title"], "year": t["year"],
                         "art": {"still": art_url(vid, "backdrop", 640, t["backdrop"])}}
             elif ep:
                 show = self.title(ep["show"])
                 duration = r["duration"] or ep["runtime"]
-                item = {"id": vid, "kind": "episode", "title": show["title"], "year": show["year"],
+                item = {"id": vid, "title_id": show["id"], "kind": "episode", "title": show["title"],
+                        "year": show["year"],
                         "show": show["id"], "episode": f"S{ep['season']} E{ep['number']} · {ep['title']}",
                         "art": {"still": art_url(vid, "still", 640, ep["still"])
                                 or art_url(show["id"], "backdrop", 640, show["backdrop"])}}
@@ -266,6 +307,7 @@ class Library:
     def home(self) -> dict:
         titles = list(self.titles().values())
         recent = sorted(titles, key=lambda t: t["created"], reverse=True)
+        progress = self.progress_rows()
         featured = None
         pick = next((t for t in recent if t["backdrop"]), recent[0] if recent else None)
         if pick:
@@ -285,7 +327,7 @@ class Library:
         rows = [
             {"key": "continue", "title": "Continue watching", "items": self.continue_items()},
             {"key": "my_list", "title": "My list", "items": [self.poster_item(t) for t in my if t]},
-            {"key": "recent", "title": "Recently added", "items": [self.poster_item(t) for t in recent[:20]]},
+            {"key": "recent", "title": "Recently added", "items": [self.recent_item(t, progress) for t in recent[:20]]},
             {"key": "shows", "title": "Shows & collections",
              "items": [self.poster_item(t) for t in sorted(titles, key=lambda t: sort_name(t["title"]).lower())
                        if t["kind"] == "show"]},
@@ -295,12 +337,40 @@ class Library:
     def genres(self) -> list[str]:
         return sorted({g for t in self.titles().values() for g in t["genres"]})
 
-    def library(self, type_="all", genre=None, sort="added", offset=0, limit=60) -> dict:
-        items = list(self.titles().values())
+    def _videos_of(self, t) -> list:
+        return [e["video"] for e in t["episodes"]] if t["kind"] == "show" else [t["video"]]
+
+    def _watched(self, t, rows) -> bool:
+        ids = [e["id"] for e in t["episodes"]] if t["kind"] == "show" else [t["id"]]
+        return bool(ids) and all(rows.get(i) and rows[i]["watched"] for i in ids)
+
+    def _bucket(self, t) -> str | None:
+        found = [resolution_bucket(picture_height(v)) for v in self._videos_of(t)]
+        found = [b for b in found if b]
+        return Counter(found).most_common(1)[0][0] if found else None
+
+    def recent_item(self, t, rows) -> dict:
+        item = self.poster_item(t)
+        item["added_at"] = t["created"].replace(".000Z", "Z")
+        item["watched"] = self._watched(t, rows)
+        item["art"]["backdrop"] = art_url(t["id"], "backdrop", 640, t["backdrop"])
+        return item
+
+    def library(self, type_="all", genre=None, sort="added", offset=0, limit=60,
+                unwatched=False, decade=None, resolution=None) -> dict:
+        everything = list(self.titles().values())
+        rows = self.progress_rows()
+        items = everything
         if type_ in ("movie", "show"):
             items = [t for t in items if t["kind"] == type_]
         if genre:
             items = [t for t in items if genre.lower() in (g.lower() for g in t["genres"])]
+        if unwatched:
+            items = [t for t in items if not self._watched(t, rows)]
+        if decade is not None:
+            items = [t for t in items if t["year"] and t["year"] // 10 * 10 == decade]
+        if resolution:
+            items = [t for t in items if self._bucket(t) == resolution]
         if sort == "title":
             items.sort(key=lambda t: sort_name(t["title"]).lower())
         elif sort == "year":
@@ -308,7 +378,26 @@ class Library:
         else:
             items.sort(key=lambda t: t["created"], reverse=True)
         page = items[offset: offset + limit]
-        return {"total": len(items), "items": [self.poster_item(t) for t in page]}
+        # Choices worth offering across this profile's whole library (not narrowed
+        # by the current filters), so the app never offers a filter that finds nothing.
+        buckets = {self._bucket(t) for t in everything}
+        facets = {
+            "genres": self.genres(),
+            "decades": sorted({t["year"] // 10 * 10 for t in everything if t["year"]}, reverse=True),
+            "resolutions": [r for r in RESOLUTIONS if r in buckets],
+            "unwatched": any(not self._watched(t, rows) for t in everything),
+        }
+        return {"total": len(items), "items": [self.poster_item(t) for t in page], "facets": facets}
+
+    def queue(self, vid: str, size: int = 3) -> list[dict]:
+        """The next few episodes after this one, for the player's Up next list."""
+        ep = self.episode(vid)
+        if not ep:
+            return []
+        eps = self.title(ep["show"])["episodes"]
+        i = next(i for i, e in enumerate(eps) if e["id"] == vid)
+        return [{"id": n["id"], "title": f"S{n['season']} E{n['number']} · {n['title']}", "runtime": n["runtime"],
+                 "still": art_url(n["id"], "still", 320, n["still"])} for n in eps[i + 1: i + 1 + size]]
 
     def next_episode(self, vid: str) -> dict | None:
         ep = self.episode(vid)

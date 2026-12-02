@@ -238,7 +238,10 @@ def test_play_and_seek(vclient):
     login(vclient, "member")
     p = vclient.get(f"/api/play/{HEAT}").json()
     ticket = p.pop("ticket")
-    assert p == {"url": f"/api/stream/{HEAT}", "type": "video/mp4", "start_at": 0, "captions": [], "next": None}
+    tracks = p.pop("audio_tracks")
+    assert p == {"url": f"/api/stream/{HEAT}", "type": "video/mp4", "start_at": 0, "captions": [], "next": None,
+                 "queue": []}
+    assert [t["detail"] for t in tracks] == ["AAC 1.0"]
     assert isinstance(ticket, str) and ticket
     full = vclient.get(p["url"])
     assert full.status_code == 200 and full.headers["accept-ranges"] == "bytes"
@@ -538,3 +541,76 @@ def test_artwork_is_rechecked_with_the_server(vclient):
     login(vclient)
     r = vclient.get(f"/api/art/{HEAT}/poster")
     assert "no-cache" in r.headers["cache-control"] and "max-age=604800" not in r.headers["cache-control"]
+
+
+# ---------------------------------------------------------------- technical details, filters, home hub
+
+def _hdr_two_audio(path):
+    """A real 1920x800 (widescreen) HDR10-tagged HEVC file with English 5.1 + Spanish stereo audio."""
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=1920x800:rate=5",
+                    "-f", "lavfi", "-i", "sine=frequency=440", "-f", "lavfi", "-i", "sine=frequency=660",
+                    "-t", "1", "-map", "0:v", "-map", "1:a", "-map", "2:a",
+                    "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1",
+                    "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+                    "-c:a", "aac", "-ac:a:0", "6", "-ac:a:1", "2",
+                    "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=spa",
+                    "-metadata:s:a:1", "handler_name=Commentary", "-disposition:a:0", "default",
+                    "-disposition:a:1", "0", str(path)], check=True, capture_output=True)
+
+
+def test_technical_details_and_audio_tracks(vclient):
+    c = vclient
+    root = c.cfg.videos_dir
+    _hdr_two_audio(root / "Movies" / "Wide Film (2021).mp4")
+    c.app.state.video_scanner.scan()
+    vid = video_id("Movies/Wide Film (2021).mp4")
+    login(c)
+    tech = c.get(f"/api/titles/{vid}").json()["tech"]
+    size = (root / "Movies" / "Wide Film (2021).mp4").stat().st_size
+    assert tech == {"resolution": "1080p", "hdr": "HDR10", "video_codec": "HEVC", "audio_codec": "AAC",
+                    "audio_channels": "5.1", "container": "MP4", "size": size}
+    tracks = c.get(f"/api/play/{vid}").json()["audio_tracks"]
+    assert tracks == [{"id": "a1", "label": "English", "lang": "en", "detail": "AAC 5.1", "default": True},
+                      {"id": "a2", "label": "Spanish · Commentary", "lang": "es", "detail": "AAC 2.0"}]
+    show = c.get(f"/api/titles/{SHOW}").json()["tech"]
+    one = (root / "TV Shows/My Show/Season 01/My Show - S01E01.mp4").stat().st_size
+    assert show["resolution"] == "90p" and show["video_codec"] == "H.264" and show["size"] == 2 * one
+
+
+def test_library_filters_and_facets(vclient):
+    c = vclient
+    login(c, "member")
+    lib = lambda **q: c.get("/api/library", params=q).json()
+    facets = lib()["facets"]
+    assert facets == {"genres": ["Comedy", "Crime", "Drama", "Family"], "decades": [2020, 1990, 1950],
+                      "resolutions": ["sd"], "unwatched": True}
+    assert {i["id"] for i in lib(decade=1990)["items"]} == {HEAT, TOY}
+    assert lib(resolution="4k")["total"] == 0 and lib(resolution="sd")["total"] == 4
+    c.put(f"/api/watched/{HEAT}", headers=H)
+    c.put(f"/api/watched/{EP1}", headers=H)                     # one episode: the show still counts as unwatched
+    assert {i["id"] for i in lib(unwatched="true")["items"]} == {TOY, OLD, SHOW}
+    assert lib(unwatched="true", decade=1990)["facets"] == facets   # facets ignore the current filters
+    assert c.get("/api/library", params={"resolution": "8k"}).status_code == 400
+    assert c.get("/api/library", params={"decade": 1995}).status_code == 400
+    login(c, "kids")
+    assert lib()["facets"]["decades"] == [2020, 1990]            # only what kids can see
+
+
+def test_home_hub_fields_and_queue(vclient):
+    c = vclient
+    login(c, "member")
+    save(c, EP1, 30, 60)
+    save(c, HEAT, 100, 1000)
+    home = {r["key"]: r for r in c.get("/api/home").json()["rows"]}
+    cont = {i["id"]: i for i in home["continue"]["items"]}
+    assert cont[EP1]["title_id"] == SHOW and cont[HEAT]["title_id"] == HEAT
+    recent = {i["id"]: i for i in home["recent"]["items"]}
+    assert recent[HEAT]["added_at"].endswith("Z") and ".000" not in recent[HEAT]["added_at"]
+    assert recent[HEAT]["watched"] is False
+    assert recent[HEAT]["art"]["backdrop"] == f"/api/art/{HEAT}/backdrop?w=640"
+    assert recent[TOY]["art"]["backdrop"] is None
+    c.put(f"/api/watched/{TOY}", headers=H)
+    recent = {i["id"]: i for r in c.get("/api/home").json()["rows"] if r["key"] == "recent" for i in r["items"]}
+    assert recent[TOY]["watched"] is True
+    q = c.get(f"/api/play/{EP1}").json()["queue"]
+    assert q == [{"id": EP2, "title": "S1 E2 · Beach Day", "runtime": 60, "still": None}]

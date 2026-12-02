@@ -95,21 +95,28 @@ is `saver`, `auto` or `best`; the rest are `true`/`false`.
               "colors": {"bg": "#C9A227", "fg": "#1B1608"}, "progress": null},
  "rows": [
    {"key": "continue", "title": "Continue watching", "items": [
-     {"id": "vi3c4d", "kind": "movie", "title": "Charade", "year": 1963,
+     {"id": "vi3c4d", "title_id": "vi3c4d", "kind": "movie", "title": "Charade", "year": 1963,
       "art": {"still": "/api/art/vi3c4d/backdrop?w=640"},
       "progress": {"seconds": 1022, "duration": 6780, "label": "1h 36m left"}},
-     {"id": "vi7a7a", "kind": "episode", "title": "Guitar Basics", "year": 2020,
+     {"id": "vi7a7a", "title_id": "sh9e8f", "kind": "episode", "title": "Guitar Basics", "year": 2020,
       "show": "sh9e8f", "episode": "S1 E3 · Chords",
       "art": {"still": "/api/art/vi7a7a/still?w=640"},
       "progress": {"seconds": 300, "duration": 660, "label": "6 min left"}}]},
    {"key": "my_list", "title": "My list", "items": ["…poster items…"]},
    {"key": "recent", "title": "Recently added", "items": [
      {"id": "sh9e8f", "kind": "show", "title": "Guitar Basics", "badge": "3 new lessons",
-      "art": {"poster": "/api/art/sh9e8f/poster?w=342"}}]},
+      "added_at": "2026-11-30T18:04:00Z", "watched": false,
+      "art": {"poster": "/api/art/sh9e8f/poster?w=342", "backdrop": "/api/art/sh9e8f/backdrop?w=640"}}]},
    {"key": "shows", "title": "Shows & collections", "items": ["…"]}
  ],
  "genres": ["Action", "Comedy", "Drama", "Family", "Horror"]}
 ```
+
+Continue watching items have `title_id`: the show an episode belongs to (for a
+movie, the same as `id`), so the app can mix "in progress" and "new" in one row
+without showing a title twice. Recently added items have `added_at`, `watched`
+(for a show: every episode watched) and `art.backdrop` (a 16:9 picture for the
+tile; `null` when there's none).
 
 `DELETE /api/continue/{id}`: remove from Continue watching.
 
@@ -117,11 +124,25 @@ is `saver`, `auto` or `best`; the rest are `true`/`false`.
 
 `GET /api/library?type=all|movie|show&genre=Comedy&sort=added|title|year&offset=0&limit=60`
 
+Optional filters, combined with the above:
+
+| Parameter | Values | Meaning |
+|---|---|---|
+| `unwatched` | `true` | Only titles this profile hasn't finished (for shows: any episode unwatched) |
+| `decade` | `1950` | Year from 1950 to 1959 (`400` if it doesn't end in 0) |
+| `resolution` | `4k`, `1080p`, `720p`, `sd` | Picture size bucket (same rule as `tech.resolution` below) |
+
 ```json
 {"total": 128, "items": [
   {"id": "vi1a2b", "kind": "movie", "title": "Metropolis", "year": 1927,
-   "art": {"poster": "/api/art/vi1a2b/poster?w=342"}, "colors": {"bg": "#C9A227", "fg": "#1B1608"}}]}
+   "art": {"poster": "/api/art/vi1a2b/poster?w=342"}, "colors": {"bg": "#C9A227", "fg": "#1B1608"}}],
+ "facets": {"genres": ["Comedy", "Drama"], "decades": [2020, 2010, 1950],
+            "resolutions": ["4k", "1080p", "720p", "sd"], "unwatched": true}}
 ```
+
+`facets` are the choices worth offering for this profile's whole library (not
+narrowed by the current filters), so the app never offers a filter that can
+only return nothing.
 
 ### Title details
 
@@ -147,6 +168,25 @@ and `"next_up": "vi…"` (the episode Play/Resume should start). For shows,
 
 `progress.duration` (and `runtime`) can be `null` when it isn't known yet.
 
+`tech`: technical details of the file (for a show: the most common values
+across its episodes, and `size` is all episodes together), or `null` if the
+file couldn't be read yet. Any key may be `null`.
+
+```json
+"tech": {"resolution": "2160p", "hdr": "HDR10", "video_codec": "HEVC",
+         "audio_codec": "DTS-HD MA", "audio_channels": "5.1",
+         "container": "MKV", "size": 18400000000}
+```
+
+- `resolution`: picture height, counting wide films by their width (a 1920×800
+  film is `"1080p"`). The app shows 2000+ as **4K**, 1000+ as **1080p**, 700+
+  as **720p**, else **SD**; the library's `resolution` filter uses the same
+  buckets.
+- `hdr`: `"HDR10"`, `"Dolby Vision"`, `"HLG"` or `null` (SDR). HDR10+ files
+  show as `"HDR10"` (telling them apart needs reading the picture data).
+- `audio_codec` / `audio_channels`: the first audio track, e.g. `"AAC"`,
+  `"AC-3"`, `"DTS-HD MA"`, `"TrueHD"`; `"2.0"`, `"5.1"`, `"7.1"`. `size` is bytes.
+
 Missing artwork: art fields are `null`. The UI shows a coloured block using
 `colors` with the title, as in the mockup.
 
@@ -162,7 +202,10 @@ episode). All return `204`.
 {"url": "/api/stream/vi1a2b", "type": "video/mp4", "start_at": 1022,
  "captions": [{"label": "English", "lang": "en", "url": "/api/captions/vi1a2b/en.vtt"}],
  "next": {"id": "vi…", "title": "S1 E4 · Picnic"},
- "ticket": "1764700000.3f9c…"}
+ "ticket": "1764700000.3f9c…",
+ "audio_tracks": [{"id": "a1", "label": "English", "lang": "en", "detail": "DTS-HD MA 5.1", "default": true},
+                  {"id": "a2", "label": "English · Commentary", "lang": "en", "detail": "AAC 2.0"}],
+ "queue": [{"id": "vi…", "title": "S1 E4 · Picnic", "runtime": 540, "still": "/api/art/vi…/still?w=320"}]}
 ```
 
 Stage 1 plays files the iPhone can play directly (MP4/M4V/MOV with H.264 or
@@ -173,6 +216,14 @@ seeking (HTTP Range). If a file can't be played yet: `409` with
 `captions` is always `[]` in stage 1, and `next` is `null` for movies and
 last episodes. Stage 2 adds HLS URLs
 (`type: application/vnd.apple.mpegurl`) and intro/credits markers.
+
+- `audio_tracks`: the audio tracks in the file, in order (`lang` and the
+  name part of `label` may be missing when the file doesn't say). The browser
+  does the switching (`video.audioTracks` in Safari); this list lets other
+  browsers at least show what's there. One track: the app can hide the Audio
+  section.
+- `queue`: the next episodes (up to 3), the first one the same as `next`;
+  `[]` for movies and last episodes. `still` may be `null`.
 
 `POST /api/progress` with `{"id": "vi1a2b", "seconds": 1100, "duration": 9180, "ticket": "…"}`
 every ~10 seconds while playing and on pause/close. 95%+ counts as watched.
@@ -231,6 +282,7 @@ server, resized to the requested width.
 
 | Stage | Endpoints |
 |---|---|
+| 2 | `credits_at` in `/api/play` (seconds where the credits start; the Up next card appears there, else in the last 20 seconds) |
 | 3 | `GET /api/search?q=&by=all\|title\|actor\|director&decade=` (results include `why`, typo `corrected_to`, people); `GET /api/people/{id}`; `POST /api/pick` with mood/genres/type/length/rating/unwatched → 3 titles |
 | 4 | `GET /api/catalog/search?q=` (TMDB, with IMDb IDs); `GET/POST /api/requests`; admin: `POST /api/requests/{id}/approve\|decline\|cant_find`, `GET /api/admin/needs-check`, `POST /api/admin/match`; in-app notifications: `GET /api/notifications` (newest first, with an unread count for the badge; admins: new requests; requesters: approved / added / couldn't find), `POST /api/notifications/read` (mark some or all as read) |
-| 5 | Intro/credits markers in `/api/play`; trickplay sprite URLs; `GET /api/admin/health` |
+| 5 | Intro markers in `/api/play`; trickplay sprite URLs; `GET /api/admin/health` |

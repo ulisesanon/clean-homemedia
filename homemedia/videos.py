@@ -86,6 +86,63 @@ def probe(path: Path) -> dict:
         return {}
 
 
+VIDEO_NAMES = {"h264": "H.264", "hevc": "HEVC", "av1": "AV1", "vp9": "VP9", "mpeg2video": "MPEG-2",
+               "mpeg4": "MPEG-4", "vc1": "VC-1"}
+AUDIO_NAMES = {"aac": "AAC", "ac3": "AC-3", "eac3": "E-AC-3", "dts": "DTS", "truehd": "TrueHD", "flac": "FLAC",
+               "opus": "Opus", "mp3": "MP3", "alac": "ALAC", "vorbis": "Vorbis", "pcm_s16le": "PCM",
+               "pcm_s24le": "PCM"}
+LANGS = {"eng": ("en", "English"), "spa": ("es", "Spanish"), "fra": ("fr", "French"), "fre": ("fr", "French"),
+         "deu": ("de", "German"), "ger": ("de", "German"), "ita": ("it", "Italian"), "por": ("pt", "Portuguese"),
+         "jpn": ("ja", "Japanese"), "kor": ("ko", "Korean"), "zho": ("zh", "Chinese"), "chi": ("zh", "Chinese"),
+         "rus": ("ru", "Russian"), "nld": ("nl", "Dutch"), "dut": ("nl", "Dutch"), "swe": ("sv", "Swedish"),
+         "hin": ("hi", "Hindi"), "ara": ("ar", "Arabic"), "pol": ("pl", "Polish"), "tur": ("tr", "Turkish")}
+
+
+GENERIC_HANDLERS = {"SoundHandler", "Core Media Audio", "GPAC ISO Audio Handler", "Mainconcept MP4 Sound Media Handler",
+                    "ISO Media file produced by Google Inc.", ""}
+
+
+def _channels(stream: dict) -> str | None:
+    n = stream.get("channels")
+    if not n:
+        return None
+    return {1: "1.0", 2: "2.0", 3: "2.1", 6: "5.1", 7: "6.1", 8: "7.1"}.get(n, f"{n}ch")
+
+
+def _audio_label(stream: dict) -> str:
+    name = AUDIO_NAMES.get(stream.get("codec_name"), (stream.get("codec_name") or "").upper())
+    profile = stream.get("profile") or ""
+    if stream.get("codec_name") == "dts" and profile.startswith("DTS-HD"):
+        name = profile  # "DTS-HD MA", "DTS-HD HRA"
+    return name
+
+
+def _hdr(video: dict) -> str | None:
+    if any("DOVI" in (d.get("side_data_type") or "") for d in video.get("side_data_list") or []):
+        return "Dolby Vision"
+    return {"smpte2084": "HDR10", "arib-std-b67": "HLG"}.get(video.get("color_transfer"))
+
+
+def _audio_tracks(streams: list) -> list[dict]:
+    tracks = []
+    for n, s in enumerate((s for s in streams if s.get("codec_type") == "audio"), 1):
+        tags = s.get("tags") or {}
+        code = (tags.get("language") or "").lower()
+        lang, language = LANGS.get(code, (code if len(code) == 2 else None, None))
+        # MKV keeps a track name in "title"; MP4 in "handler_name" (often a
+        # generic placeholder, which isn't a real name).
+        title = tags.get("title") or tags.get("handler_name")
+        if title in GENERIC_HANDLERS:
+            title = None
+        label = " · ".join(x for x in (language, title) if x) or f"Track {n}"
+        detail = " ".join(x for x in (_audio_label(s), _channels(s)) if x)
+        track = {"id": f"a{n}", "label": label, "lang": lang, "detail": detail}
+        if (s.get("disposition") or {}).get("default"):
+            track["default"] = True
+        tracks.append(track)
+    return tracks
+
+
 def media_info(path: Path) -> dict:
     """Duration, codecs and whether the iPhone can play the file as it is."""
     info = probe(path)
@@ -93,7 +150,8 @@ def media_info(path: Path) -> dict:
         # ffprobe failed (timeout, file still copying, drive hiccup): unknown, not
         # "unplayable", so the next scan tries again.
         return {"duration": None, "container": path.suffix.lower().lstrip("."), "vcodec": None,
-                "acodec": None, "playable": None}
+                "acodec": None, "playable": None, "width": None, "height": None, "hdr": None,
+                "audio_label": None, "audio_channels": None, "audio_tracks": None}
     streams = info.get("streams") or []
     video = next((s for s in streams if s.get("codec_type") == "video"
                   and not (s.get("disposition") or {}).get("attached_pic")), None)
@@ -115,7 +173,12 @@ def media_info(path: Path) -> dict:
         and (audio is None or acodec in DIRECT_AUDIO)
     )
     return {"duration": duration, "container": ext, "vcodec": vcodec, "acodec": acodec,
-            "playable": int(playable)}
+            "playable": int(playable),
+            "width": video.get("width") if video else None, "height": video.get("height") if video else None,
+            "hdr": _hdr(video) if video else None,
+            "audio_label": _audio_label(audio) if audio else None,
+            "audio_channels": _channels(audio) if audio else None,
+            "audio_tracks": json.dumps(_audio_tracks(streams))}
 
 
 def _clean(text: str) -> str:
@@ -269,10 +332,12 @@ class VideoScanner:
                         """
                         INSERT INTO videos (id, path, mtime, size, kind, title, year, show, season,
                                             episode, problem, has_subs, created, duration,
-                                            container, vcodec, acodec, playable)
+                                            container, vcodec, acodec, playable, width, height, hdr,
+                                            audio_label, audio_channels, audio_tracks)
                         VALUES (:id, :path, :mtime, :size, :kind, :title, :year, :show, :season,
                                 :episode, :problem, :has_subs, :created, :duration,
-                                :container, :vcodec, :acodec, :playable)
+                                :container, :vcodec, :acodec, :playable, :width, :height, :hdr,
+                                :audio_label, :audio_channels, :audio_tracks)
                         ON CONFLICT(id) DO UPDATE SET
                             mtime=excluded.mtime, size=excluded.size, kind=excluded.kind,
                             title=excluded.title, year=excluded.year, show=excluded.show,
@@ -280,7 +345,9 @@ class VideoScanner:
                             problem=excluded.problem, has_subs=excluded.has_subs,
                             duration=excluded.duration, container=excluded.container,
                             vcodec=excluded.vcodec, acodec=excluded.acodec,
-                            playable=excluded.playable
+                            playable=excluded.playable, width=excluded.width, height=excluded.height,
+                            hdr=excluded.hdr, audio_label=excluded.audio_label,
+                            audio_channels=excluded.audio_channels, audio_tracks=excluded.audio_tracks
                         """,
                         {"id": video_id(rel), "path": rel, "mtime": st.st_mtime, "size": st.st_size,
                          "has_subs": int(has_subs), "created": created, **info},

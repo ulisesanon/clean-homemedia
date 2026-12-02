@@ -191,6 +191,12 @@ MIGRATIONS = [
     ("videos", "vcodec", "TEXT"),
     ("videos", "acodec", "TEXT"),
     ("videos", "playable", "INTEGER"),      # 1 = the iPhone can play the file as it is
+    ("videos", "width", "INTEGER"),
+    ("videos", "height", "INTEGER"),
+    ("videos", "hdr", "TEXT"),              # HDR10 | Dolby Vision | HLG | NULL (SDR)
+    ("videos", "audio_label", "TEXT"),      # first audio track, e.g. "DTS-HD MA"
+    ("videos", "audio_channels", "TEXT"),   # e.g. "5.1"
+    ("videos", "audio_tracks", "TEXT"),     # JSON list, for the player
 ]
 
 
