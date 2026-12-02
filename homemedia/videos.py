@@ -1,0 +1,194 @@
+"""Video library: scans the videos folder and works out what each file is.
+
+Infuse fetches posters and descriptions itself, but only if it can recognise
+the file name. The scanner uses the same naming rules, so the status page can
+point out files Infuse is likely to get wrong, before you find out on the couch.
+
+Recognised layouts (the same ones Infuse, Plex and Jellyfin use):
+
+    Movies/Inception (2010)/Inception (2010).mkv
+    Movies/Inception.2010.1080p.BluRay.mkv
+    TV Shows/The Office/Season 02/The Office - S02E05.mkv
+    TV Shows/The Office/S02E05.mkv               (show name taken from the folder)
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import re
+import threading
+from pathlib import Path
+
+from . import db
+from .scanner import now_iso
+
+log = logging.getLogger("homemedia.videos")
+
+VIDEO_EXTS = {
+    "mkv", "mp4", "m4v", "mov", "avi", "wmv", "ts", "m2ts", "mts", "webm",
+    "mpg", "mpeg", "flv", "vob", "iso", "3gp",
+}
+SUBTITLE_EXTS = {"srt", "ass", "ssa", "sub", "idx", "vtt", "sup"}
+
+EPISODE_RES = [
+    re.compile(r"[Ss](?P<season>\d{1,2})[ ._-]?[Ee](?P<episode>\d{1,3})"),
+    re.compile(r"(?<![0-9])(?P<season>\d{1,2})x(?P<episode>\d{2,3})(?![0-9])"),
+]
+YEAR_RE = re.compile(r"(?<![0-9])(?P<year>19[0-9]{2}|20[0-9]{2})(?![0-9])")
+SEASON_DIR_RE = re.compile(r"^(season|series|staffel|saison|temporada)[ ._-]*\d+$|^s\d{1,2}$", re.I)
+# Tags that come after the title in scene-style names; everything from here on is dropped.
+JUNK_RE = re.compile(
+    r"[ ._\-\[(](2160p|1080p|720p|480p|4k|uhd|hdr|hdr10|dv|bluray|blu-ray|brrip|bdrip|"
+    r"web-?dl|webrip|web|hdtv|dvdrip|dvd|remux|x264|x265|h\.?264|h\.?265|hevc|avc|"
+    r"aac|ac3|dts|atmos|truehd|proper|repack|extended|unrated|imax)([ ._\-\])]|$)",
+    re.I,
+)
+
+
+def video_id(relpath: str) -> str:
+    return "vi" + hashlib.sha1(relpath.encode()).hexdigest()[:12]
+
+
+def _clean(text: str) -> str:
+    text = text.replace(".", " ").replace("_", " ")
+    text = re.sub(r"\s+", " ", text)
+    return text.strip(" -[]()")
+
+
+def parse(relpath: str) -> dict:
+    """Work out whether a file is a movie or an episode, and its title/year/etc.
+
+    Returns a dict with kind = "movie" | "episode" | "unknown" and a `problem`
+    string (or None) explaining what Infuse is likely to struggle with.
+    """
+    parts = Path(relpath).parts
+    stem = Path(relpath).stem
+    folders = list(parts[:-1])
+
+    # --- TV episode? ---
+    for rx in EPISODE_RES:
+        m = rx.search(stem)
+        if m:
+            season, episode = int(m["season"]), int(m["episode"])
+            show = _clean(stem[: m.start()])
+            if not show:
+                # "S02E05.mkv" — take the show name from the folders above.
+                for folder in reversed(folders):
+                    if not SEASON_DIR_RE.match(folder) and folder.lower() not in ("tv", "tv shows", "shows", "series"):
+                        show = _clean(folder)
+                        break
+            year = None
+            ym = YEAR_RE.search(show) if show else None
+            if ym:
+                year = int(ym["year"])
+                show = _clean(show[: ym.start()]) or show
+            title = _clean(stem[m.end():]) or None
+            if title:
+                title = JUNK_RE.split(title)[0].strip() or None
+            return {
+                "kind": "episode", "show": show or None, "season": season, "episode": episode,
+                "title": title, "year": year,
+                "problem": None if show else "Couldn't tell which show this episode belongs to. "
+                                               "Put it in a folder named after the show.",
+            }
+
+    # --- Movie? ---
+    # Prefer the file name; fall back to the folder name ("Inception (2010)/movie.mkv").
+    for candidate in [stem] + list(reversed(folders))[:1]:
+        # Use the last year in the name: "Blade Runner 2049 (2017)", "2001 A Space Odyssey (1968)".
+        matches = [m for m in YEAR_RE.finditer(candidate) if m.start() > 0]
+        m = matches[-1] if matches else None
+        if m:
+            title = _clean(candidate[: m.start()])
+            if title:
+                return {"kind": "movie", "title": title, "year": int(m["year"]),
+                        "show": None, "season": None, "episode": None, "problem": None}
+
+    title = _clean(JUNK_RE.split(stem)[0]) or stem
+    in_tv_folder = any(f.lower() in ("tv", "tv shows", "shows", "series") for f in folders)
+    problem = (
+        "Looks like a TV episode but has no season/episode number. Rename it like "
+        "'Show Name - S01E02'."
+        if in_tv_folder else
+        f"No year in the name, so Infuse may pick the wrong movie. Rename it like '{title} (YEAR)'."
+    )
+    return {"kind": "unknown", "title": title, "year": None,
+            "show": None, "season": None, "episode": None, "problem": problem}
+
+
+class VideoScanner:
+    def __init__(self, videos_dir: Path, db_path: Path):
+        self.videos_dir = videos_dir
+        self.db_path = db_path
+        self.lock = threading.Lock()
+        self.scanning = False
+
+    def scan(self) -> None:
+        if not self.lock.acquire(blocking=False):
+            return
+        try:
+            self.scanning = True
+            self._scan()
+        except Exception:
+            log.exception("Video scan failed")
+        finally:
+            self.scanning = False
+            self.lock.release()
+
+    def _scan(self) -> None:
+        if not self.videos_dir.is_dir():
+            log.warning("Videos folder %s does not exist", self.videos_dir)
+            return
+        conn = db.connect(self.db_path)
+        try:
+            known = {r["path"]: r["mtime"] for r in conn.execute("SELECT path, mtime FROM videos")}
+            seen: set[str] = set()
+            created = now_iso()
+            for root, dirs, files in os.walk(self.videos_dir):
+                dirs[:] = [d for d in dirs if not d.startswith(".")]
+                names = set(files)
+                for name in files:
+                    if name.startswith("."):
+                        continue
+                    ext = os.path.splitext(name)[1].lower().lstrip(".")
+                    if ext not in VIDEO_EXTS:
+                        continue
+                    if "sample" in name.lower() and os.path.getsize(os.path.join(root, name)) < 200_000_000:
+                        continue
+                    path = Path(root) / name
+                    rel = path.relative_to(self.videos_dir).as_posix()
+                    seen.add(rel)
+                    st = path.stat()
+                    stem = os.path.splitext(name)[0]
+                    has_subs = any(
+                        n.startswith(stem) and os.path.splitext(n)[1].lower().lstrip(".") in SUBTITLE_EXTS
+                        for n in names
+                    )
+                    if known.get(rel) == st.st_mtime:
+                        conn.execute("UPDATE videos SET has_subs = ? WHERE path = ?", (int(has_subs), rel))
+                        continue
+                    info = parse(rel)
+                    conn.execute(
+                        """
+                        INSERT INTO videos (id, path, mtime, size, kind, title, year, show, season,
+                                            episode, problem, has_subs, created)
+                        VALUES (:id, :path, :mtime, :size, :kind, :title, :year, :show, :season,
+                                :episode, :problem, :has_subs, :created)
+                        ON CONFLICT(id) DO UPDATE SET
+                            mtime=excluded.mtime, size=excluded.size, kind=excluded.kind,
+                            title=excluded.title, year=excluded.year, show=excluded.show,
+                            season=excluded.season, episode=excluded.episode,
+                            problem=excluded.problem, has_subs=excluded.has_subs
+                        """,
+                        {"id": video_id(rel), "path": rel, "mtime": st.st_mtime, "size": st.st_size,
+                         "has_subs": int(has_subs), "created": created, **info},
+                    )
+            for rel in known:
+                if rel not in seen:
+                    conn.execute("DELETE FROM videos WHERE path = ?", (rel,))
+            conn.commit()
+            log.info("Video scan finished (%d files)", len(seen))
+        finally:
+            conn.close()

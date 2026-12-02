@@ -83,6 +83,7 @@ if [[ $FIRST_INSTALL -eq 1 ]]; then
   cat > "$CONF" <<EOF
 # homemedia settings. After editing, run:  sudo systemctl restart homemedia
 music_dir = "$MEDIA_DIR/music"
+videos_dir = "$MEDIA_DIR/videos"
 data_dir = "$DATA_DIR"
 username = $(q "$HM_USER")
 password = $(q "$HM_PASS")

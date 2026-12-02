@@ -208,11 +208,18 @@ the internet.
 
    This address works both at home and away, as long as Tailscale is on.
 
+## Part 7: Videos (Infuse)
+
+Movies and TV shows go in the **videos** folder of the same shared folder.
+Follow **[VIDEOS.md](VIDEOS.md)** to name them so posters show up and to
+connect Infuse.
+
 ---
 
 ## Everyday stuff
 
-**Update homemedia** when new features are added:
+**Update homemedia** when new features are added. If you set up homemedia
+before videos were added, this is all you need to get them:
 
 ```bash
 ssh YOUR-USERNAME@homemedia.local

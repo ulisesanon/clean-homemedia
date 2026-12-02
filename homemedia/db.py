@@ -68,6 +68,22 @@ CREATE TABLE IF NOT EXISTS stars (
     created  TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS videos (
+    id       TEXT PRIMARY KEY,
+    path     TEXT NOT NULL UNIQUE,      -- relative to videos_dir
+    mtime    REAL NOT NULL,
+    size     INTEGER NOT NULL,
+    kind     TEXT NOT NULL,             -- movie | episode | unknown
+    title    TEXT,
+    year     INTEGER,
+    show     TEXT,
+    season   INTEGER,
+    episode  INTEGER,
+    problem  TEXT,                      -- why Infuse may not recognise it, or NULL
+    has_subs INTEGER NOT NULL DEFAULT 0,
+    created  TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS plays (
     song_id     TEXT PRIMARY KEY,
     count       INTEGER NOT NULL DEFAULT 0,

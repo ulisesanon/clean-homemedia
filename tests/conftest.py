@@ -44,7 +44,7 @@ def library(tmp_path):
 
 @pytest.fixture
 def client(tmp_path, library):
-    cfg = Config(music_dir=library, data_dir=tmp_path / "data", username=USER, password=PASSWORD,
+    cfg = Config(music_dir=library, videos_dir=tmp_path / "videos", data_dir=tmp_path / "data", username=USER, password=PASSWORD,
                  scan_interval_minutes=0)
     cfg.data_dir.mkdir()
     cfg.cache_dir.mkdir()
@@ -54,6 +54,7 @@ def client(tmp_path, library):
         app.state.scanner.lock.acquire()  # wait for startup scan
         app.state.scanner.lock.release()
         c.cfg = cfg
+        c.app = app
         c.scanner = app.state.scanner
         yield c
 

@@ -7,6 +7,7 @@ import html
 import logging
 import secrets
 import socket
+import threading
 from contextlib import asynccontextmanager
 
 import uvicorn
@@ -14,9 +15,10 @@ from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
-from . import __version__, config, db
+from . import __version__, config, db, webdav
 from .scanner import Scanner
 from .subsonic import make_router
+from .videos import VideoScanner
 
 log = logging.getLogger("homemedia")
 
@@ -24,24 +26,31 @@ log = logging.getLogger("homemedia")
 def create_app(cfg: config.Config) -> FastAPI:
     db.init(cfg.db_path)
     scanner = Scanner(cfg.music_dir, cfg.db_path)
+    video_scanner = VideoScanner(cfg.videos_dir, cfg.db_path)
+
+    def scan_all():
+        scanner.scan()
+        video_scanner.scan()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         async def periodic():
             while True:
-                await asyncio.to_thread(scanner.scan)
+                await asyncio.to_thread(scan_all)
                 await asyncio.sleep(max(1, cfg.scan_interval_minutes) * 60)
 
         task = asyncio.create_task(periodic()) if cfg.scan_interval_minutes > 0 else None
         if task is None:
-            scanner.scan_in_background()
+            threading.Thread(target=scan_all, daemon=True).start()
         yield
         if task:
             task.cancel()
 
     app = FastAPI(title="homemedia", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.scanner = scanner
+    app.state.video_scanner = video_scanner
     app.include_router(make_router(cfg, scanner))
+    app.include_router(webdav.make_router(cfg))
 
     security = HTTPBasic()
 
@@ -62,11 +71,34 @@ def create_app(cfg: config.Config) -> FastAPI:
                 t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                 for t in ("songs", "albums", "artists", "playlists")
             }
+            v = conn.execute(
+                """SELECT SUM(kind = 'movie') AS movies,
+                          COUNT(DISTINCT CASE WHEN kind = 'episode' THEN show END) AS shows,
+                          SUM(kind = 'episode') AS episodes,
+                          SUM(problem IS NOT NULL) AS problems
+                   FROM videos"""
+            ).fetchone()
+            problems = conn.execute(
+                "SELECT path, problem FROM videos WHERE problem IS NOT NULL ORDER BY path LIMIT 25"
+            ).fetchall()
         finally:
             conn.close()
         host = request.headers.get("host") or f"{socket.gethostname()}.local:{cfg.port}"
-        state = "Scanning now…" if scanner.scanning else f"Last scan: {scanner.last_scan or 'not yet'}"
+        state = "Scanning now…" if (scanner.scanning or video_scanner.scanning) else f"Last scan: {scanner.last_scan or 'not yet'}"
         e = html.escape
+        problem_html = ""
+        if problems:
+            rows = "".join(
+                f"<li><code>{e(r['path'])}</code><br><span class='l'>{e(r['problem'])}</span></li>"
+                for r in problems
+            )
+            more = f"<p class='l'>…and {v['problems'] - len(problems)} more.</p>" if v["problems"] > len(problems) else ""
+            problem_html = (
+                f"<div class='card'><b>⚠️ {v['problems']} video(s) Infuse may not recognise</b>"
+                f"<ul class='p'>{rows}</ul>{more}"
+                "<p class='l'>Rename them as suggested, then scan again. "
+                "See the naming guide in docs/VIDEOS.md.</p></div>"
+            )
         return f"""<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{e(cfg.server_name)}</title>
@@ -76,7 +108,8 @@ def create_app(cfg: config.Config) -> FastAPI:
  .card{{background:#fff;border-radius:14px;padding:18px 20px;margin:14px 0;box-shadow:0 1px 3px #0001}}
  .grid{{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;text-align:center}}
  .n{{font-size:1.6rem;font-weight:600}} .l{{color:#666;font-size:.8rem}}
- code{{background:#eee;padding:2px 6px;border-radius:6px}}
+ code{{background:#eee;padding:2px 6px;border-radius:6px;word-break:break-all}}
+ ul.p{{padding-left:18px}} ul.p li{{margin:8px 0}}
  button{{font-size:1rem;padding:10px 16px;border-radius:10px;border:0;background:#1d1d1f;color:#fff}}
  @media (prefers-color-scheme:dark){{body{{background:#111;color:#eee}}.card{{background:#1c1c1e}}
    code{{background:#333}}.l{{color:#aaa}}button{{background:#eee;color:#111}}}}
@@ -88,9 +121,16 @@ def create_app(cfg: config.Config) -> FastAPI:
  <div><div class="n">{counts['artists']}</div><div class="l">artists</div></div>
  <div><div class="n">{counts['playlists']}</div><div class="l">playlists</div></div>
 </div>
+<div class="card grid">
+ <div><div class="n">{v['movies'] or 0}</div><div class="l">movies</div></div>
+ <div><div class="n">{v['shows'] or 0}</div><div class="l">TV shows</div></div>
+ <div><div class="n">{v['episodes'] or 0}</div><div class="l">episodes</div></div>
+ <div><div class="n">{v['problems'] or 0}</div><div class="l">to fix</div></div>
+</div>
+{problem_html}
 <div class="card">
  <p>{e(state)}</p>
- <form method="post" action="/scan"><button>Scan for new music</button></form>
+ <form method="post" action="/scan"><button>Scan for new music &amp; videos</button></form>
 </div>
 <div class="card">
  <b>Connect your phone (Amperfy)</b>
@@ -98,12 +138,19 @@ def create_app(cfg: config.Config) -> FastAPI:
  Password: the one you chose during install.</p>
  <p class="l">Music folder on the server: <code>{e(str(cfg.music_dir))}</code></p>
 </div>
+<div class="card">
+ <b>Connect Infuse (videos)</b>
+ <p>Add Files → <b>WebDAV</b><br>Address: <code>{e(host.split(':')[0])}</code><br>
+ Port: <code>{e(host.split(':')[1] if ':' in host else str(cfg.port))}</code><br>
+ Path: <code>/dav</code><br>Same username and password as above.</p>
+ <p class="l">Videos folder on the server: <code>{e(str(cfg.videos_dir))}</code></p>
+</div>
 <p class="l">homemedia {__version__}</p>
 </body></html>"""
 
     @app.post("/scan", dependencies=[Depends(require_login)])
     def scan_now():
-        scanner.scan_in_background()
+        threading.Thread(target=scan_all, daemon=True).start()
         return RedirectResponse("/", status_code=303)
 
     return app

@@ -13,6 +13,7 @@ DEFAULT_PATH = "/etc/homemedia/config.toml"
 @dataclass
 class Config:
     music_dir: Path
+    videos_dir: Path
     data_dir: Path
     username: str
     password: str
@@ -34,8 +35,11 @@ def load(path: str | None = None) -> Config:
     path = path or os.environ.get("HOMEMEDIA_CONFIG", DEFAULT_PATH)
     with open(path, "rb") as f:
         raw = tomllib.load(f)
+    music_dir = Path(raw["music_dir"]).expanduser()
     cfg = Config(
-        music_dir=Path(raw["music_dir"]).expanduser(),
+        music_dir=music_dir,
+        # Older config files have no videos_dir; default to a "videos" folder next to "music".
+        videos_dir=Path(raw.get("videos_dir", music_dir.parent / "videos")).expanduser(),
         data_dir=Path(raw.get("data_dir", "/var/lib/homemedia")).expanduser(),
         username=raw["username"],
         password=raw["password"],

@@ -6,7 +6,9 @@ best existing iPhone apps instead of needing its own.
 - **Music:** speaks the [Subsonic / OpenSubsonic API](https://opensubsonic.netlify.app),
   so it works with **Amperfy** (iPhone, with CarPlay and offline downloads),
   play:Sub, Narjo, Symfonium, Feishin and others.
-- **Video:** coming next, served to **Infuse**.
+- **Video:** shares your movies and TV shows over WebDAV to **Infuse**, which
+  adds posters and plays almost any format. The server checks file names and
+  flags the ones Infuse won't recognise. See [docs/VIDEOS.md](docs/VIDEOS.md).
 
 👉 **New here? Follow the [beginner setup guide](docs/SETUP.md).**
 
@@ -16,7 +18,7 @@ best existing iPhone apps instead of needing its own.
 |---|---|---|
 | 1 | Music library: scan folders, read tags and cover art, SQLite | ✅ |
 | 2 | Subsonic API: browse, search, stream, cover art, playlists, favorites, play counts, transcoding over cellular | ✅ |
-| 3 | Video library: movies and shows, posters from TMDB, served to Infuse | ⏳ next |
+| 3 | Video library: movies and shows detected from names, read-only WebDAV share for Infuse, naming checks | ✅ |
 | 4 | Web app: browse and manage the library, upload from a browser | ⏳ |
 | 5 | Extras: lyrics, multiple users, synced "continue where I left off" | ⏳ |
 
@@ -28,6 +30,8 @@ homemedia/
   db.py         SQLite schema
   scanner.py    walks the music folder, reads tags (mutagen), keeps the DB in sync
   subsonic.py   the Subsonic API that phone apps talk to (/rest/*)
+  videos.py     scans the videos folder, works out movie / episode from names
+  webdav.py     read-only WebDAV share of the videos folder for Infuse (/dav)
   main.py       web server, status page, background rescans
 install.sh      one-shot installer for Ubuntu/Debian (systemd service, Samba share)
 ```
