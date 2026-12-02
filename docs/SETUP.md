@@ -7,10 +7,18 @@ know how to code. Every command is copy and paste.
 **Time:** about 1 hour, most of it waiting.
 
 **You need:**
-- The old laptop, plugged into power. A network cable to your router is best,
-  but Wi-Fi works.
+- The old laptop, plugged into power. This guide assumes a **Dell Latitude
+  7000-series**, but any 64-bit laptop works.
 - A USB stick, **8 GB or bigger**. It will be erased.
 - Your Mac and your iPhone.
+- **Optional, for videos:** a **USB 3 external hard drive**. The laptop's own
+  drive is fast but small (usually 256–512 GB), which is fine for music but
+  fills up quickly with movies. A 2–4 TB drive is plenty to start.
+
+**A network cable or Wi-Fi?** Wi-Fi is fine to start. A cable to the router
+is more reliable when several people watch at once. **Starlink's current
+routers have no cable port**, so a cable needs Starlink's **Ethernet Adapter**
+(about $25 from Starlink).
 
 > ⚠️ **Installing Ubuntu erases everything on the laptop**, Windows included.
 > Copy off anything you want to keep first.
@@ -21,11 +29,20 @@ know how to code. Every command is copy and paste.
   2010 or later is. If it says 32-bit, stop and tell me, because Ubuntu won't
   install.
 - **Mind the battery.** An old laptop plugged in 24/7 keeps its battery at
-  100%, and old batteries can swell over time. If the battery comes out
-  easily, take it out and run on the charger alone. If it doesn't, look in
-  the laptop's BIOS or setup screen for a *battery charge limit* (often
-  80%) and turn it on. Either way, glance at the laptop now and then: if the
-  case starts bulging, unplug it and replace the battery.
+  100%, and old batteries can swell over time. Dell laptops can stop charging
+  early:
+  1. Restart the laptop and tap **F2** as soon as the Dell logo appears. This
+     opens the setup screen (BIOS).
+  2. Find the battery charging setting. On most Latitudes it's under **Power
+     Management** (or **Power**), called **Primary Battery Charge
+     Configuration** or **Battery Charge Configuration**.
+  3. Choose **Primarily AC Use**, or **Custom** with charging stopping at
+     **80%**.
+  4. **Apply**, then **Exit**.
+
+  Other brands often have a similar *battery charge limit* in their setup
+  screen. Either way, glance at the laptop now and then: if the case starts
+  bulging, unplug it and replace the battery.
 
 ---
 
@@ -219,6 +236,22 @@ the internet.
    ```
 
    This address works both at home and away, as long as Tailscale is on.
+
+### If your internet is Starlink
+
+- **Tailscale is required, not just recommended.** Starlink shares one
+  internet address between many customers, so the usual "open a port on your
+  router" approach can't work at all. Tailscale gets around that.
+- Usually Tailscale connects your phone straight to the laptop. Sometimes it
+  has to route through one of its relay servers, which is a bit slower.
+  Playback still works.
+- **Upload speed limits streaming away from home.** Starlink's standard plan
+  usually gives about 5–25 Mbps of upload, often less in the evening. That's
+  plenty for music (lossless uses about 1 Mbps) and enough for about 1–2
+  people watching video remotely at once. Watching at home doesn't use your
+  Starlink connection at all.
+- To check your upload speed, run a test at <https://speedtest.net> on any
+  device at home, ideally in the evening, and note the **Upload** number.
 
 ## Part 7: Videos (Infuse)
 

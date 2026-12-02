@@ -12,6 +12,8 @@ best existing iPhone apps instead of needing its own.
 
 👉 **New here? Follow the [beginner setup guide](docs/SETUP.md).**
 
+📋 **What's being built next:** [docs/PLAN.md](docs/PLAN.md), homemedia's own video app with profiles, requests and more.
+
 ## Status
 
 | Stage | What | Status |
