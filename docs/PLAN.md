@@ -31,7 +31,10 @@ on them are marked *(tune)*.
 
 **Decided: no cloud storage or cloud backups.** Everything stays on the local
 machine and the drives plugged into it. Backups get a second copy on a USB
-stick (`setup-usb-backup.sh`), never online.
+stick (`setup-usb-backup.sh`), never online. Outside services are limited to
+**Tailscale** (the connection for remote access only) and **TMDB** (looking up
+details and artwork only). Alerts are shown in the app only: no phone push,
+email or ntfy.
 
 ## Hardware-driven decisions
 

@@ -29,6 +29,9 @@ endpoint's shape in code without updating this file in the same pull request.
   Family-rated titles. The UI doesn't need to filter, but should show the
   KIDS badge from `/api/me`. Titles with no known rating are hidden from kids.
 - `PATCH /api/me/settings` returns `{"settings": {…all settings…}}`.
+- **Alerts are in-app only.** The `request_alerts` setting turns on
+  notifications inside the app (a list with a badge) about requests. There is
+  no phone push, email or ntfy.
 - **Ratings** (`rating`): `family` (G, PG, TV-Y, TV-Y7, TV-G, TV-PG), `teen`
   (PG-13, TV-14), `adult` (R, NC-17, TV-MA) or `null` (unknown).
 - **Error codes** used so far: `not_logged_in` (401), `wrong_password` /
@@ -207,5 +210,5 @@ you're using, can't be deleted.
 | Stage | Endpoints |
 |---|---|
 | 3 | `GET /api/search?q=&by=all|title|actor|director&decade=` (results include `why`, typo `corrected_to`, people); `GET /api/people/{id}`; `POST /api/pick` with mood/genres/type/length/rating/unwatched → 3 titles |
-| 4 | `GET /api/catalog/search?q=` (TMDB, with IMDb IDs); `GET/POST /api/requests`; admin: `POST /api/requests/{id}/approve|decline|cant_find`, `GET /api/admin/needs-check`, `POST /api/admin/match` |
+| 4 | `GET /api/catalog/search?q=` (TMDB, with IMDb IDs); `GET/POST /api/requests`; admin: `POST /api/requests/{id}/approve|decline|cant_find`, `GET /api/admin/needs-check`, `POST /api/admin/match`; in-app notifications: `GET /api/notifications` (newest first, with an unread count for the badge; admins: new requests; requesters: approved / added / couldn't find), `POST /api/notifications/read` (mark some or all as read) |
 | 5 | Intro/credits markers in `/api/play`; trickplay sprite URLs; `GET /api/admin/health` |

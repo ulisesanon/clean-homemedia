@@ -238,6 +238,9 @@ the laptop copy is still made.
 - **No cloud storage or cloud backups.** Everything stays on the local machine
   and the drives plugged into it. Outside services are only used for remote
   access (Tailscale) and looking up movie details and artwork (TMDB).
+- **Alerts stay in the app.** Request updates show up as notifications inside
+  homemedia, never as phone push, email or messages through other services,
+  so nothing about what your household watches or asks for leaves home.
 - **No disk encryption on the server.** An encrypted disk needs a password at
   every startup, so after a power cut the server would wait until someone typed
   it in. Nothing sensitive lives on the server besides your media.
