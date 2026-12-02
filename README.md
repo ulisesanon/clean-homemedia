@@ -36,6 +36,8 @@ homemedia/
   webdav.py     read-only WebDAV share of the videos folder for Infuse (/dav)
   main.py       web server, status page, background rescans
 install.sh      one-shot installer for Ubuntu/Debian (systemd service, Samba share)
+install-macos.sh  backup option: installer for a Mac (background service, keeps the Mac awake).
+                  Syntax-checked but not yet run on a real Mac
 ```
 
 - Albums are grouped by album name within a folder. Compilations with a
