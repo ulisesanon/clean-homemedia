@@ -25,7 +25,7 @@ function backdropSvg(bg, fg, seed) {
   const r = (n) => ((Math.sin(seed * 97.13 + n * 12.9898) * 43758.5453) % 1 + 1) % 1;
   const blobs = [0, 1, 2, 3].map((i) => `<circle cx="${(r(i) * 1280) | 0}" cy="${(r(i + 9) * 720) | 0}" r="${(180 + r(i + 4) * 320) | 0}" fill="${i % 2 ? fg : bg}" opacity="${(0.18 + r(i + 7) * 0.3).toFixed(2)}"/>`).join('');
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice">
-    <defs><radialGradient id="g" cx="70%" cy="35%" r="80%"><stop offset="0" stop-color="${bg}"/><stop offset="1" stop-color="#0E0F12"/></radialGradient>
+    <defs><radialGradient id="g" cx="70%" cy="35%" r="80%"><stop offset="0" stop-color="${bg}"/><stop offset="1" stop-color="#131211"/></radialGradient>
     <filter id="b"><feGaussianBlur stdDeviation="60"/></filter></defs>
     <rect width="1280" height="720" fill="url(#g)"/><g filter="url(#b)">${blobs}</g>
     <g stroke="${fg}" stroke-opacity=".10" stroke-width="2">${[0, 1, 2, 3, 4, 5, 6, 7].map((i) => `<line x1="${640 + i * 90}" y1="0" x2="${320 + i * 140}" y2="720"/>`).join('')}</g></svg>`;

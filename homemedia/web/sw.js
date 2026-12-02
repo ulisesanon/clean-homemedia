@@ -3,15 +3,15 @@
 // Always tries the network first, so updates show up straight away.
 // Never stores anything from /api (your library, videos, logins).
 const PREFIX = 'homemedia-shell-';
-const CACHE = PREFIX + 'v3';
+const CACHE = PREFIX + 'v4';
 const SHELL = [
   './', 'index.html', 'theme.css', 'app.css', 'manifest.webmanifest',
   'vendor/preact-htm.js',
   'js/app.js', 'js/api.js', 'js/store.js', 'js/hooks.js', 'js/ui.js', 'js/format.js',
   'js/screens/who.js', 'js/screens/home.js', 'js/screens/library.js', 'js/screens/title.js',
   'js/screens/player.js', 'js/screens/profile.js', 'js/mock.js',
-  'fonts/inter-latin-400-normal.woff2', 'fonts/inter-latin-500-normal.woff2',
-  'fonts/inter-latin-600-normal.woff2', 'fonts/space-grotesk-latin-700-normal.woff2',
+  'fonts/ibm-plex-sans-latin-400-normal.woff2', 'fonts/ibm-plex-sans-latin-500-normal.woff2',
+  'fonts/ibm-plex-sans-latin-600-normal.woff2', 'fonts/space-grotesk-latin-700-normal.woff2',
   'icons/icon.svg', 'icons/apple-touch-icon.png',
 ];
 

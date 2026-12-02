@@ -13,24 +13,53 @@ function findEpisode(t, id) {
   return null;
 }
 const epCode = (s, e) => `S${s.number} E${e.number}`;
+const two = (n) => String(n).padStart(2, '0');
 
 export function TitleScreen({ id }) {
   const { data: t, error, reload, setData } = useLoad(api.titlePath(id), () => api.title(id), [id]);
   useEffect(() => { window.scrollTo(0, 0); }, [id]);
 
-  if (error && !t) return html`<main class="screen title-page"><div class="pad top-bar"><${BackButton} onClick=${() => back('/')} /></div><${Problem} error=${error} onRetry=${reload} /></main>`;
-  if (!t) return html`<main class="screen title-page" aria-busy="true">
-    <div class="title-hero"><div class="hero-art skeleton"></div>
-      <div class="hero-content"><div class="skeleton line" style="width:70%;height:40px"></div><div class="skeleton line" style="width:50%"></div><div class="skeleton" style="height:52px;border-radius:var(--radius-button);margin-top:12px"></div></div></div>
+  if (error && !t) return html`<main class="screen title-page title-problem">
+    <div class="pad top-bar"><${BackButton} onClick=${() => back('/')} /></div>
+    <${Problem} error=${error} onRetry=${reload} />
   </main>`;
+  if (!t) return html`<${TitleSkeleton} />`;
 
   return html`<${TitleView} t=${t} setData=${setData} key=${t.id} />`;
+}
+
+/** Grey blocks in the same places as the real page (no spinner). */
+function TitleSkeleton() {
+  return html`<main class="screen title-page" aria-busy="true" aria-label="Loading">
+    <section class="title-hero" aria-hidden="true">
+      <div class="hero-art skeleton"></div>
+      <div class="hero-back"><${BackButton} onClick=${() => back('/')} /></div>
+      <div class="hero-content">
+        <div class="skeleton sk-line" style="width:30%"></div>
+        <div class="skeleton sk-title"></div>
+        <div class="skeleton sk-line" style="width:55%"></div>
+        <div class="skeleton sk-line" style="width:90%"></div>
+        <div class="skeleton sk-line" style="width:75%"></div>
+        <div class="hero-actions">
+          <div class="skeleton sk-play"></div>
+          <div class="skeleton sk-actions"></div>
+        </div>
+      </div>
+    </section>
+    <div class="episodes" aria-hidden="true">
+      <div class="pad"><div class="skeleton sk-tabs"></div></div>
+      <div class="hscroll episode-row">
+        ${[1, 2, 3, 4].map(() => html`<div class="episode"><div class="skeleton episode-frame"></div>
+          <div class="skeleton sk-line" style="width:70%;margin-top:var(--space-3)"></div></div>`)}
+      </div>
+    </div>
+  </main>`;
 }
 
 function TitleView({ t, setData }) {
   const isShow = t.kind === 'show';
   const c = t.colors || {};
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState('');
   const [showAll, setShowAll] = useState(false);
 
   // What the big button plays.
@@ -48,10 +77,12 @@ function TitleView({ t, setData }) {
   const canPlay = !isShow || !!next;
   const play = (vid = playId, sub = subtitle, fromStart = restart) => playTitle(vid, { title: t.title, subtitle: sub, restart: fromStart });
 
+  // `busy` names the field being saved ('' when idle): both toggles wait, the
+  // one being saved shows the saving line.
   async function toggle(field, apiCall, onText, offText) {
     if (busy) return;
     const on = !t[field];
-    setBusy(true);
+    setBusy(field);
     setData((current) => ({ ...current, [field]: on }));
     try {
       await apiCall(t.id, on);
@@ -60,45 +91,52 @@ function TitleView({ t, setData }) {
     } catch (err) {
       setData((current) => ({ ...current, [field]: t[field] }));
       toast(err.offline ? 'Can’t reach homemedia. Try again in a moment.' : err.message, 'error');
-    } finally { setBusy(false); }
+    } finally { setBusy(''); }
   }
 
-  const episodeCount = (t.seasons || []).reduce((n, s) => n + s.episodes.length, 0);
-  const eyebrow = isShow ? `Show · ${plural(episodeCount, 'episode')}` : 'Movie';
-  const longOverview = (t.overview || '').length > 160;
+  const seasons = t.seasons || [];
+  const episodeCount = seasons.reduce((n, s) => n + s.episodes.length, 0);
+  const eyebrow = isShow
+    ? [`Show`, seasons.length > 1 ? plural(seasons.length, 'season') : null, plural(episodeCount, 'episode')].filter(Boolean)
+    : ['Movie'];
+  const longOverview = (t.overview || '').length > 120;
+  const hasArt = !!(t.art && t.art.backdrop);
+  const meta = [t.year, runtime(t.runtime)].filter(Boolean);
 
   return html`<main class="screen title-page" style=${`--tint:${c.tint || 'var(--bg)'};--block-bg:${c.bg || 'var(--surface-2)'};--block-fg:${c.fg || 'var(--text)'}`}>
-    <section class="title-hero">
+    <section class=${'title-hero ' + (hasArt ? 'has-art' : 'no-art')}>
       <div class="hero-art">
-        <${Art} src=${t.art && t.art.backdrop} eager fallback=${html`<div class="hero-block"></div>`} />
+        <${Art} src=${hasArt && t.art.backdrop} eager fallback=${html`<div class="hero-block" aria-hidden="true"></div>`} />
         <div class="hero-shade"></div>
       </div>
       <div class="hero-back"><${BackButton} onClick=${() => back('/')} /></div>
 
       <div class="hero-content">
-        <span class="eyebrow">${eyebrow}</span>
+        <p class="eyebrow num">${eyebrow.map((x) => html`<span>${x}</span>`)}</p>
         <h1 class="hero-title">
           <${Art} src=${t.art && t.art.logo} alt=${t.title} class="title-logo" eager fallback=${html`<span class="hero-title-text">${t.title}</span>`} />
         </h1>
-        <div class="hero-meta">
-          ${[t.year, runtime(t.runtime)].filter(Boolean).map((m) => html`<span>${m}</span>`)}
-          ${t.rating ? html`<span class="rating-badge">${rating(t.rating)}</span>` : null}
-        </div>
-        ${t.genres && t.genres.length ? html`<div class="hero-genres">${t.genres.map((g) => html`<${Chip} href=${genreHref(g)}>${g}</${Chip}>`)}</div>` : null}
-        ${t.overview ? html`<p class=${'hero-overview ' + (showAll ? 'open' : '')}>${t.overview}</p>` : null}
-        ${longOverview ? html`<button class="link-btn" aria-expanded=${showAll ? 'true' : 'false'} onClick=${() => setShowAll(!showAll)}>${showAll ? 'Less' : 'More'}</button>` : null}
+        ${meta.length || t.rating ? html`<div class="hero-meta num">
+          ${meta.map((m) => html`<span>${m}</span>`)}
+          ${t.rating ? html`<span class="rating-badge" title="Rating">${rating(t.rating)}</span>` : null}
+        </div>` : null}
+        ${t.genres && t.genres.length ? html`<div class="hero-genres" aria-label="Genres">${t.genres.map((g) => html`<${Chip} href=${genreHref(g)}>${g}</${Chip}>`)}</div>` : null}
+        ${t.overview ? html`<p class=${'hero-overview ' + (showAll ? 'open' : '')} id="overview">${t.overview}</p>` : null}
+        ${longOverview ? html`<button class="link-btn more-btn" aria-controls="overview" aria-expanded=${showAll ? 'true' : 'false'} onClick=${() => setShowAll(!showAll)}>${showAll ? 'Less' : 'More'}</button>` : null}
 
         <div class="hero-actions">
           <button class="btn btn-accent btn-play" onClick=${() => play()} disabled=${!canPlay}><${Icon} name="play" size=${18} />${playLabel}</button>
-          <div class="hero-small-actions">
-            <button class="action" aria-pressed=${t.in_my_list ? 'true' : 'false'} disabled=${busy}
+          <div class="hero-small-actions" role="group" aria-label="More actions">
+            <button class=${'action ' + (busy === 'in_my_list' ? 'is-busy' : '')} aria-pressed=${t.in_my_list ? 'true' : 'false'}
+              aria-busy=${busy === 'in_my_list' ? 'true' : undefined} disabled=${!!busy}
               onClick=${() => toggle('in_my_list', api.setMyList, 'Added to My list', 'Removed from My list')}>
               <${Icon} name=${t.in_my_list ? 'check' : 'plus'} size=${20} /><span>My list</span></button>
-            <button class="action" aria-pressed=${t.watched ? 'true' : 'false'} disabled=${busy}
+            <button class=${'action ' + (busy === 'watched' ? 'is-busy' : '')} aria-pressed=${t.watched ? 'true' : 'false'}
+              aria-busy=${busy === 'watched' ? 'true' : undefined} disabled=${!!busy}
               onClick=${() => toggle('watched', api.setWatched, 'Marked as watched', 'Marked as not watched')}>
-              <${Icon} name="check" size=${20} stroke=${t.watched ? 3 : 2} /><span>${t.watched ? 'Watched' : 'Mark watched'}</span></button>
-            <button class="action" disabled aria-describedby="dl-note"
-              onClick=${() => {}}><${Icon} name="download" size=${20} /><span>Download in app</span></button>
+              <${Icon} name="check" size=${20} /><span>${t.watched ? 'Watched' : 'Mark watched'}</span></button>
+            <button class="action" disabled aria-describedby="dl-note" title="Downloads need the homemedia iPhone app, coming later.">
+              <${Icon} name="download" size=${20} /><span>Download in app</span></button>
           </div>
           <span id="dl-note" class="visually-hidden">Downloads need the homemedia iPhone app, coming later.</span>
         </div>
@@ -108,9 +146,9 @@ function TitleView({ t, setData }) {
     ${isShow ? html`<${Episodes} t=${t} nextId=${next && next.episode.id}
         onPlay=${(s, e) => play(e.id, `${epCode(s, e)} · ${e.title}`, !!e.watched)} />` : null}
 
-    ${(t.directors && t.directors.length) || (t.cast && t.cast.length) ? html`<section class="pad credits">
-      ${t.directors && t.directors.length ? html`<div class="credit-line"><span class="muted">Directed by</span>${t.directors.map((p) => html`<span class="name-chip">${p.name}</span>`)}</div>` : null}
-      ${t.cast && t.cast.length ? html`<div class="credit-line"><span class="muted">Starring</span>${t.cast.map((p) => html`<span class="name-chip">${p.name}</span>`)}</div>` : null}
+    ${(t.directors && t.directors.length) || (t.cast && t.cast.length) ? html`<section class="pad credits" aria-label="Credits">
+      ${t.directors && t.directors.length ? html`<div class="credit-line"><span class="credit-label">Directed by</span><span class="credit-names">${t.directors.map((p) => html`<span class="name-chip">${p.name}</span>`)}</span></div>` : null}
+      ${t.cast && t.cast.length ? html`<div class="credit-line"><span class="credit-label">Starring</span><span class="credit-names">${t.cast.map((p) => html`<span class="name-chip">${p.name}</span>`)}</span></div>` : null}
     </section>` : null}
   </main>`;
 }
@@ -131,25 +169,36 @@ function Episodes({ t, nextId, onPlay }) {
   }, [seasonNo]);
 
   if (!season) return null;
-  return html`<section class="episodes">
-    <div class="season-picker hscroll chips" role="group" aria-label="Season">
-      ${seasons.map((s) => html`<${Chip} pressed=${s.number === season.number} onClick=${() => setSeasonNo(s.number)}>Season ${s.number}</${Chip}>`)}
+  const many = seasons.length > 1;
+  return html`<section class="episodes" aria-label="Episodes">
+    <div class="season-bar pad">
+      ${many
+        ? html`<div class="season-tabs hscroll" role="group" aria-label="Season">
+            ${seasons.map((s) => html`<button class="season-tab num" aria-pressed=${s.number === season.number ? 'true' : 'false'}
+              onClick=${() => setSeasonNo(s.number)}>Season ${s.number}</button>`)}
+          </div>`
+        : html`<h2 class="season-single num">Season ${season.number}</h2>`}
+      <span class="season-count num">${plural(season.episodes.length, 'episode')}</span>
     </div>
-    <div class="row-head pad"><h2>Episodes</h2><span class="muted">${plural(season.episodes.length, 'episode')}</span></div>
     <div class="hscroll episode-row" ref=${rowRef}>
       ${season.episodes.map((e) => {
         const pct = e.watched ? 100 : percent(e.progress);
         const status = e.watched ? 'Watched' : e.new ? 'New' : pct > 0 ? `${runtime(e.progress.duration - e.progress.seconds) || '1 min'} left` : '';
-        return html`<button class="episode" key=${e.id} data-next=${e.id === nextId ? 'true' : 'false'} onClick=${() => onPlay(season, e)}
-            aria-label=${`Episode ${e.number}, ${e.title}${status ? ', ' + status : ''}`}>
+        const isNext = e.id === nextId;
+        return html`<button class="episode" key=${e.id} data-next=${isNext ? 'true' : 'false'} onClick=${() => onPlay(season, e)}
+            aria-label=${`Episode ${e.number}, ${e.title}${isNext ? ', up next' : ''}${status ? ', ' + status : ''}`}>
           <div class="episode-frame">
-            <${Art} src=${e.still} fallback=${html`<div class="episode-block"><span>E${e.number}</span></div>`} />
-            <span class="episode-play"><${Icon} name="play" size=${18} /></span>
-            ${e.new && !e.watched ? html`<span class="episode-new">New</span>` : null}
+            <${Art} src=${e.still} fallback=${html`<div class="episode-block"><span class="num">E${two(e.number)}</span></div>`} />
+            <span class="episode-code num">E${two(e.number)}</span>
+            <span class="episode-play"><${Icon} name="play" size=${16} /></span>
+            <div class=${'episode-bar ' + (pct ? '' : 'empty')}><div class="bar-fill" style=${`width:${pct}%`}></div></div>
           </div>
-          <div class=${'bar episode-bar ' + (pct ? '' : 'empty')}><div class="bar-fill" style=${`width:${pct}%`}></div></div>
-          <div class="episode-title"><span class="muted">E${e.number}</span> ${e.title}</div>
-          <div class="episode-sub">${[runtime(e.runtime), status].filter(Boolean).join(' · ')}</div>
+          ${isNext ? html`<div class="episode-next">Up next</div>` : null}
+          <div class="episode-title">${e.title}</div>
+          <div class="episode-sub num">
+            <span>${runtime(e.runtime)}</span>
+            ${status ? html`<span class=${'episode-status ' + (e.new && !e.watched ? 'is-new' : '')}>${status}</span>` : null}
+          </div>
         </button>`;
       })}
     </div>

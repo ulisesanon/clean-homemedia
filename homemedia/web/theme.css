@@ -1,66 +1,123 @@
 /*
- * homemedia theme: every colour, font, size and corner radius lives here.
+ * homemedia theme: every colour, font, size, space and corner radius lives here.
  * Change a value below and the whole app follows. (Spec: docs/UI.md, "Design tokens".)
+ *
+ * Style: "warm industrial gray". Warm near-black surfaces in three steps,
+ * crisp 1px lines instead of shadows, small square-ish corners, one amber
+ * accent, tabular numbers for times and counts.
  */
 
-@font-face { font-family: "Inter"; font-weight: 400; font-style: normal; font-display: swap; src: url("fonts/inter-latin-400-normal.woff2") format("woff2"); }
-@font-face { font-family: "Inter"; font-weight: 500; font-style: normal; font-display: swap; src: url("fonts/inter-latin-500-normal.woff2") format("woff2"); }
-@font-face { font-family: "Inter"; font-weight: 600; font-style: normal; font-display: swap; src: url("fonts/inter-latin-600-normal.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-weight: 400; font-style: normal; font-display: swap; src: url("fonts/ibm-plex-sans-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-weight: 500; font-style: normal; font-display: swap; src: url("fonts/ibm-plex-sans-latin-500-normal.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-weight: 600; font-style: normal; font-display: swap; src: url("fonts/ibm-plex-sans-latin-600-normal.woff2") format("woff2"); }
 @font-face { font-family: "Space Grotesk"; font-weight: 700; font-style: normal; font-display: swap; src: url("fonts/space-grotesk-latin-700-normal.woff2") format("woff2"); }
 
 :root {
   color-scheme: dark;
 
-  /* Colours */
-  --bg: #0E0F12;          /* page background */
-  --surface: #16181D;     /* cards, rows */
-  --surface-2: #1C1E24;   /* buttons, chips, inputs */
-  --surface-3: #23262D;   /* loading placeholders, toasts */
-  --border: #2A2D35;      /* chip and input borders */
-  --border-strong: #4A4E58; /* outlined buttons */
-  --text: #F3F1EC;        /* main text */
-  --text-soft: #D9D6CF;   /* text on dark bands and tinted pages */
-  --muted: #A3A6AE;       /* secondary text (4.5:1 on --bg) */
-  --disabled: #8A8E97;    /* greyed-out buttons */
-  --accent: #F2A541;      /* primary buttons, active tab, progress */
-  --accent-hover: #FFC777;
-  --on-accent: #1A1206;   /* text on accent */
+  /* ---- Surfaces: page → raised → control → highest ---------------------- */
+  --bg: #131211;          /* page background */
+  --surface: #1B1A18;     /* cards, rows, notices */
+  --surface-2: #24221F;   /* buttons, chips, inputs */
+  --surface-3: #2E2B28;   /* loading placeholders, toasts, pressed */
+
+  /* ---- Lines (always 1px: --line) --------------------------------------- */
+  --line: 1px;
+  --border: #36332F;        /* hairlines, chip and input borders */
+  --border-strong: #55504A; /* hover, outlined buttons */
+
+  /* ---- Text ---------------------------------------------------------------- */
+  --text: #ECE8E1;        /* main text (15:1 on --bg) */
+  --text-soft: #D4CFC7;   /* text on artwork and tinted pages */
+  --muted: #A8A39A;       /* secondary text (7:1 on --bg, 6:1 on tints) */
+  --disabled: #7D786F;    /* greyed-out controls (not for reading text) */
+
+  /* ---- Accent and status ---------------------------------------------------- */
+  --accent: #F2A541;      /* primary buttons, active tab, progress, focus */
+  --accent-hover: #FFBE66;
+  --accent-press: #D98D2B;
+  --on-accent: #1A1206;   /* text on accent (9:1) */
   --ok: #6EDBA8;          /* added / success */
+  --on-ok: #0E2A1E;
   --info: #7FB2FF;        /* approved */
+  --on-info: #0B1A33;
   --danger: #FF8A7A;      /* errors */
-  --on-avatar: #14151A;   /* initial on a profile colour */
+  --on-danger: #2A0F0B;
+  --on-avatar: #14130F;   /* initial on a profile colour */
   --kids-badge: #FF8A7A;
   --on-kids-badge: #2A0F0B;
-  --scrim: rgba(10, 10, 12, 0.78);        /* dark band over artwork */
-  --glass: rgba(243, 241, 236, 0.10);     /* chips/buttons on tinted pages */
-  --glass-strong: rgba(243, 241, 236, 0.16);
-  --tabbar-bg: rgba(14, 15, 18, 0.94);
 
-  /* Fonts */
+  /* ---- Layers over artwork and video -------------------------------------- */
+  --black: #000;
+  --white: #FFF;
+  --overlay: rgba(19, 18, 17, 0.72);       /* buttons sitting on artwork */
+  --overlay-strong: rgba(12, 11, 10, 0.88); /* left shade of the desktop title card */
+  --scrim: rgba(12, 11, 10, 0.78);         /* dark band over artwork, sheet backdrop */
+  --glass: rgba(236, 232, 225, 0.06);      /* control fill on tinted pages */
+  --glass-strong: rgba(236, 232, 225, 0.12);
+  --line-on-art: rgba(236, 232, 225, 0.22); /* 1px borders over artwork / tints */
+  --line-on-art-strong: rgba(236, 232, 225, 0.45);
+  --track: rgba(236, 232, 225, 0.16);      /* empty part of progress bars */
+  --tabbar-bg: rgba(19, 18, 17, 0.94);
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.40); /* toasts and sheets only */
+
+  /* Caption styles (Profile → Caption style) */
+  --cap-bg: rgba(0, 0, 0, 0.6);
+  --cap-text: #FFF;
+  --cap-contrast-bg: #000;
+  --cap-contrast-text: #FFE45C;
+  --cap-preview-a: #5F7F6B;
+  --cap-preview-b: #2F4A6D;
+
+  /* ---- Type ------------------------------------------------------------------ */
   --font-heading: "Space Grotesk", system-ui, sans-serif;
-  --font-text: "Inter", system-ui, -apple-system, sans-serif;
+  --font-text: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
   --text-base: 16px;      /* grows with "Larger text" */
+  --fs-label: 0.6875rem;  /* 11px  uppercase labels, eyebrows */
+  --fs-xs: 0.75rem;       /* 12px  small print */
+  --fs-sm: 0.8125rem;     /* 13px  secondary lines */
+  --fs-md: 0.9375rem;     /* 15px  body on phone */
+  --fs-lg: 1.25rem;       /* 20px  section headings */
+  --fs-xl: 1.75rem;       /* 28px  page titles */
+  --fs-display: clamp(2.25rem, 9vw, 4.5rem); /* title-page title */
+  --track-label: 0.12em;  /* letter spacing for uppercase labels */
+  --lh-tight: 1.05;
+  --lh-text: 1.5;
 
-  /* Corner radius */
-  --radius-poster: 12px;
-  --radius-card: 18px;
-  --radius-banner: 20px;
-  --radius-button: 14px;
-  --radius-chip: 999px;
+  /* ---- Space (4px steps) ----------------------------------------------------- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
 
-  /* Sizes */
+  /* ---- Corner radius (small and square-ish; nothing fully round) -------------- */
+  --radius-poster: 4px;
+  --radius-card: 6px;
+  --radius-banner: 8px;
+  --radius-button: 4px;
+  --radius-chip: 4px;
+  --radius-sheet: 8px;
+
+  /* ---- Sizes ------------------------------------------------------------------ */
   --tap: 44px;            /* smallest touch target */
+  --control-h: 48px;      /* standard button height */
+  --play-h: 52px;         /* title-page Play button */
   --gutter: 16px;         /* side padding on phone */
   --poster-w: 112px;      /* poster width in rows on phone */
   --tile-w: 232px;        /* Continue watching tile width on phone */
-  --episode-w: 240px;     /* episode card width on the title page */
+  --episode-w: 248px;     /* episode card width on the title page */
   --banner-h: 340px;      /* featured banner height on phone */
   --tabbar-h: 64px;
   --play-big: 76px;       /* player play/pause button */
+  --page-max: 1440px;
 
-  /* Motion */
+  /* ---- Motion ---------------------------------------------------------------- */
   --ease: cubic-bezier(.2, .7, .2, 1);
-  --speed: 180ms;
+  --speed: 160ms;
 }
 
 /* Wider screens: iPad, desktop browsers */
@@ -69,8 +126,9 @@
     --gutter: clamp(24px, 4vw, 48px);
     --poster-w: 150px;
     --tile-w: 300px;
-    --episode-w: 280px;
+    --episode-w: 288px;
     --banner-h: 440px;
+    --fs-md: 1rem;
   }
 }
 

@@ -25,7 +25,7 @@ movies and shows (`js/mock.js`) instead of the server.
 
 | Path | What |
 |---|---|
-| `theme.css` | **All colours, fonts, sizes and corner radii.** Change the look here. |
+| `theme.css` | **All colours, fonts, type sizes, spacing and corner radii.** Change the look here. |
 | `app.css` | Layout of every screen (uses the values from `theme.css`). |
 | `index.html` | The page that loads everything. |
 | `js/app.js` | Start-up, which screen to show, tab bar, swipe back. |
@@ -34,7 +34,7 @@ movies and shows (`js/mock.js`) instead of the server.
 | `js/ui.js` | Shared pieces: posters, tiles, toggles, PIN pad, loading and error states. |
 | `js/mock.js` | The pretend server used in demo mode. |
 | `vendor/` | Preact + htm, a tiny UI library, stored here so nothing loads from the internet. |
-| `fonts/` | Inter and Space Grotesk (self-hosted, SIL Open Font License). |
+| `fonts/` | IBM Plex Sans (text) and Space Grotesk (headings), self-hosted, SIL Open Font License. |
 | `icons/`, `manifest.webmanifest` | Home Screen icon and "Add to Home Screen" settings. |
 | `sw.js` | Keeps a copy of the app on the phone so it can say "Can't reach homemedia" when the server is off (works over HTTPS). |
 | `demo/` | A 15-second test video and captions for demo mode. |

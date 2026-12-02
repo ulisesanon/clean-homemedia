@@ -26,20 +26,39 @@ Data comes from the server through [API.md](API.md). The build order is in
 
 ## Design tokens
 
+Style: **warm industrial gray** (tech-editorial). Warm near-black surfaces in
+three steps, crisp 1px lines instead of shadows, small square-ish corners, one
+amber accent, tabular numbers for times and counts. Every value below lives in
+`web/theme.css`; `app.css` uses only these variables (no raw colours, no
+one-off spacing).
+
 | Token | Value | Use |
 |---|---|---|
-| `--bg` | `#0E0F12` | Page background (dark theme) |
-| `--surface` | `#16181D` | Cards, rows |
-| `--surface-2` | `#1C1E24` | Buttons, chips, inputs |
-| `--border` | `#2A2D35` | Chip and input borders |
-| `--text` | `#F3F1EC` | Main text |
-| `--muted` | `#A3A6AE` | Secondary text (passes 4.5:1 on `--bg`) |
-| `--accent` | `#F2A541` | Primary buttons, active tab, progress |
+| `--bg` | `#131211` | Page background (dark theme) |
+| `--surface` | `#1B1A18` | Cards, rows, notices |
+| `--surface-2` | `#24221F` | Buttons, chips, inputs |
+| `--surface-3` | `#2E2B28` | Loading placeholders, toasts, pressed controls |
+| `--border` / `--border-strong` | `#36332F` / `#55504A` | 1px hairlines / hover and outlined buttons |
+| `--line` | `1px` | Every border and divider |
+| `--text` | `#ECE8E1` | Main text |
+| `--text-soft` | `#D4CFC7` | Text on artwork and tinted pages |
+| `--muted` | `#A8A39A` | Secondary text (7:1 on `--bg`, 6:1 on title tints) |
+| `--disabled` | `#7D786F` | Greyed-out controls |
+| `--accent` | `#F2A541` (hover `#FFBE66`, pressed `#D98D2B`) | Primary buttons, active tab and season, progress, focus ring |
 | `--on-accent` | `#1A1206` | Text on accent |
 | `--ok` / `--info` / `--danger` | `#6EDBA8` / `#7FB2FF` / `#FF8A7A` | Added / Approved / errors |
-| Fonts | **Space Grotesk** 700 for headings and title logos; **Inter** 400–600 for text | Self-hosted font files, not Google's servers |
-| Radius | posters 12, cards 16–20, buttons 14, chips fully round | |
+| Fonts | **Space Grotesk** 700 for headings and title logos; **IBM Plex Sans** 400–600 for text | Self-hosted files in `web/fonts/` (SIL Open Font License), never Google's servers or a CDN |
+| Type scale | 11 (labels, uppercase, 0.12em tracking) · 12 · 13 · 15 (16 on wide screens) · 20 · 28 · display `clamp(36px, 9vw, 72px)` | `--fs-label` … `--fs-display` |
+| Numbers | `font-variant-numeric: tabular-nums` | Times, counts, years, episode codes (`.num`) |
+| Space | 4 · 8 · 12 · 16 · 24 · 32 · 48 · 64 px | `--space-1` … `--space-8` |
+| Radius | posters 4, cards 6, title card/banner 8, buttons 4, **chips 4**, sheets 8 | Nothing fully round except avatars' soft corners, the player's play button and PIN dots |
+| Shadows | none, except toasts and dialogs (`--shadow-pop`) | Depth comes from surface steps and 1px lines |
 | Touch targets | **at least 44×44 px** | Everything tappable |
+
+**Chips** are small rectangles with a 1px border (not pills). **Tab bar**: on
+phone a full-width bar with a 1px top line; on iPad/desktop a docked bar with a
+1px border and small corners, tabs divided by 1px lines, the current tab
+underlined in accent (not a floating pill).
 
 Posters with no artwork: a block in the title's `colors.bg` with the title in
 Space Grotesk in `colors.fg`, the year above (as in the mockup).
@@ -96,10 +115,12 @@ Laid out like a cinema "title card" (owner's reference, Dec 2026):
   - iPad/desktop: rounded card with the details on the left over a dark
     shade, buttons in one row.
 - Shows: **Seasons selector right under the title card** (Season 1 / Season 2
-  chips), then **Episodes as a sideways-scrolling row** of 16:9 thumbnails,
+  tabs on a 1px rule, the chosen one underlined in accent; a show with one
+  season shows "Season 1" as a plain heading), then **Episodes as a sideways-scrolling row** of 16:9 thumbnails,
   each with a progress bar under it, "E3 Beach Day" and "11 min · Watched /
-  New / 8 min left". The episode that's up next is outlined and scrolled into
-  view.
+  New / 8 min left". The episode that's up next is outlined in accent, labelled
+  "Up next" and scrolled into view. Episodes with no picture show a block in the
+  title's colour with "E03".
 - "Directed by" and "Starring" name chips below (→ person page, stage 3).
 
 ### Player (stage 1 basic, stage 2 and 5 extras)
