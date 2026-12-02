@@ -24,6 +24,10 @@ AUTH = (USER, PASSWORD)
     # Radarr / Sonarr naming (TRaSH scheme with IMDb IDs and quality tags)
     ("Movies/Heat (1995) {imdb-tt0113277}/Heat (1995) {imdb-tt0113277} - [Bluray-1080p].mkv",
      dict(kind="movie", title="Heat", year=1995)),
+    # Radarr's Standard Movie Format from docs/ARR.md, with an edition
+    ("Movies/Heat (1995) {imdb-tt0113277}/Heat (1995) {imdb-tt0113277} {edition-Director's Cut}.mkv",
+     dict(kind="movie", title="Heat", year=1995)),
+    ("Heat (1995) {imdb-tt0113277} {edition-Director's Cut}.mkv", dict(kind="movie", title="Heat", year=1995)),
     ("Movies/Blade Runner 2049 (2017) {imdb-tt1856101}/Blade Runner 2049 (2017) {imdb-tt1856101}.mkv",
      dict(kind="movie", title="Blade Runner 2049", year=2017)),
     ("TV Shows/Doctor Who (2005) {imdb-tt0436992}/Season 01/Doctor Who (2005) - S01E01 - Rose [HDTV-720p].mkv",

@@ -4,9 +4,11 @@ Only the Python standard library is used, so the installer can run this with
 the system's python3 before anything else is installed:
 
     python3 -m homemedia.drive list
-        One line per USB drive: path, size, format, label, UUID, model (tab-separated).
-    python3 -m homemedia.drive fstab <uuid> <format> <mount point> <uid> <gid>
+        One line per USB drive: path|size|format|label|UUID|model|mounted at
+        ("|"-separated, so empty fields like a missing label stay in place).
+    python3 -m homemedia.drive fstab <uuid> <format> <mount point> <uid> <gid> [tag]
         The /etc/fstab line that mounts the drive at the same place on every boot.
+        The tag (default homemedia-drive) marks the line as homemedia's.
     python3 -m homemedia.drive set-config <config.toml> <key> <value>
         Set a text setting in the settings file, keeping everything else as it is.
         A value of "-" is read from standard input instead (for secrets such as
@@ -78,7 +80,14 @@ def usable(fstype: str) -> bool:
     return fstype in NATIVE or fstype in FOREIGN
 
 
-def fstab_line(uuid: str, fstype: str, mountpoint: str, uid: int, gid: int) -> str:
+def list_line(c: dict) -> str:
+    fields = [c["path"], c["size"], c["fstype"], c["label"], c["uuid"], c["model"], c["mountpoint"]]
+    return "|".join(re.sub(r"[|\r\n\t]", " ", f) for f in fields)
+
+
+def fstab_line(uuid: str, fstype: str, mountpoint: str, uid: int, gid: int, tag: str = "homemedia-drive") -> str:
+    if not re.fullmatch(r"[a-z-]+", tag):
+        raise ValueError("Bad tag.")
     if not re.fullmatch(r"[0-9A-Fa-f-]+", uuid or ""):
         raise ValueError("The drive has no usable ID (UUID).")
     if not mountpoint.startswith("/") or any(c.isspace() for c in mountpoint):
@@ -94,7 +103,7 @@ def fstab_line(uuid: str, fstype: str, mountpoint: str, uid: int, gid: int) -> s
         opts += [f"uid={int(uid)}", f"gid={int(gid)}", "dmask=0007", "fmask=0117"]
     else:
         raise ValueError(f"Linux can't use drives formatted as {fstype or 'nothing'}.")
-    return f"UUID={uuid} {mountpoint} {kind} {','.join(opts)} 0 2  # homemedia-drive"
+    return f"UUID={uuid} {mountpoint} {kind} {','.join(opts)} 0 2  # {tag}"
 
 
 def set_config(text: str, key: str, value: str) -> str:
@@ -112,9 +121,9 @@ def main(argv: list[str]) -> int:
     try:
         if cmd == "list":
             for c in candidates(lsblk()):
-                print("\t".join([c["path"], c["size"], c["fstype"], c["label"], c["uuid"], c["model"]]))
-        elif cmd == "fstab" and len(argv) == 6:
-            print(fstab_line(argv[1], argv[2], argv[3], int(argv[4]), int(argv[5])))
+                print(list_line(c))
+        elif cmd == "fstab" and len(argv) in (6, 7):
+            print(fstab_line(argv[1], argv[2], argv[3], int(argv[4]), int(argv[5]), *argv[6:]))
         elif cmd == "usable" and len(argv) == 2:
             return 0 if usable(argv[1]) else 1
         elif cmd == "set-config" and len(argv) == 4:

@@ -28,6 +28,10 @@ To see the firewall rules at any time:
 sudo ufw status
 ```
 
+**Everything stays at home.** homemedia uses no cloud storage and no cloud
+backups: your media, your data and every backup stay on the laptop and the
+drives plugged into it.
+
 ## Steps that need you
 
 ### 1. Turn on two-step sign-in for your Tailscale account (5 minutes)
@@ -125,6 +129,35 @@ homemedia and nothing else on your network:
 You (the admin) keep full access. Everyone else can only use homemedia. Tagging the server also turns off Tailscale's key expiry for it, so it never
 gets logged out.
 
+### 5. Keep a second copy of the backups on a USB stick (10 minutes, recommended)
+
+The nightly backups live on the laptop's own disk, so a failed disk would take
+them too. This keeps an encrypted copy on a USB drive or stick plugged into the
+laptop. Nothing goes to the internet. A 16 GB stick is plenty (your media isn't
+included; just profiles, playlists, watch progress, settings, and Radarr's and
+Sonarr's own backups if you use them). Your videos drive works too, but a
+separate stick also protects you if that drive fails.
+
+1. Plug the USB stick into the laptop and leave it there.
+2. On the server:
+
+   ```bash
+   cd ~/homemedia && sudo ./setup-usb-backup.sh
+   ```
+
+3. Pick the stick from the list. If it isn't formatted for Linux, it offers
+   to erase it, and only does so if you type `ERASE`.
+4. It shows a **backup password once**. Save it in your password manager as
+   "homemedia USB backup". **Without it the backup can't be restored**, not
+   even by you. (A copy is kept on the laptop, readable only by administrators.)
+
+From then on, a copy is made every night at about 4 am, old copies are thinned
+out (one a day for 2 weeks, one a week for 2 months, one a month for a year),
+and the backup is checked for damage every Sunday. If the stick is unplugged,
+backups pause and catch up when it's back.
+
+To see the saved backups: `sudo homemedia-restic snapshots`
+
 ## Forgot the app password?
 
 On the server (replace the name with the one on your profile):
@@ -172,6 +205,29 @@ To make a backup right now:
 sudo systemctl start homemedia-backup
 ```
 
+## Restore from the USB backup
+
+Use this if the laptop's disk failed and you've reinstalled, or the backups on
+the laptop are gone.
+
+1. Reinstall homemedia (`sudo ./install.sh`) if needed, then plug in the stick.
+2. If this is a fresh install, run `sudo ./setup-usb-backup.sh`, pick the
+   stick, and paste the backup password from your password manager when it
+   asks. (On the same laptop, skip this step.)
+3. Copy the newest backup off the stick:
+
+   ```bash
+   sudo homemedia-restic restore /root/restored
+   ```
+
+4. Your nightly backups are now in `/root/restored/var/lib/homemedia/backups`.
+   Pick the newest `homemedia-….db` there and follow "Restore a backup" above,
+   using that file instead of one from `/var/lib/homemedia/backups`.
+5. Your old settings are in `/root/restored/etc/homemedia/config.toml` if you
+   need anything from them. Radarr's and Sonarr's backups are in
+   `/root/restored/var/lib/radarr/Backups` and `…/sonarr/Backups`; restore
+   them from each app's **System → Backup** page.
+
 If you set up an external drive, each backup is also copied to
 `/mnt/homemedia-drive/homemedia-backups`, so one failed drive can't lose
 everything. If the drive is unplugged at backup time, the copy is skipped and
@@ -179,6 +235,9 @@ the laptop copy is still made.
 
 ## Choices we made on purpose
 
+- **No cloud storage or cloud backups.** Everything stays on the local machine
+  and the drives plugged into it. Outside services are only used for remote
+  access (Tailscale) and looking up movie details and artwork (TMDB).
 - **No disk encryption on the server.** An encrypted disk needs a password at
   every startup, so after a power cut the server would wait until someone typed
   it in. Nothing sensitive lives on the server besides your media.

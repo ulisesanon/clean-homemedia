@@ -124,3 +124,35 @@ def test_installer_syntax():
     text = (root / "install.sh").read_text()
     assert "nofail" in text or "homemedia.drive fstab" in text
     assert "ERASE" in text  # never formats without an explicit yes
+
+
+def test_list_line_keeps_empty_fields_in_place():
+    found = drive.candidates(LSBLK)
+    blank = drive.list_line(found[1])
+    assert blank.split("|") == ["/dev/sdb", "1.1 TB", "", "", "", "Blank", ""]
+    odd = drive.list_line({**found[0], "label": "My|Disk\tA"})
+    assert odd.split("|")[3] == "My Disk A" and odd.split("|")[6] == "/media/me/Movies"
+
+
+def test_fstab_tag():
+    assert drive.fstab_line("AB-12", "ext4", "/mnt/homemedia-backup", 0, 0, "homemedia-backup").endswith(
+        "# homemedia-backup")
+    with pytest.raises(ValueError):
+        drive.fstab_line("AB-12", "ext4", "/mnt/x", 0, 0, "bad tag!")
+
+
+def test_config_command_prints_folders(tmp_path, monkeypatch, capsys):
+    from homemedia import config
+    conf = tmp_path / "config.toml"
+    conf.write_text(f'music_dir = "{tmp_path}/media/music"\nvideos_dir = "/mnt/drive/videos"\n'
+                    f'data_dir = "{tmp_path}/data"\nusername = "u"\npassword = "pw-HIDDEN"\n')
+    monkeypatch.setenv("HOMEMEDIA_CONFIG", str(conf))
+    assert config.main(["videos_dir"]) == 0
+    assert config.main(["inbox_dir"]) == 0     # defaults to a folder next to the videos
+    assert capsys.readouterr().out.splitlines() == ["/mnt/drive/videos", "/mnt/drive/inbox"]
+    assert config.main(["password"]) == 2      # never prints secrets
+    assert "pw-HIDDEN" not in capsys.readouterr().out
+    assert not (tmp_path / "data").exists()    # reading a setting creates nothing
+    conf.write_text(conf.read_text() + 'inbox_dir = "/srv/rips"\n')
+    config.main(["inbox_dir"])
+    assert capsys.readouterr().out.strip() == "/srv/rips"

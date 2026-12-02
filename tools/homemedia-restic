@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Second copy of homemedia's backups on a USB drive, using restic.
+# Installed to /usr/local/sbin by setup-usb-backup.sh and run nightly by systemd.
+#
+#   homemedia-restic backup            back up now (and tidy old copies)
+#   homemedia-restic check             check the backup isn't damaged
+#   homemedia-restic snapshots         list the saved backups
+#   homemedia-restic restore <folder>  put the newest backup into <folder>
+#
+# Everything stays on this machine: the only place it writes to is the USB drive.
+set -euo pipefail
+
+ENV_FILE="${HOMEMEDIA_RESTIC_ENV:-/etc/homemedia/restic.env}"
+RESTIC="${RESTIC:-restic}"
+# What gets backed up (only the ones that exist). Media files are not included.
+read -r -a PATHS <<<"${HOMEMEDIA_RESTIC_PATHS:-/var/lib/homemedia/backups /etc/homemedia /var/lib/radarr/Backups /var/lib/sonarr/Backups}"
+
+die() { echo "homemedia-restic: $*" >&2; exit 1; }
+
+[[ -r "$ENV_FILE" ]] || die "$ENV_FILE is missing. Run  sudo ./setup-usb-backup.sh  first."
+set -a
+# shellcheck source=/dev/null
+. "$ENV_FILE"
+set +a
+[[ -n "${RESTIC_REPOSITORY:-}" && -n "${RESTIC_PASSWORD:-}" ]] || die "$ENV_FILE is incomplete."
+# systemd gives the service its own cache folder.
+[[ -n "${CACHE_DIRECTORY:-}" ]] && export RESTIC_CACHE_DIR="$CACHE_DIRECTORY"
+
+# If the drive isn't plugged in, its folder is missing: stop rather than write
+# a new backup onto the laptop's own disk.
+[[ -d "$RESTIC_REPOSITORY" ]] || die "The backup drive isn't connected ($RESTIC_REPOSITORY not found). Plug it in; the next nightly backup will catch up."
+
+case "${1:-}" in
+  backup)
+    existing=()
+    for p in "${PATHS[@]}"; do [[ -e "$p" ]] && existing+=("$p"); done
+    [[ ${#existing[@]} -gt 0 ]] || die "Nothing to back up."
+    "$RESTIC" backup --tag homemedia --exclude "$ENV_FILE" "${existing[@]}"
+    "$RESTIC" forget --tag homemedia --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --prune
+    ;;
+  check)
+    "$RESTIC" check
+    ;;
+  snapshots)
+    "$RESTIC" snapshots
+    ;;
+  restore)
+    [[ -n "${2:-}" ]] || die "Where to? e.g.  homemedia-restic restore /root/restored"
+    "$RESTIC" restore latest --target "$2"
+    echo "Restored into $2. See 'Restore from the USB backup' in docs/SECURITY.md for what to copy back."
+    ;;
+  *)
+    sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac

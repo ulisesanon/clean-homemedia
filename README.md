@@ -50,7 +50,9 @@ homemedia/
   drive.py      helpers the installer uses to set up an external drive
   web/          the web app (built separately)
 install.sh      one-shot installer for Ubuntu/Debian (service, shared folder, firewall,
-                automatic updates, nightly backup)
+                automatic updates, nightly backup, external drive)
+setup-usb-backup.sh  optional: encrypted second copy of the backups on a USB stick (restic)
+tools/homemedia-restic  the nightly USB backup job it installs
 install-arr.sh  optional add-on: Radarr/Sonarr as library managers for media you own
                 (no indexers or download clients). See docs/ARR.md
 ```

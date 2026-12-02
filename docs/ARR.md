@@ -22,8 +22,8 @@ cd ~/homemedia && git pull && sudo ./install-arr.sh
 It asks which of the two to install, then:
 - downloads Radarr and/or Sonarr from their official sites and runs them in
   the background, starting automatically,
-- creates an **inbox** folder in the shared folder (`inbox/movies`,
-  `inbox/tv`) for new rips,
+- creates an **inbox** folder next to your videos folder (`inbox/movies`,
+  `inbox/tv`; it's in the shared folder) for new rips,
 - sets up a shared "media" group so Radarr, Sonarr, homemedia and you can all
   work on the same files,
 - opens their pages to your home network and Tailscale only (ports 7878 and
@@ -39,7 +39,7 @@ Open <http://homemedia.local:7878> on your Mac.
    - turn on **Rename Movies**
    - **Standard Movie Format:**
      ```
-     {Movie CleanTitle} ({Release Year}) {imdb-{ImdbId}}{ - Edition Tags}
+     {Movie CleanTitle} ({Release Year}) {imdb-{ImdbId}} {edition-{Edition Tags}}
      ```
    - **Movie Folder Format:**
      ```
@@ -47,8 +47,9 @@ Open <http://homemedia.local:7878> on your Mac.
      ```
    - turn on **Import Extra Files** and enter `srt,ass,ssa,sub,idx,vtt` so
      subtitles come along
-   - under **Root Folders**, click **Add Root Folder** and choose
-     `/srv/media/videos/Movies`
+   - under **Root Folders**, click **Add Root Folder** and choose the
+     **Movies folder inside your videos folder**. The installer prints the
+     exact path at the end (normally `/srv/media/videos/Movies`)
    - **Save Changes**
 3. Leave **Indexers** and **Download Clients** empty. Radarr will show
    warnings that there are none. **That's expected; ignore them.**
@@ -78,7 +79,9 @@ Open <http://homemedia.local:8989>.
      ```
    - **Season Folder Format:** `Season {season:00}`
    - turn on **Import Extra Files**: `srt,ass,ssa,sub,idx,vtt`
-   - **Root Folders → Add Root Folder:** `/srv/media/videos/TV Shows`
+   - **Root Folders → Add Root Folder:** the **TV Shows folder inside your
+     videos folder** (the installer prints it; normally
+     `/srv/media/videos/TV Shows`)
    - **Save Changes**
 3. Ignore the "no indexers / no download client" warnings.
 
@@ -88,13 +91,14 @@ files to requests exactly.
 
 ## Bring in the collection you already have
 
-**Radarr:** **Movies → Library Import** → choose `/srv/media/videos/Movies` →
+**Radarr:** **Movies → Library Import** → choose the Movies folder inside your
+videos folder →
 check the matches (fix any it got wrong) → set **Monitor** to **None** →
 **Import**. Then **Movies → Select All → Organize** renames everything to the
 new scheme.
 
-**Sonarr:** **Series → Library Import** → `/srv/media/videos/TV Shows`, same
-steps.
+**Sonarr:** **Series → Library Import** → the TV Shows folder inside your
+videos folder, same steps.
 
 ## Adding new rips
 
@@ -103,9 +107,23 @@ steps.
 2. In Radarr, if the movie isn't in your library yet: **Movies → Add New** →
    search for it → set **Monitor** to **None** → **Add Movie**. (Leave "Start
    search" unticked; there's nothing to search.)
-3. **Wanted → Manual Import** (Sonarr: **Wanted → Manual Import**) → choose
-   `/srv/media/inbox/movies` (or `/srv/media/inbox/tv`) → check each file is
-   matched to the right title → **Import Mode: Move** → **Import**.
+   In Sonarr, add a new show the same way (**Series → Add New**, **Monitor:
+   None**).
+3. Open **Manual Import**:
+   - **Radarr:** go to **Movies** (your library); **Manual Import** is a
+     button in the toolbar at the top of the page.
+   - **Sonarr:** go to **Wanted → Missing**; **Manual Import** is at the top
+     of the page.
+
+   Menus move a little between versions. If you can't see it there, look for
+   a **Manual Import** button on the **Movies**/**Series** page or under
+   **Wanted**. (The little person icon on **Activity → Queue** is only for
+   downloads, so it isn't the one to use here.)
+
+   Choose the inbox folder the installer printed (normally
+   `/srv/media/inbox/movies` or `/srv/media/inbox/tv`) → **Interactive
+   Import** → check each file is matched to the right title → choose **Move**
+   (bottom left) → **Import**.
 4. The file is renamed and moved into your library. homemedia shows it within
    15 minutes, or click **Scan for new music & videos** on the status page.
 

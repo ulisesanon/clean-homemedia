@@ -75,13 +75,21 @@ apt-get install -y -qq "${PKGS[@]}" >/dev/null
 # ---------------------------------------------------------------- user + folders
 say "Creating folders…"
 id homemedia &>/dev/null || useradd --system --home "$DATA_DIR" --shell /usr/sbin/nologin homemedia
-mkdir -p "$DATA_DIR" "$CONF_DIR" "$MEDIA_DIR/music" "$MEDIA_DIR/videos"
+mkdir -p "$DATA_DIR" "$CONF_DIR"
 chown -R homemedia:homemedia "$DATA_DIR"
 chmod 750 "$DATA_DIR"
-if [[ -n "$LOGIN_USER" ]]; then
-  chown "$LOGIN_USER":"$LOGIN_USER" "$MEDIA_DIR" "$MEDIA_DIR/music" "$MEDIA_DIR/videos"
-fi
-chmod 755 "$MEDIA_DIR" "$MEDIA_DIR/music" "$MEDIA_DIR/videos"
+# Media folders: set the owner and permissions only when creating them. On a
+# re-run, existing folders are left alone, so settings made since (such as the
+# shared "media" group from install-arr.sh) are kept.
+make_media_dir() {
+  [[ -d "$1" ]] && return 0
+  mkdir -p "$1"
+  [[ -n "$LOGIN_USER" ]] && chown "$LOGIN_USER":"$LOGIN_USER" "$1"
+  chmod 755 "$1"
+}
+make_media_dir "$MEDIA_DIR"
+make_media_dir "$MEDIA_DIR/music"
+make_media_dir "$MEDIA_DIR/videos"
 
 # ---------------------------------------------------------------- code
 say "Installing homemedia…"
@@ -141,12 +149,12 @@ if ! drive_configured && { [[ $ASK_DRIVE -eq 1 ]] || [[ ! -f $CONF_DIR/no-drive 
     say "External drive"
     echo "Found these USB drives:"
     for i in "${!DRIVES[@]}"; do
-      IFS=$'\t' read -r d_path d_size d_fs d_label d_uuid d_model <<<"${DRIVES[$i]}"
+      IFS='|' read -r d_path d_size d_fs d_label d_uuid d_model _ <<<"${DRIVES[$i]}"
       echo "  $((i + 1))) $d_model  $d_size  ${d_label:-no name}  (${d_fs:-not formatted})  $d_path"
     done
     read -rp "Use one for your videos? Type its number, or press Enter to skip: " PICK </dev/tty
     if [[ "$PICK" =~ ^[0-9]+$ ]] && (( PICK >= 1 && PICK <= ${#DRIVES[@]} )); then
-      IFS=$'\t' read -r d_path d_size d_fs d_label d_uuid d_model <<<"${DRIVES[$((PICK - 1))]}"
+      IFS='|' read -r d_path d_size d_fs d_label d_uuid d_model _ <<<"${DRIVES[$((PICK - 1))]}"
       if ! PYTHONPATH="$SRC_DIR" python3 -m homemedia.drive usable "$d_fs"; then
         warn "This drive is ${d_fs:-not formatted} which Linux can't use for this."
         warn "It can be erased and formatted for Linux. EVERYTHING ON IT WILL BE DELETED."
@@ -171,12 +179,20 @@ if ! drive_configured && { [[ $ASK_DRIVE -eq 1 ]] || [[ ! -f $CONF_DIR/no-drive 
           echo "$LINE" >> /etc/fstab
           systemctl daemon-reload
           if mount "$DRIVE_MOUNT"; then
+            NEW_VIDEOS=0 NEW_BACKUPS=0
+            [[ -d "$DRIVE_MOUNT/videos" ]] || NEW_VIDEOS=1
+            [[ -d "$DRIVE_BACKUPS" ]] || NEW_BACKUPS=1
             mkdir -p "$DRIVE_MOUNT/videos" "$DRIVE_BACKUPS"
+            # Permissions only for folders made just now (a reused drive keeps its own).
             if [[ "$d_fs" != exfat && "$d_fs" != vfat && "$d_fs" != ntfs ]]; then
-              [[ -n "$LOGIN_USER" ]] && chown "$LOGIN_USER":"$LOGIN_USER" "$DRIVE_MOUNT/videos"
-              chmod 755 "$DRIVE_MOUNT" "$DRIVE_MOUNT/videos"
-              chown homemedia:homemedia "$DRIVE_BACKUPS"
-              chmod 700 "$DRIVE_BACKUPS"
+              if [[ $NEW_VIDEOS -eq 1 ]]; then
+                [[ -n "$LOGIN_USER" ]] && chown "$LOGIN_USER":"$LOGIN_USER" "$DRIVE_MOUNT/videos"
+                chmod 755 "$DRIVE_MOUNT" "$DRIVE_MOUNT/videos"
+              fi
+              if [[ $NEW_BACKUPS -eq 1 ]]; then
+                chown homemedia:homemedia "$DRIVE_BACKUPS"
+                chmod 700 "$DRIVE_BACKUPS"
+              fi
             fi
             # Videos already on the laptop: offer to move them onto the drive
             # (otherwise they'd be hidden behind it).
@@ -190,8 +206,16 @@ if ! drive_configured && { [[ $ASK_DRIVE -eq 1 ]] || [[ ! -f $CONF_DIR/no-drive 
               fi
             fi
             echo "$DRIVE_MOUNT/videos $MEDIA_DIR/videos none bind,nofail,x-systemd.requires-mounts-for=$DRIVE_MOUNT 0 0  # homemedia-drive videos" >> /etc/fstab
+            # The inbox for new rips (Radarr/Sonarr add-on) also lives on the drive,
+            # so big files never fill the laptop's own disk.
+            mkdir -p "$DRIVE_MOUNT/inbox"
+            make_media_dir "$MEDIA_DIR/inbox"
+            if [[ -z "$(ls -A "$MEDIA_DIR/inbox" 2>/dev/null)" ]]; then
+              echo "$DRIVE_MOUNT/inbox $MEDIA_DIR/inbox none bind,nofail,x-systemd.requires-mounts-for=$DRIVE_MOUNT 0 0  # homemedia-drive inbox" >> /etc/fstab
+            fi
             systemctl daemon-reload
             mount "$MEDIA_DIR/videos" || warn "Couldn't link the drive's videos folder yet; it will be linked on the next restart."
+            mount "$MEDIA_DIR/inbox" 2>/dev/null || true
             PYTHONPATH="$SRC_DIR" python3 -m homemedia.drive set-config "$CONF" backup_copy_dir "$DRIVE_BACKUPS"
             rm -f "$CONF_DIR/no-drive"
             echo "Done: the drive opens at $DRIVE_MOUNT on every start, and your videos folder is on it."

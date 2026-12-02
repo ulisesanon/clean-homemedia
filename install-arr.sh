@@ -9,9 +9,7 @@
 # Run it after ./install.sh. Safe to run again.
 set -euo pipefail
 
-MEDIA_DIR=/srv/media
-VIDEOS="$MEDIA_DIR/videos"
-INBOX="$MEDIA_DIR/inbox"
+CONF=/etc/homemedia/config.toml
 MEDIA_GROUP=media
 # Official download links (the same ones Radarr's and Sonarr's own install scripts use).
 RADARR_URL="https://radarr.servarr.com/v1/update/master/updatefile?os=linux&runtime=netcore&arch=x64"
@@ -22,8 +20,15 @@ warn() { printf '\033[1;33m%s\033[0m\n' "$*"; }
 die()  { printf '\033[1;31m%s\033[0m\n' "$*"; exit 1; }
 
 [[ $EUID -eq 0 ]] || die "Please run with sudo:  sudo ./install-arr.sh"
-[[ -f /etc/homemedia/config.toml ]] || die "Install homemedia first:  sudo ./install.sh"
+[[ -f $CONF ]] || die "Install homemedia first:  sudo ./install.sh"
 [[ "$(uname -m)" == "x86_64" ]] || die "This add-on supports 64-bit Intel/AMD laptops only."
+
+# The folders come from homemedia's settings, so this keeps working if the
+# videos live on an external drive or somewhere other than the default.
+setting() { HOMEMEDIA_CONFIG="$CONF" PYTHONPATH=/opt/homemedia /opt/homemedia/venv/bin/python -m homemedia.config "$1"; }
+VIDEOS="$(setting videos_dir)" || die "Couldn't read the videos folder from $CONF. Run  sudo ./install.sh  again first."
+INBOX="$(setting inbox_dir)"
+[[ -n "$VIDEOS" && -n "$INBOX" ]] || die "Couldn't read the folders from $CONF."
 
 LOGIN_USER="${SUDO_USER:-}"
 [[ -n "$LOGIN_USER" && "$LOGIN_USER" != "root" ]] || LOGIN_USER="$(logname 2>/dev/null || true)"
@@ -152,16 +157,24 @@ fi
 sleep 5
 HOST="$(hostname).local"
 say "All done."
-[[ $INSTALL_RADARR == y ]] && { systemctl is-active --quiet radarr && echo "  Radarr (movies):  http://$HOST:7878" || warn "  Radarr didn't start: sudo journalctl -u radarr -n 50"; }
-[[ $INSTALL_SONARR == y ]] && { systemctl is-active --quiet sonarr && echo "  Sonarr (TV):      http://$HOST:8989" || warn "  Sonarr didn't start: sudo journalctl -u sonarr -n 50"; }
+report() {  # name port label
+  if systemctl is-active --quiet "$1"; then echo "  $3  http://$HOST:$2"
+  else warn "  ${3%%:*} didn't start: sudo journalctl -u $1 -n 50"; fi
+}
+if [[ $INSTALL_RADARR == y ]]; then report radarr 7878 "Radarr (movies):"; fi
+if [[ $INSTALL_SONARR == y ]]; then report sonarr 8989 "Sonarr (TV):    "; fi
 cat <<EOF
 
   Next: open each one and follow "First-time setup" in docs/ARR.md
   (set a login, point it at your library, paste the naming scheme).
 
-  Drop new rips into the shared folder's "inbox" (movies / tv), then import
-  them in Radarr or Sonarr. They're renamed and moved into your library, and
-  homemedia picks them up.
+  Folders to use in Radarr and Sonarr:
+     Radarr root folder:   $VIDEOS/Movies
+     Sonarr root folder:   $VIDEOS/TV Shows
+     Inbox for new rips:   $INBOX/movies  and  $INBOX/tv
+
+  Drop new rips into the inbox, then import them in Radarr or Sonarr.
+  They're renamed and moved into your library, and homemedia picks them up.
 EOF
 if [[ -n "$LOGIN_USER" ]]; then
   echo
