@@ -29,6 +29,13 @@ uploading the whole library over Starlink.
 Update this table when the details are confirmed. Settings below that depend
 on them are marked *(tune)*.
 
+**Decided: no cloud storage or cloud backups.** Everything stays on the local
+machine and the drives plugged into it. Backups get a second copy on a USB
+stick (`setup-usb-backup.sh`), never online. Outside services are limited to
+**Tailscale** (the connection for remote access only) and **TMDB** (looking up
+details and artwork only). Alerts are shown in the app only: no phone push,
+email or ntfy.
+
 ## Hardware-driven decisions
 
 1. **Convert as little as possible.** For each new file, the server uses the
@@ -73,6 +80,19 @@ on them are marked *(tune)*.
    folder at it, so a reboot never leaves the server looking at an empty
    folder. No reformatting without an explicit yes.
 
+## Optional: Radarr/Sonarr hook for requests (stage 4)
+
+For owners using the Radarr/Sonarr add-on ([ARR.md](ARR.md)). When the admin
+approves a request, homemedia can add the title to Radarr (movies) or Sonarr
+(shows) through their local API, with **Monitor = None** and **no search**, so
+it's waiting in their library. The owner rips the disc into the inbox and
+imports it there; Radarr/Sonarr rename it with its IMDb ID, and homemedia
+matches the new file to the request by that IMDb ID.
+
+**homemedia never searches indexers or connects to download clients**, and
+this hook doesn't either: it only adds a title to the library list. Off by
+default; turned on in the admin settings with each app's address and API key.
+
 ## How the work is split
 
 Two separate sessions, each on its own branch, merged through pull requests:
@@ -100,6 +120,24 @@ library.
 | **3. Discovery** | Search with typo tolerance, actor/director/year filters, person pages, recent searches; Pick for me (moods, filters, three picks); My List; genre browsing |
 | **4. Requests** | TMDB search with IMDb IDs; requests per profile with duplicate merging; Approve / Couldn't find it / Decline; auto-matching new files to requests by IMDb ID, asking the admin when unsure; Fix Match; alerts via ntfy and/or email |
 | **5. Polish** | Skip Intro (repeated audio across episodes); scrubbing previews; playback health page; accessibility settings; tuning the look with the real library |
+
+### Stage 1 progress
+
+Server side built (branch `build/stage-1`): profiles and logins, TMDB details
+and artwork, the stage 1 endpoints in [API.md](API.md), direct playback with
+seeking, the status page moved to `/status`, external drive support in the
+installer with backups copied to the drive.
+
+Still to do for stage 1:
+- **Music apps' own password**, separate from the admin login (on hold:
+  video first).
+- **Noticing new files as they arrive** instead of rescanning every 15 minutes.
+
+Also added on this branch: install-arr.sh reads the folders from the settings
+file (so it works with an external drive), install.sh no longer resets folder
+permissions on re-runs, and an optional local-only USB backup
+(`setup-usb-backup.sh`).
+- The web app shell itself (UI session, `homemedia/web/`).
 
 ## Needed from the owner
 

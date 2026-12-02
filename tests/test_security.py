@@ -38,17 +38,17 @@ def test_music_api_blocks_password_guessing(client):
 
 def test_status_page_and_webdav_share_the_limit(client):
     _shrink_guard(client)
-    assert client.get("/").status_code == 401           # no credentials: not counted
+    assert client.get("/status").status_code == 401           # no credentials: not counted
     assert client.request("PROPFIND", "/dav/").status_code == 401  # challenge: not counted
     for _ in range(2):
-        assert client.get("/", auth=(USER, "nope")).status_code == 401
+        assert client.get("/status", auth=(USER, "nope")).status_code == 401
     assert client.request("PROPFIND", "/dav/", auth=(USER, "nope")).status_code == 401
-    assert client.get("/", auth=(USER, PASSWORD)).status_code == 429
+    assert client.get("/status", auth=(USER, PASSWORD)).status_code == 429
     assert client.request("PROPFIND", "/dav/", auth=(USER, PASSWORD)).status_code == 429
 
 
 def test_security_headers(client):
-    r = client.get("/", auth=(USER, PASSWORD))
+    r = client.get("/status", auth=(USER, PASSWORD))
     assert r.headers["x-frame-options"] == "DENY"
     assert r.headers["x-content-type-options"] == "nosniff"
 
@@ -74,7 +74,7 @@ def test_split_host():
 
 
 def test_status_page_connection_details(client):
-    page = client.get("/", auth=(USER, PASSWORD), headers={"host": "homemedia.local:4533"}).text
+    page = client.get("/status", auth=(USER, PASSWORD), headers={"host": "homemedia.local:4533"}).text
     assert "http://homemedia.local:4533" in page and "<code>off</code>" in page
-    page = client.get("/", auth=(USER, PASSWORD), headers={"host": "homemedia.tail1234.ts.net"}).text
+    page = client.get("/status", auth=(USER, PASSWORD), headers={"host": "homemedia.tail1234.ts.net"}).text
     assert "https://homemedia.tail1234.ts.net<" in page and "<code>443</code>" in page and "<code>on</code>" in page

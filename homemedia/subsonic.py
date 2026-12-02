@@ -16,6 +16,7 @@ import io
 import json
 import logging
 import shutil
+import threading
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Callable
@@ -25,6 +26,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from . import __version__, db
 from .config import Config
+from .fileutil import write_atomic
 from .scanner import Scanner, extract_embedded_art, now_iso
 from .security import LoginGuard, client_ip, minutes
 
@@ -781,6 +783,12 @@ def _image_type(data: bytes) -> str:
     return "image/jpeg"
 
 
+# Decoding a picture can use a lot of memory (an 8000x8000 PNG is ~190 MB), so
+# only two are decoded at once, and huge PNGs are sent as they are.
+_decode_slots = threading.BoundedSemaphore(2)
+MAX_DECODE_PIXELS = 40_000_000
+
+
 @endpoint("getCoverArt")
 def get_cover_art(ctx, p):
     cid = p.require("id")
@@ -797,10 +805,22 @@ def get_cover_art(ctx, p):
         raise ApiError(70, "Cover art not found")
     # The cache name includes the source file's identity and change time, so
     # replacing cover.jpg (or re-tagging a song) shows the new art.
+    headers = {"Cache-Control": "max-age=86400"}
+    if size is None:
+        # Full size: send the original picture untouched (no decoding at all).
+        if not embedded:
+            with open(path, "rb") as f:
+                head = f.read(12)
+            return FileResponse(path, media_type=_image_type(head), headers=headers)
+        data = extract_embedded_art(path)
+        if not data:
+            raise ApiError(70, "Cover art not found")
+        return Response(data, media_type=_image_type(data), headers=headers)
+
     key = hashlib.sha1(f"{path}|{st.st_mtime}|{st.st_size}".encode()).hexdigest()[:16]
-    cache = ctx.cfg.cache_dir / f"cover-{key}-{size or 'orig'}.jpg"
+    cache = ctx.cfg.cache_dir / f"cover-{key}-{size}.jpg"
     if cache.is_file():
-        return FileResponse(cache, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+        return FileResponse(cache, media_type="image/jpeg", headers=headers)
 
     data = extract_embedded_art(path) if embedded else path.read_bytes()
     if not data:
@@ -809,15 +829,19 @@ def get_cover_art(ctx, p):
     try:
         from PIL import Image
 
-        img = Image.open(io.BytesIO(data))
-        if size:
-            img.thumbnail((size, size))
-        if img.mode not in ("RGB", "L"):
-            img = img.convert("RGB")
-        buf = io.BytesIO()
-        img.save(buf, "JPEG", quality=88)
-        cache.write_bytes(buf.getvalue())
-        return Response(buf.getvalue(), media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+        with _decode_slots:
+            img = Image.open(io.BytesIO(data))
+            if img.format != "JPEG" and img.width * img.height > MAX_DECODE_PIXELS:
+                # Too big to decode safely; JPEGs are fine because Pillow decodes
+                # them at reduced size (draft mode) when making a thumbnail.
+                return Response(data, media_type=_image_type(data), headers=headers)
+            img.thumbnail((size, size), reducing_gap=2.0)
+            if img.mode not in ("RGB", "L"):
+                img = img.convert("RGB")
+            buf = io.BytesIO()
+            img.save(buf, "JPEG", quality=88)
+        write_atomic(cache, buf.getvalue())
+        return Response(buf.getvalue(), media_type="image/jpeg", headers=headers)
     except Exception:
         return Response(data, media_type=_image_type(data))
 
@@ -880,7 +904,8 @@ def _transcode(path: Path, fmt: str, kbps: int) -> Response:
              "aac": ("aac", "adts", "audio/aac"),
              "opus": ("libopus", "ogg", "audio/ogg")}[fmt]
     cmd = [
-        "ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-map", "0:a:0", "-vn",
+        # Local files only (see videos.PROTOCOLS).
+        "ffmpeg", "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe", "-i", str(path), "-map", "0:a:0", "-vn",
         "-c:a", codec[0], "-b:a", f"{kbps}k", "-f", codec[1], "pipe:1",
     ]
     procs: list = []  # exposed for tests

@@ -24,7 +24,10 @@ playlists, favourites, play counts, lower quality over cellular); video
 library and read-only WebDAV share for Infuse with naming checks; installer
 with firewall, login limits, automatic updates and nightly backups.
 
-**Next:** homemedia's own video app, in five stages. See [docs/PLAN.md](docs/PLAN.md).
+**In progress:** homemedia's own video app, in five stages. See [docs/PLAN.md](docs/PLAN.md).
+Stage 1's server side is built: profiles and logins, TMDB details and
+artwork, the app's API, direct playback with seeking, and external drive
+support in the installer. The status page moved to `/status`.
 
 ## How it works
 
@@ -36,11 +39,20 @@ homemedia/
   subsonic.py   the Subsonic API that phone apps talk to (/rest/*)
   videos.py     scans the videos folder, works out movie / episode from names
   webdav.py     read-only WebDAV share of the videos folder for Infuse (/dav)
-  main.py       web server, status page, background rescans
+  main.py       web server, the app at /, status page at /status, background rescans
   security.py   limits on password guessing, security headers
-  backup.py     nightly backup of the database and settings
+  backup.py     nightly backup of the database and settings (also to the external drive)
+  auth.py       app profiles, hashed passwords and PINs, login sessions
+  api.py        the JSON API the web app uses (/api/*, see docs/API.md)
+  library.py    builds Home, Library and title pages; kids filtering
+  tmdb.py       details, artwork and poster colours from TMDB
+  profiles.py   command line: create the admin, reset a password
+  drive.py      helpers the installer uses to set up an external drive
+  web/          the web app (built separately)
 install.sh      one-shot installer for Ubuntu/Debian (service, shared folder, firewall,
-                automatic updates, nightly backup)
+                automatic updates, nightly backup, external drive)
+setup-usb-backup.sh  optional: encrypted second copy of the backups on a USB stick (restic)
+tools/homemedia-restic  the nightly USB backup job it installs
 install-arr.sh  optional add-on: Radarr/Sonarr as library managers for media you own
                 (no indexers or download clients). See docs/ARR.md
 ```
@@ -68,6 +80,13 @@ music_dir = "~/Music"
 data_dir = "./data"
 username = "me"
 password = "pw"
+# tmdb_api_key = "..."   # optional; never commit a real key
+```
+
+Create an app login for yourself:
+
+```bash
+HOMEMEDIA_CONFIG=dev.toml .venv/bin/python -m homemedia.profiles create-admin "Me"
 ```
 
 ```bash

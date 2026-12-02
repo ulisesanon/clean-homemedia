@@ -47,9 +47,34 @@ Tips:
 - Downloaded-style names like `Inception.2010.1080p.BluRay.x264.mkv` are fine;
   the extra words are ignored.
 - **The status page tells you which files need fixing.** Open
-  <http://homemedia.local:4533>, and under "⚠️ videos Infuse may not
+  <http://homemedia.local:4533/status>, and under "⚠️ videos Infuse may not
   recognise" it lists each problem file with a suggested fix. Rename the
   file, then click **Scan for new music & videos**.
+
+### Kids profiles and your own videos
+
+Kids profiles in the homemedia app only show family-friendly titles. Movies
+and shows get their rating from TMDB automatically, but your own videos (home
+movies, courses, concert recordings) have none, so they're hidden from kids
+until you say otherwise. Two ways to do that:
+
+- **Put them in a folder named `Family`**, anywhere in the videos folder.
+  Everything inside it counts as family-friendly:
+
+  ```
+  videos/
+    Family/
+      Home Videos/
+        Beach Trip (2024).mp4
+      Kids Courses/
+        Drawing Basics/
+          Season 01/
+            Drawing Basics - S01E01.mp4
+  ```
+
+- **Or set the rating in the app** (admin only), on the title's page. That
+  overrides everything, including the Family folder, so you can also hide a
+  single video that's in it.
 
 ## 3. Connect Infuse
 
@@ -66,7 +91,7 @@ Tips:
    | Path | `/dav` | `/dav` |
    | Username / password | your homemedia (music app) login | same |
 
-   The status page (<http://homemedia.local:4533>) shows the exact values to use.
+   The status page (<http://homemedia.local:4533/status>) shows the exact values to use.
 
 4. Save. Infuse scans the share and builds your library with posters, which
    takes a few minutes the first time.

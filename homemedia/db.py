@@ -86,6 +86,85 @@ CREATE TABLE IF NOT EXISTS videos (
     created  TEXT NOT NULL
 );
 
+-- ---------------------------------------------------------------- video app
+CREATE TABLE IF NOT EXISTS profiles (
+    id            TEXT PRIMARY KEY,
+    name          TEXT NOT NULL,
+    color         TEXT NOT NULL,
+    kind          TEXT NOT NULL,          -- admin | member | kids
+    password_hash TEXT,                   -- scrypt hash, never the password itself
+    pin_hash      TEXT,
+    settings      TEXT NOT NULL DEFAULT '{}',
+    created       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,          -- sha256 of the cookie value
+    profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    created    REAL NOT NULL,
+    expires    REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
+
+-- TMDB details for a movie (keyed by its video id) or a show (keyed by its show id).
+CREATE TABLE IF NOT EXISTS metadata (
+    item_id    TEXT PRIMARY KEY,
+    query      TEXT NOT NULL,             -- what was searched for; refetch if it changes
+    status     TEXT NOT NULL,             -- ok | not_found | error
+    fetched    REAL NOT NULL,
+    tmdb_id    INTEGER,
+    imdb_id    TEXT,
+    title      TEXT,
+    year       INTEGER,
+    overview   TEXT,
+    runtime    INTEGER,                   -- seconds
+    rating     TEXT,                      -- family | teen | adult | NULL (unknown)
+    genres     TEXT,                      -- JSON list
+    directors  TEXT,                      -- JSON list of {name, person}
+    cast_list  TEXT,                      -- JSON list of {name, person}
+    poster     TEXT,                      -- TMDB image paths
+    backdrop   TEXT,
+    logo       TEXT,
+    colors     TEXT                       -- JSON {bg, fg, tint}
+);
+
+CREATE TABLE IF NOT EXISTS episode_meta (
+    video_id TEXT PRIMARY KEY,
+    title    TEXT,
+    overview TEXT,
+    runtime  INTEGER,
+    still    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS progress (
+    profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    video_id   TEXT NOT NULL,
+    seconds    REAL NOT NULL DEFAULT 0,
+    duration   REAL,
+    watched    INTEGER NOT NULL DEFAULT 0,
+    hidden     INTEGER NOT NULL DEFAULT 0,  -- removed from Continue watching
+    updated    REAL NOT NULL,
+    PRIMARY KEY (profile_id, video_id)
+);
+
+-- Ratings the admin set by hand (rating NULL = "not rated", hidden from kids).
+CREATE TABLE IF NOT EXISTS rating_overrides (
+    item_id TEXT PRIMARY KEY,
+    rating  TEXT,
+    set_at  REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS my_list (
+    profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    item_id    TEXT NOT NULL,
+    added      REAL NOT NULL,
+    PRIMARY KEY (profile_id, item_id)
+);
+
 CREATE TABLE IF NOT EXISTS plays (
     song_id     TEXT PRIMARY KEY,
     count       INTEGER NOT NULL DEFAULT 0,
@@ -103,10 +182,21 @@ def connect(path: Path) -> sqlite3.Connection:
 
 
 # Columns added after the first release: (table, column, type). Adding one forces a
-# full music rescan so the new column gets filled in.
+# full rescan of that table's files so the new column gets filled in.
 MIGRATIONS = [
     ("songs", "album_artist_tag", "TEXT"),
     ("songs", "folder", "TEXT"),
+    ("videos", "duration", "REAL"),         # seconds, from ffprobe
+    ("videos", "container", "TEXT"),
+    ("videos", "vcodec", "TEXT"),
+    ("videos", "acodec", "TEXT"),
+    ("videos", "playable", "INTEGER"),      # 1 = the iPhone can play the file as it is
+    ("videos", "width", "INTEGER"),
+    ("videos", "height", "INTEGER"),
+    ("videos", "hdr", "TEXT"),              # HDR10 | Dolby Vision | HLG | NULL (SDR)
+    ("videos", "audio_label", "TEXT"),      # first audio track, e.g. "DTS-HD MA"
+    ("videos", "audio_channels", "TEXT"),   # e.g. "5.1"
+    ("videos", "audio_tracks", "TEXT"),     # JSON list, for the player
 ]
 
 
@@ -117,6 +207,6 @@ def init(path: Path) -> None:
         cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
         if column not in cols:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ctype}")
-            conn.execute("UPDATE songs SET mtime = 0")
+            conn.execute(f"UPDATE {table} SET mtime = 0")
     conn.commit()
     conn.close()

@@ -10,16 +10,32 @@ import socket
 import threading
 from contextlib import asynccontextmanager
 
+from pathlib import Path
+
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request, status
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import __version__, config, db, webdav
+from . import __version__, api, auth, config, db, webdav
+from .auth import AuthError
 from .security import SECURITY_HEADERS, LoginGuard, client_ip, minutes
 from .scanner import Scanner
 from .subsonic import make_router
+from .tmdb import Metadata
 from .videos import VideoScanner
+
+WEB_DIR = Path(__file__).parent / "web"
+
+PLACEHOLDER = """<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>homemedia</title>
+<style>body{font-family:-apple-system,system-ui,sans-serif;background:#0E0F12;color:#F3F1EC;
+max-width:520px;margin:3rem auto;padding:0 16px}a{color:#F2A541}</style></head><body>
+<h1>homemedia</h1><p>The homemedia app isn't installed yet.</p>
+<p>The server status page is at <a href="/status">/status</a>.</p></body></html>"""
 
 log = logging.getLogger("homemedia")
 
@@ -36,10 +52,13 @@ def split_host(host: str) -> tuple[str, str]:
     return host, ""
 
 
-def create_app(cfg: config.Config) -> FastAPI:
+def create_app(cfg: config.Config, tmdb_client=None, web_dir: Path | None = None) -> FastAPI:
     db.init(cfg.db_path)
     scanner = Scanner(cfg.music_dir, cfg.db_path)
     video_scanner = VideoScanner(cfg.videos_dir, cfg.db_path)
+    metadata = Metadata(cfg, tmdb_client)
+    video_scanner.after_scan.append(metadata.refresh)
+    web_dir = web_dir or WEB_DIR
 
     def scan_all():
         scanner.scan()
@@ -62,10 +81,30 @@ def create_app(cfg: config.Config) -> FastAPI:
     app = FastAPI(title="homemedia", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.scanner = scanner
     app.state.video_scanner = video_scanner
+    app.state.metadata = metadata
     guard = LoginGuard()
     app.state.login_guard = guard
     app.include_router(make_router(cfg, scanner, guard))
     app.include_router(webdav.make_router(cfg, guard))
+    app.include_router(api.make_router(cfg, guard, video_scanner, metadata))
+
+    # Errors from /api always look like {"error": {"code", "message"}} (see docs/API.md).
+    @app.exception_handler(AuthError)
+    async def auth_error(request: Request, exc: AuthError):
+        return api.error_response(exc)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        if request.url.path.startswith("/api/"):
+            return api.error_response(AuthError(400, "bad_request", "Some of the request's values aren't valid."))
+        return JSONResponse({"detail": exc.errors()}, status_code=422)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, exc: StarletteHTTPException):
+        if request.url.path.startswith("/api/"):
+            code = {404: "not_found", 405: "method_not_allowed"}.get(exc.status_code, "error")
+            return api.error_response(AuthError(exc.status_code, code, str(exc.detail)))
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=getattr(exc, "headers", None))
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -74,9 +113,19 @@ def create_app(cfg: config.Config) -> FastAPI:
             response.headers.setdefault(k, v)
         return response
 
-    security = HTTPBasic()
+    security = HTTPBasic(auto_error=False)
 
-    def require_login(request: Request, creds: HTTPBasicCredentials = Depends(security)):
+    def require_login(request: Request, creds: HTTPBasicCredentials | None = Depends(security)):
+        """The status page: an admin logged in to the app, or the music app username/password."""
+        conn = db.connect(cfg.db_path)
+        try:
+            row = auth.session_profile(conn, request.cookies.get(auth.SESSION_COOKIE))
+        finally:
+            conn.close()
+        if row is not None and row["kind"] == "admin":
+            return
+        if creds is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, headers={"WWW-Authenticate": "Basic"})
         ip = client_ip(request)
         wait = guard.blocked_for(ip)
         if wait:
@@ -95,8 +144,15 @@ def create_app(cfg: config.Config) -> FastAPI:
             )
         guard.success(ip)
 
-    @app.get("/", response_class=HTMLResponse, dependencies=[Depends(require_login)])
-    def home(request: Request):
+    @app.get("/", include_in_schema=False)
+    def web_app():
+        index = web_dir / "index.html"
+        if index.is_file():
+            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+        return HTMLResponse(PLACEHOLDER)
+
+    @app.get("/status", response_class=HTMLResponse, dependencies=[Depends(require_login)])
+    def status_page(request: Request):
         conn = db.connect(cfg.db_path)
         try:
             counts = {
@@ -172,7 +228,7 @@ def create_app(cfg: config.Config) -> FastAPI:
 {problem_html}
 <div class="card">
  <p>{e(state)}</p>
- <form method="post" action="/scan"><button>Scan for new music &amp; videos</button></form>
+ <form method="post" action="/status/scan"><button>Scan for new music &amp; videos</button></form>
 </div>
 <div class="card">
  <b>Connect your phone (Amperfy)</b>
@@ -190,10 +246,18 @@ def create_app(cfg: config.Config) -> FastAPI:
 <p class="l">homemedia {__version__}</p>
 </body></html>"""
 
-    @app.post("/scan", dependencies=[Depends(require_login)])
-    def scan_now():
+    @app.post("/status/scan", dependencies=[Depends(require_login)])
+    def scan_now(request: Request):
+        # Only accept the button on our own page, not a form on another website.
+        origin = request.headers.get("origin")
+        if origin and split_host(origin.split("://", 1)[-1])[0] != split_host(request.headers.get("host", ""))[0]:
+            raise HTTPException(status_code=403)
         threading.Thread(target=scan_all, daemon=True).start()
-        return RedirectResponse("/", status_code=303)
+        return RedirectResponse("/status", status_code=303)
+
+    # The web app's files (built separately in homemedia/web/), served as they are.
+    if web_dir.is_dir():
+        app.mount("/", StaticFiles(directory=web_dir, html=True), name="web")
 
     return app
 

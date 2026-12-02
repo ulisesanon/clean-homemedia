@@ -102,7 +102,9 @@ def make_router(cfg: Config, guard: LoginGuard | None = None) -> APIRouter:
 
     @router.api_route(PREFIX, methods=["OPTIONS", "PROPFIND", "GET", "HEAD", "PUT", "DELETE", "MKCOL", "MOVE", "COPY", "PROPPATCH", "LOCK", "UNLOCK"])
     @router.api_route(PREFIX + "/{subpath:path}", methods=["OPTIONS", "PROPFIND", "GET", "HEAD", "PUT", "DELETE", "MKCOL", "MOVE", "COPY", "PROPPATCH", "LOCK", "UNLOCK"])
-    async def dav(request: Request, subpath: str = ""):
+    # A plain `def`: FastAPI runs it in a worker thread, so listing folders or
+    # waking a sleeping USB drive never holds up other people's streams.
+    def dav(request: Request, subpath: str = ""):
         if request.method == "OPTIONS":
             return Response(status_code=200, headers=DAV_HEADERS)
         ip = client_ip(request)

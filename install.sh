@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
 # homemedia installer for Ubuntu / Debian.
 #
-#   sudo ./install.sh
+#   sudo ./install.sh            install or update
+#   sudo ./install.sh --drive    also (re)ask about using an external USB drive
 #
 # Safe to run again: re-running updates the code and restarts the server,
 # keeping your settings and library.
 set -euo pipefail
+
+ASK_DRIVE=0
+for arg in "$@"; do
+  case "$arg" in
+    --drive) ASK_DRIVE=1 ;;
+    *) echo "Unknown option: $arg"; exit 1 ;;
+  esac
+done
 
 APP_DIR=/opt/homemedia
 DATA_DIR=/var/lib/homemedia
@@ -13,6 +22,10 @@ CONF_DIR=/etc/homemedia
 CONF=$CONF_DIR/config.toml
 MEDIA_DIR=/srv/media
 PORT=4533
+# The external drive (if used) is mounted here, and its "videos" folder appears
+# as $MEDIA_DIR/videos, so the server and the shared folder never need to change.
+DRIVE_MOUNT=/mnt/homemedia-drive
+DRIVE_BACKUPS=$DRIVE_MOUNT/homemedia-backups
 # Devices allowed to use the shared folder: this machine, the home network, Tailscale.
 SMB_HOSTS="127.0.0.1 10. 172.16.0.0/12 192.168. 100.64.0.0/10 fe80::/10 fc00::/7"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -55,20 +68,33 @@ fi
 say "Installing system packages (this can take a few minutes)…"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-PKGS=(python3 python3-venv python3-pip ffmpeg avahi-daemon git ufw unattended-upgrades)
+PKGS=(python3 python3-venv python3-pip ffmpeg avahi-daemon git ufw unattended-upgrades exfatprogs rsync)
 [[ "${SETUP_SHARE:-n}" =~ ^[Yy] ]] && PKGS+=(samba)
 apt-get install -y -qq "${PKGS[@]}" >/dev/null
 
 # ---------------------------------------------------------------- user + folders
 say "Creating folders…"
 id homemedia &>/dev/null || useradd --system --home "$DATA_DIR" --shell /usr/sbin/nologin homemedia
-mkdir -p "$DATA_DIR" "$CONF_DIR" "$MEDIA_DIR/music" "$MEDIA_DIR/videos"
+# One shared "media" group for everything that works on the media files: the
+# server, you, and (with the add-on) Radarr and Sonarr.
+getent group media >/dev/null || groupadd --system media
+usermod -aG media homemedia
+[[ -n "$LOGIN_USER" ]] && usermod -aG media "$LOGIN_USER"
+mkdir -p "$DATA_DIR" "$CONF_DIR"
 chown -R homemedia:homemedia "$DATA_DIR"
 chmod 750 "$DATA_DIR"
-if [[ -n "$LOGIN_USER" ]]; then
-  chown "$LOGIN_USER":"$LOGIN_USER" "$MEDIA_DIR" "$MEDIA_DIR/music" "$MEDIA_DIR/videos"
-fi
-chmod 755 "$MEDIA_DIR" "$MEDIA_DIR/music" "$MEDIA_DIR/videos"
+# Media folders: set the owner and permissions only when creating them. On a
+# re-run, existing folders are left alone, so settings made since (such as the
+# shared "media" group from install-arr.sh) are kept.
+make_media_dir() {
+  [[ -d "$1" ]] && return 0
+  mkdir -p "$1"
+  [[ -n "$LOGIN_USER" ]] && chown "$LOGIN_USER":"$LOGIN_USER" "$1"
+  chmod 755 "$1"
+}
+make_media_dir "$MEDIA_DIR"
+make_media_dir "$MEDIA_DIR/music"
+make_media_dir "$MEDIA_DIR/videos"
 
 # ---------------------------------------------------------------- code
 say "Installing homemedia…"
@@ -99,6 +125,193 @@ fi
 chown root:homemedia "$CONF"
 chmod 640 "$CONF"
 
+# ---------------------------------------------------------------- TMDB key (posters and details)
+# Asked once. The key is only stored in the settings file, which only the
+# server and administrators can read.
+if ! grep -qE '^#? *tmdb_api_key' "$CONF"; then
+  say "Movie posters and details (optional)"
+  echo "homemedia gets posters, descriptions and cast from TMDB (free)."
+  echo "Get a key at themoviedb.org → Settings → API, then paste it here."
+  read -rsp "TMDB API key (press Enter to skip, add it later): " TMDB_KEY </dev/tty; echo
+  if [[ -n "$TMDB_KEY" ]]; then
+    printf '%s\n' "$TMDB_KEY" | PYTHONPATH="$SRC_DIR" python3 -m homemedia.drive set-config "$CONF" tmdb_api_key -
+    echo "Saved."
+  else
+    printf '%s\n' '# tmdb_api_key = ""   # paste your TMDB key between the quotes, remove the #, then restart' >> "$CONF"
+  fi
+  unset TMDB_KEY
+fi
+
+# ---------------------------------------------------------------- external drive
+# Mount a USB drive at the same place on every boot and use it for the videos,
+# so a reboot never leaves the server looking at an empty folder.
+drive_configured() { grep -q '# homemedia-drive' /etc/fstab; }
+setting() { HOMEMEDIA_CONFIG="$CONF" PYTHONPATH="$APP_DIR" "$APP_DIR/venv/bin/python" -m homemedia.config "$1"; }
+has_files() { [[ -n "$(find "$1" -mindepth 1 ! -type d -print -quit 2>/dev/null)" ]]; }
+is_empty() { [[ -z "$(find "$1" -mindepth 1 -print -quit 2>/dev/null)" ]]; }
+move_to_drive() {  # from to: each file is deleted only after it has been copied
+  [[ -d "$1" ]] || return 0
+  # exFAT/NTFS drives can't store owners or permissions: copy files and dates only.
+  local flags=(-a)
+  [[ "${NATIVE:-1}" -eq 1 ]] || flags=(-rt --no-perms --no-owner --no-group)
+  rsync "${flags[@]}" --remove-source-files "$1/" "$2/" || return 1
+  find "$1" -mindepth 1 -depth -type d -empty -delete
+  is_empty "$1"
+}
+if ! drive_configured && { [[ $ASK_DRIVE -eq 1 ]] || [[ ! -f $CONF_DIR/no-drive ]]; }; then
+  mapfile -t DRIVES < <(PYTHONPATH="$SRC_DIR" python3 -m homemedia.drive list || true)
+  if [[ ${#DRIVES[@]} -eq 0 ]]; then
+    [[ $ASK_DRIVE -eq 1 ]] && warn "No USB drive found. Plug it in and run  sudo ./install.sh --drive  again."
+  else
+    say "External drive"
+    echo "Found these USB drives:"
+    for i in "${!DRIVES[@]}"; do
+      IFS='|' read -r d_path d_size d_fs d_label d_uuid d_model _ <<<"${DRIVES[$i]}"
+      echo "  $((i + 1))) $d_model  $d_size  ${d_label:-no name}  (${d_fs:-not formatted})  $d_path"
+    done
+    read -rp "Use one for your videos? Type its number, or press Enter to skip: " PICK </dev/tty
+    if [[ "$PICK" =~ ^[0-9]+$ ]] && (( PICK >= 1 && PICK <= ${#DRIVES[@]} )); then
+      IFS='|' read -r d_path d_size d_fs d_label d_uuid d_model _ <<<"${DRIVES[$((PICK - 1))]}"
+      if ! PYTHONPATH="$SRC_DIR" python3 -m homemedia.drive usable "$d_fs"; then
+        warn "This drive is ${d_fs:-not formatted} which Linux can't use for this."
+        warn "It can be erased and formatted for Linux. EVERYTHING ON IT WILL BE DELETED."
+        read -rp "Type ERASE to erase and format it, or press Enter to skip: " CONFIRM </dev/tty
+        if [[ "$CONFIRM" == "ERASE" ]] && ! PYTHONPATH="$SRC_DIR" python3 -m homemedia.drive safe-to-erase "$d_path"; then
+          # Checked again right before erasing: it must still be a USB drive that
+          # doesn't hold the running system (at any depth).
+          warn "That drive can't be erased safely. Nothing was changed."
+          d_fs=""
+        elif [[ "$CONFIRM" == "ERASE" ]]; then
+          umount "$d_path" 2>/dev/null || true
+          mkfs.ext4 -F -q -L homemedia "$d_path"
+          d_fs=ext4
+          d_uuid="$(blkid -s UUID -o value "$d_path")"
+        else
+          d_fs=""
+        fi
+      fi
+      if [[ -n "$d_fs" ]]; then
+        # Desktop Ubuntu may have opened it somewhere else already.
+        umount "$d_path" 2>/dev/null || true
+        mkdir -p "$DRIVE_MOUNT"
+        # Windows/Mac-formatted drives have no owners; files get the shared media group.
+        DRIVE_GID="$(getent group media | cut -d: -f3)"
+        DRIVE_UID="$(id -u "${LOGIN_USER:-root}")"
+        if LINE="$(PYTHONPATH="$SRC_DIR" python3 -m homemedia.drive fstab "$d_uuid" "$d_fs" "$DRIVE_MOUNT" "$DRIVE_UID" "$DRIVE_GID")"; then
+          cp /etc/fstab /etc/fstab.before-homemedia
+          echo "$LINE" >> /etc/fstab
+          systemctl daemon-reload
+          if ! mount "$DRIVE_MOUNT"; then
+            DRIVE_OK=0
+          elif [[ -L "$DRIVE_MOUNT/videos" || -L "$DRIVE_MOUNT/inbox" || -L "$DRIVE_BACKUPS" ]]; then
+            # A shortcut (symlink) where a folder should be could point anywhere,
+            # e.g. at /etc; changing owners on it would change the system instead.
+            warn "This drive has a shortcut where its videos, inbox or backup folder should be."
+            warn "For safety it won't be used. Remove the shortcut on another computer and try again."
+            umount "$DRIVE_MOUNT" 2>/dev/null || true
+            DRIVE_OK=0
+          else
+            DRIVE_OK=1
+            NEW_VIDEOS=0 NEW_BACKUPS=0
+            [[ -d "$DRIVE_MOUNT/videos" ]] || NEW_VIDEOS=1
+            [[ -d "$DRIVE_BACKUPS" ]] || NEW_BACKUPS=1
+            mkdir -p "$DRIVE_MOUNT/videos" "$DRIVE_MOUNT/inbox"
+            NATIVE=0
+            [[ "$d_fs" != exfat && "$d_fs" != vfat && "$d_fs" != ntfs ]] && NATIVE=1
+            # Permissions only for folders made just now (a reused drive keeps its own).
+            if [[ $NATIVE -eq 1 ]]; then
+              if [[ $NEW_VIDEOS -eq 1 ]]; then
+                [[ -n "$LOGIN_USER" ]] && chown "$LOGIN_USER":"$LOGIN_USER" "$DRIVE_MOUNT/videos" "$DRIVE_MOUNT/inbox"
+                chmod 755 "$DRIVE_MOUNT" "$DRIVE_MOUNT/videos" "$DRIVE_MOUNT/inbox"
+              fi
+              mkdir -p "$DRIVE_BACKUPS"
+              if [[ $NEW_BACKUPS -eq 1 ]]; then
+                chown homemedia:homemedia "$DRIVE_BACKUPS"
+                chmod 700 "$DRIVE_BACKUPS"
+              fi
+            fi
+
+            # The folders the server really uses (they can be changed in the settings).
+            VIDEOS_DIR="$(setting videos_dir)"
+            INBOX_DIR="$(setting inbox_dir)"
+            make_media_dir "$VIDEOS_DIR"
+            make_media_dir "$INBOX_DIR"
+
+            # Anything already in them moves onto the drive first; otherwise it
+            # would be hidden behind the drive.
+            if has_files "$VIDEOS_DIR" || has_files "$INBOX_DIR"; then
+              read -rp "Move the videos (and inbox rips) already on the laptop onto the drive? [Y/n]: " MOVE </dev/tty
+            else
+              MOVE=y   # only empty folders: nothing to lose, move them quietly
+            fi
+            if [[ "${MOVE:-y}" =~ ^[Yy] ]]; then
+              # Pause the Finder shared folder so nothing new lands mid-move.
+              SMB_WAS_ON=0
+              if systemctl is-active --quiet smbd 2>/dev/null; then systemctl stop smbd; SMB_WAS_ON=1; fi
+              has_files "$VIDEOS_DIR" && echo "Moving videos (this can take a while for big libraries)…"
+              move_to_drive "$VIDEOS_DIR" "$DRIVE_MOUNT/videos" || true
+              move_to_drive "$INBOX_DIR" "$DRIVE_MOUNT/inbox" || true
+              [[ $SMB_WAS_ON -eq 1 ]] && systemctl start smbd
+            fi
+
+            # Link each folder to the drive, but only if it's now empty, so
+            # nothing on the laptop is ever hidden.
+            VIDEOS_LINKED=0 INBOX_LINKED=0
+            if is_empty "$VIDEOS_DIR"; then
+              echo "$DRIVE_MOUNT/videos $VIDEOS_DIR none bind,nofail,x-systemd.requires-mounts-for=$DRIVE_MOUNT 0 0  # homemedia-drive videos" >> /etc/fstab
+              VIDEOS_LINKED=1
+            fi
+            if is_empty "$INBOX_DIR"; then
+              echo "$DRIVE_MOUNT/inbox $INBOX_DIR none bind,nofail,x-systemd.requires-mounts-for=$DRIVE_MOUNT 0 0  # homemedia-drive inbox" >> /etc/fstab
+              INBOX_LINKED=1
+            fi
+            systemctl daemon-reload
+            [[ $VIDEOS_LINKED -eq 1 ]] && { mount "$VIDEOS_DIR" || warn "Couldn't link the videos folder yet; it will be linked on the next restart."; }
+            [[ $INBOX_LINKED -eq 1 ]] && { mount "$INBOX_DIR" || true; }
+            # A plain copy of the nightly backups, only where the drive can keep it
+            # private (Linux format). For exFAT/NTFS drives, use setup-usb-backup.sh.
+            if [[ $NATIVE -eq 1 ]]; then
+              PYTHONPATH="$SRC_DIR" python3 -m homemedia.drive set-config "$CONF" backup_copy_dir "$DRIVE_BACKUPS"
+            else
+              echo "Tip: for an encrypted copy of your backups on this drive, run  sudo ./setup-usb-backup.sh"
+            fi
+            rm -f "$CONF_DIR/no-drive"
+            if [[ $VIDEOS_LINKED -eq 1 ]]; then
+              echo "Done: the drive opens at $DRIVE_MOUNT on every start, and $VIDEOS_DIR is on it."
+            else
+              warn "The drive is set up, but $VIDEOS_DIR still has files in it, so it stays on the laptop for now."
+              warn "Move what's left in it to $DRIVE_MOUNT/videos, then run  sudo ./install.sh --drive  again."
+            fi
+            [[ $INBOX_LINKED -eq 1 ]] || warn "The inbox ($INBOX_DIR) still has files in it, so it stays on the laptop for now."
+          fi
+          if [[ $DRIVE_OK -eq 0 ]]; then
+            warn "Couldn't use the drive. Putting things back as they were."
+            cp /etc/fstab.before-homemedia /etc/fstab
+            systemctl daemon-reload
+          fi
+        else
+          warn "Couldn't set up this drive."
+        fi
+      fi
+    else
+      touch "$CONF_DIR/no-drive"
+      echo "Skipped. To set up a drive later:  sudo ./install.sh --drive"
+    fi
+  fi
+fi
+# Drives set up by an earlier version gave files to the homemedia group only, so
+# Radarr/Sonarr couldn't use them. Switch them to the shared media group.
+OLD_GID="$(getent group homemedia | cut -d: -f3)"
+NEW_GID="$(getent group media | cut -d: -f3)"
+if drive_configured && grep -E "# homemedia-drive$" /etc/fstab | grep -q "gid=$OLD_GID,"; then
+  sed -i -E "/# homemedia-drive$/ s/gid=$OLD_GID,/gid=$NEW_GID,/" /etc/fstab
+  systemctl daemon-reload
+  warn "Updated the external drive's settings. Restart the laptop (sudo reboot) to apply them."
+fi
+if drive_configured; then
+  mount -a 2>/dev/null || warn "The external drive isn't connected right now."
+fi
+
 # ---------------------------------------------------------------- service
 say "Setting it to start automatically…"
 # Restrictions on what homemedia may do. If a bug (or a malicious media file
@@ -124,11 +337,17 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 UMask=0027"
+# Wait for the external drive's videos folder (if there is one) before starting.
+DRIVE_UNIT=""
+VIDEOS_BIND="$(awk '/# homemedia-drive videos$/ {print $2; exit}' /etc/fstab 2>/dev/null || true)"
+if [[ -n "$VIDEOS_BIND" ]]; then
+  DRIVE_UNIT="$(systemd-escape --path --suffix=mount "$VIDEOS_BIND")"
+fi
 cat > /etc/systemd/system/homemedia.service <<EOF
 [Unit]
 Description=homemedia music server
-After=network-online.target
-Wants=network-online.target
+After=network-online.target $DRIVE_UNIT
+Wants=network-online.target $DRIVE_UNIT
 
 [Service]
 User=homemedia
@@ -157,6 +376,8 @@ Environment=HOMEMEDIA_CONFIG=$CONF
 WorkingDirectory=$APP_DIR
 ExecStart=$APP_DIR/venv/bin/python -m homemedia.backup
 $HARDEN
+# Backups are also copied to the external drive, if there is one ("-": fine if not).
+ReadWritePaths=-$DRIVE_BACKUPS
 EOF
 cat > /etc/systemd/system/homemedia-backup.timer <<EOF
 [Unit]
@@ -175,6 +396,34 @@ systemctl daemon-reload
 systemctl enable homemedia >/dev/null 2>&1
 systemctl restart homemedia
 systemctl enable --now homemedia-backup.timer >/dev/null 2>&1 || true
+
+# ---------------------------------------------------------------- app admin profile
+# The homemedia app has its own logins (profiles). The admin password is
+# separate from the music app password and is stored only as a secure hash.
+hm_profiles() {
+  sudo -u homemedia env HOMEMEDIA_CONFIG="$CONF" "$APP_DIR/venv/bin/python" -m homemedia.profiles "$@"
+}
+if ! hm_profiles has-admin; then
+  say "Your login for the homemedia app"
+  read -rp "Your name, as shown on the \"Who's watching?\" screen [You]: " ADMIN_NAME </dev/tty
+  ADMIN_NAME="${ADMIN_NAME:-You}"
+  while true; do
+    read -rsp "Pick a password for the app (at least 8 characters): " ADMIN_PASS </dev/tty; echo
+    read -rsp "Type it again: " ADMIN_PASS2 </dev/tty; echo
+    if [[ ${#ADMIN_PASS} -ge 8 && "$ADMIN_PASS" == "$ADMIN_PASS2" ]]; then break; fi
+    warn "Passwords were too short or didn't match. Try again."
+  done
+  printf '%s\n' "$ADMIN_PASS" | hm_profiles create-admin "$ADMIN_NAME"
+  unset ADMIN_PASS ADMIN_PASS2
+  echo "Kids profiles can only be left with a household PIN."
+  while true; do
+    read -rsp "Pick a household PIN (4-8 digits, Enter to skip): " HPIN </dev/tty; echo
+    [[ -z "$HPIN" ]] && break
+    if [[ "$HPIN" =~ ^[0-9]{4,8}$ ]]; then printf '%s\n' "$HPIN" | hm_profiles set-household-pin; break; fi
+    warn "A PIN is 4 to 8 digits."
+  done
+  unset HPIN
+fi
 
 # ---------------------------------------------------------------- automatic security updates
 say "Turning on automatic security updates…"
@@ -299,8 +548,9 @@ else
 fi
 cat <<EOF
 
-  Status page (open on your Mac or phone):   http://$HOST:$PORT
-                                     or:     http://$IP:$PORT
+  homemedia app (open on your phone):        http://$HOST:$PORT
+  Status page:                               http://$HOST:$PORT/status
+                                     or:     http://$IP:$PORT/status
 
   In Amperfy on your iPhone:
      Server URL:  http://$HOST:$PORT

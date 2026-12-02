@@ -155,6 +155,16 @@ lid closed.
      from your laptop login. You'll type them into the iPhone app.
    - whether to set up a **shared folder**: say **Y**. This lets you drag
      music in from Finder.
+   - a **TMDB key** for movie posters and details (optional; press Enter to
+     skip). Get one free at themoviedb.org → Settings → API. Paste it only
+     into the installer, never into a chat or email.
+   - if a **USB drive** is plugged in, whether to keep your videos on it.
+     Type its number, or press Enter to skip. Nothing is erased unless you
+     type `ERASE` when asked.
+   - **your name and a password for the homemedia app** (at least 8
+     characters). This is your admin login for the video app, separate from
+     the music app password.
+   - a **household PIN** (4–8 digits), needed to leave a kids profile.
 
    When it finishes it prints your addresses. Then restart the laptop once:
 
@@ -162,9 +172,10 @@ lid closed.
    sudo reboot
    ```
 
-5. Check it worked: on your Mac open <http://homemedia.local:4533> in Safari
-   and log in with the music app username and password. You'll see a page
-   with your song counts, which are all 0 for now.
+5. Check it worked: on your Mac open <http://homemedia.local:4533/status> in
+   Safari and log in with the music app username and password. You'll see a
+   page with your song counts, which are all 0 for now.
+   (<http://homemedia.local:4533> itself is the homemedia video app.)
 
 ## Part 4: Add your music (from your Mac)
 
@@ -328,7 +339,7 @@ Then update the password in Amperfy and Infuse.
 |---|---|
 | The Ubuntu installer can't find a disk | In the Dell setup screen (F2), set **SATA Operation** to **AHCI** (see the checks at the top) |
 | `homemedia.local` doesn't work | Use the number address from `hostname -I` instead, like `http://192.168.1.42:4533` |
-| The status page won't load | Check whether it's running with `sudo systemctl status homemedia`. See errors with `sudo journalctl -u homemedia -n 50` |
+| The status page (`/status`) won't load | Check whether it's running with `sudo systemctl status homemedia`. See errors with `sudo journalctl -u homemedia -n 50` |
 | Songs are missing | Make sure they're inside the **music** folder, then click *Scan for new music & videos*. Unusual formats such as WMA are skipped |
 | Wrong artist or album names | Fix the file tags with MusicBrainz Picard, then rescan |
 | Amperfy says wrong password | Use the **music app** login, not your laptop login |
