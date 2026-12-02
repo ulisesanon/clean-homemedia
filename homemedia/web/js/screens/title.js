@@ -31,10 +31,10 @@ export function TitleScreen({ id }) {
 /** Grey blocks in the same places as the real page (no spinner). */
 function TitleSkeleton() {
   return html`<main class="screen title-page" aria-busy="true" aria-label="Loading">
-    <section class="title-hero" aria-hidden="true">
-      <div class="hero-art skeleton"></div>
+    <section class="title-hero">
+      <div class="hero-art skeleton" aria-hidden="true"></div>
       <div class="hero-back"><${BackButton} onClick=${() => back('/')} /></div>
-      <div class="hero-content">
+      <div class="hero-content" aria-hidden="true">
         <div class="skeleton sk-line" style="width:30%"></div>
         <div class="skeleton sk-title"></div>
         <div class="skeleton sk-line" style="width:55%"></div>
