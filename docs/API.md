@@ -223,6 +223,19 @@ exactly as in stage 1, and never sends the new parameters.
 
 Subtitle timing and playback speed need nothing from the server.
 
+### P4. Home hub: linking and dating items
+
+`GET /api/home` items gain optional fields so the app can mix "in progress"
+and "new" in one Continue watching row without showing a title twice:
+
+- Continue watching items: `"title_id": "sh9e8f"` (the show an episode
+  belongs to; for a movie the same as `id`). Missing: the app compares `id`.
+- Recently added items: `"added_at": "2026-11-30T18:04:00Z"`,
+  `"watched": false`, and `"art": {"poster": "…", "backdrop": "…"}` (a 16:9
+  picture for the tile). Missing: the tile says "Movie"/"Show" or the year
+  instead of "Added 2 days ago", treats the item as unwatched, and uses a
+  colour block for the picture.
+
 ## Later stages (shape to be filled in when built)
 
 | Stage | Endpoints |

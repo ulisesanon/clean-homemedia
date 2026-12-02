@@ -360,7 +360,7 @@ function home() {
       const f = findVideo(id);
       if (!f || !visible(f.title)) return null;
       const duration = f.episode ? f.episode.runtime : f.title.runtime;
-      return { id, kind: f.episode ? 'episode' : 'movie', title: f.title.title,
+      return { id, title_id: f.title.id, kind: f.episode ? 'episode' : 'movie', title: f.title.title,
         subtitle: f.episode ? `S${f.season.number} E${f.episode.number} · ${f.episode.title}` : null,
         year: f.title.year, art: { still: art(f.title, 'backdrop', 640) }, colors: { bg: f.title.colors.bg, fg: f.title.colors.fg },
         progress: { seconds, duration } };
@@ -368,7 +368,10 @@ function home() {
   const rows = [
     { key: 'continue', title: 'Continue watching', items: cont },
     { key: 'my_list', title: 'My list', items: list(S.myList).map((id) => byId.get(id)).filter((t) => t && visible(t)).map(posterItem) },
-    { key: 'recent', title: 'Recently added', items: [...vis].sort((a, b) => a.added - b.added).slice(0, 10).map(posterItem) },
+    // added_at and art.backdrop on these items are PROPOSED (docs/API.md P4).
+    { key: 'recent', title: 'Recently added', items: [...vis].sort((a, b) => a.added - b.added).slice(0, 10).map((t) => ({
+      ...posterItem(t), art: { poster: art(t, 'poster', 342), backdrop: art(t, 'backdrop', 640) },
+      added_at: new Date(Date.now() - t.added * 2 * 86400000).toISOString(), watched: isWatched(t.id) })) },
     { key: 'shows', title: 'Shows & collections', items: vis.filter((t) => t.kind === 'show').map(posterItem) },
   ].filter((r) => r.items.length);
   const genres = [...new Set(vis.flatMap((t) => t.genres))].sort();

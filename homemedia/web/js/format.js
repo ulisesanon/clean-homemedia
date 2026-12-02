@@ -58,3 +58,15 @@ export function bytes(n) {
 
 /** 1482 → "1,482" */
 export function count(n) { return Number(n || 0).toLocaleString('en-US'); }
+
+/** "2026-11-30T…" → "Added 2 days ago" (empty when there's no date). */
+export function addedAgo(iso, now = Date.now()) {
+  const t = Date.parse(iso || '');
+  if (!t) return '';
+  const days = Math.floor((now - t) / 86400000);
+  if (days <= 0) return 'Added today';
+  if (days === 1) return 'Added yesterday';
+  if (days < 14) return `Added ${days} days ago`;
+  if (days < 60) return `Added ${Math.floor(days / 7)} weeks ago`;
+  return `Added ${Math.floor(days / 30)} months ago`;
+}

@@ -86,14 +86,21 @@ Order, top to bottom:
    (or the title in Space Grotesk caps with thin rules above and below), a
    dark band with year · runtime · genres, **Play/Resume** (accent) and
    **More info**.
-3. **Continue watching**: 16:9 tiles with a progress bar and "34 min left".
-   A 44 px ✕ in the corner removes an item (toast: "Removed from Continue
-   watching").
+3. **Continue watching hub**: one sideways row that mixes what you're in the
+   middle of with what's new. First the in-progress 16:9 tiles (progress bar,
+   "34 min left", a 44 px ✕ that removes the item with the toast "Removed from
+   Continue watching"), then a thin vertical "NEW" divider, then up to 8
+   recently added titles you haven't started ("NEW" label on the picture,
+   "Added 2 days ago" or "3 new lessons"; tap opens the title page). Tabs
+   **All · In progress · New** with counts narrow the row; **See all new** →
+   Library. Hidden when both are empty.
 4. **Pick for me** card (accent) → Pick for me.
 5. **My list** (only if not empty).
-6. **Recently added**: posters; shows grouped with a badge ("3 new lessons").
-7. **Browse by genre**: 44 px chips → Library filtered by that genre.
-8. **Shows & collections**.
+6. **Browse by genre**: 44 px chips → Library filtered by that genre.
+7. **Shows & collections**.
+
+(Before the hub, "Recently added" was its own poster row; it now lives inside
+the hub, so new titles appear once, near the top.)
 
 ### Library (stage 1)
 Title and count ("2,414 titles", tabular numbers). A **filter bar that sticks

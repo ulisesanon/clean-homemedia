@@ -188,6 +188,37 @@ button.avatar:active { transform: scale(0.96); }
   border-radius: 0 var(--radius-poster) 0 var(--radius-poster);
   background: var(--overlay); display: grid; place-items: center;
 }
+.tile-flag {
+  position: absolute; left: var(--space-2); top: var(--space-2); padding: 2px var(--space-2); border-radius: 2px;
+  background: var(--overlay); color: var(--accent); font-size: var(--fs-label); font-weight: 600; letter-spacing: var(--track-label); text-transform: uppercase;
+}
+.tile-new .tile-main:active .tile-frame { transform: translateY(1px); }
+
+/* Home hub: Continue watching (in progress) + New, one row with tabs */
+.hub-head { flex-wrap: wrap; align-items: center; row-gap: var(--space-1); }
+.hub-head h2 { margin-right: auto; }
+.hub-tabs { display: flex; gap: var(--space-4); order: 3; width: 100%; border-bottom: var(--line) solid var(--border); }
+.hub-tab {
+  min-height: var(--tap); min-width: var(--tap); justify-content: center; display: inline-flex; align-items: center; gap: var(--space-2); padding: 0 2px;
+  font-size: var(--fs-sm); font-weight: 600; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: calc(-1 * var(--line));
+  transition: color var(--speed), border-color var(--speed);
+}
+.hub-tab[aria-pressed="true"] { color: var(--text); border-bottom-color: var(--accent); }
+.hub-tab:disabled { color: var(--disabled); cursor: not-allowed; }
+.hub-tab:focus-visible { outline-offset: -2px; }
+@media (hover: hover) { .hub-tab:hover:not(:disabled):not([aria-pressed="true"]) { color: var(--text); border-bottom-color: var(--border-strong); } }
+.hub-count { font-size: var(--fs-xs); font-weight: 500; color: var(--muted); }
+.hub-tab[aria-pressed="true"] .hub-count { color: var(--accent); }
+.hub .row-link { margin: 0; }
+.hub-divider { flex: 0 0 auto; align-self: stretch; display: flex; flex-direction: column; align-items: center; gap: var(--space-2); padding: 0 var(--space-1); }
+.hub-divider::before { content: ""; flex: 1; width: var(--line); background: var(--border-strong); }
+.hub-divider span { writing-mode: vertical-rl; transform: rotate(180deg); font-size: var(--fs-label); font-weight: 600; letter-spacing: var(--track-label); text-transform: uppercase; color: var(--muted); }
+@media (min-width: 700px) {
+  .hub-tabs { order: 0; width: auto; border-bottom: 0; }
+  .hub-head h2 { margin-right: var(--space-5); }
+  .hub-all { margin-left: auto !important; }
+}
+
 .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--track); }
 .bar-fill { height: 100%; background: var(--accent); }
 

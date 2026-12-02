@@ -1,10 +1,11 @@
-// Home: featured banner, Continue watching, Pick for me, rows of posters, genres.
-import { html } from '../../vendor/preact-htm.js';
+// Home: featured banner, the Continue watching hub (in progress + new), Pick
+// for me, rows of posters, genres.
+import { html, useState } from '../../vendor/preact-htm.js';
 import { api } from '../api.js';
 import { useLoad, useScrollMemory } from '../hooks.js';
 import { go, toast, useStore } from '../store.js';
 import { runtime } from '../format.js';
-import { Art, Avatar, Chip, ContinueTile, EmptyLibrary, Icon, Logo, Poster, Problem, Row, SkeletonHome, genreHref } from '../ui.js';
+import { Art, Avatar, Chip, ContinueTile, EmptyLibrary, Icon, Logo, NewTile, Poster, Problem, Row, SkeletonHome, genreHref } from '../ui.js';
 import { playTitle } from './player.js';
 
 export function HomeScreen() {
@@ -56,10 +57,7 @@ export function HomeScreen() {
     ${header}
     ${data.featured ? html`<${Featured} item=${data.featured} />` : null}
 
-    ${rows.continue && rows.continue.items.length ? html`<${Row} title=${rows.continue.title} class="row-tiles">
-      ${rows.continue.items.map((it) => html`<${ContinueTile} item=${it} key=${it.id} onRemove=${remove}
-        onPlay=${() => playTitle(it.id, { title: it.title, subtitle: it.subtitle })} />`)}
-    </${Row}>` : null}
+    <${Hub} inProgress=${(rows.continue && rows.continue.items) || []} recent=${(rows.recent && rows.recent.items) || []} onRemove=${remove} />
 
     <div class="pad">
       <button class="pick-card" onClick=${() => toast('Pick for me arrives in the next update.', 'info')}>
@@ -70,7 +68,6 @@ export function HomeScreen() {
     </div>
 
     ${posterRow(rows.my_list)}
-    ${posterRow(rows.recent, html`<a class="row-link" href="#/library">See all</a>`)}
 
     ${data.genres && data.genres.length ? html`<section class="row">
       <div class="row-head"><h2>Browse by genre</h2></div>
@@ -80,6 +77,36 @@ export function HomeScreen() {
     ${posterRow(rows.shows)}
     ${(data.rows || []).filter((r) => !known.has(r.key)).map((r) => posterRow(r))}
   </main>`;
+}
+
+const HUB_NEW_MAX = 8;
+const HUB_TABS = [{ value: 'all', label: 'All' }, { value: 'progress', label: 'In progress' }, { value: 'new', label: 'New' }];
+
+/** Continue watching hub: what you're in the middle of, then what's new and
+ *  not started yet, in one row. A tab narrows it to either kind. */
+function Hub({ inProgress, recent, onRemove }) {
+  const [tab, setTab] = useState('all');
+  const started = new Set(inProgress.map((it) => it.title_id || it.id));
+  const fresh = recent.filter((it) => !it.watched && !started.has(it.id)).slice(0, HUB_NEW_MAX);
+  if (!inProgress.length && !fresh.length) return null;
+  const counts = { all: inProgress.length + fresh.length, progress: inProgress.length, new: fresh.length };
+  const show = counts[tab] ? tab : 'all';
+  return html`<section class="row hub" aria-labelledby="hub-title">
+    <div class="row-head hub-head">
+      <h2 id="hub-title">Continue watching</h2>
+      <div class="hub-tabs" role="group" aria-label="Show">
+        ${HUB_TABS.map((t) => html`<button class="hub-tab" aria-pressed=${show === t.value ? 'true' : 'false'} disabled=${!counts[t.value]}
+          onClick=${() => setTab(t.value)}>${t.label}<span class="hub-count num">${counts[t.value]}</span></button>`)}
+      </div>
+      ${fresh.length ? html`<a class="row-link hub-all" href="#/library">See all new</a>` : null}
+    </div>
+    <div class="hscroll">
+      ${show !== 'new' ? inProgress.map((it) => html`<${ContinueTile} item=${it} key=${it.id} onRemove=${onRemove}
+        onPlay=${() => playTitle(it.id, { title: it.title, subtitle: it.subtitle })} />`) : null}
+      ${show === 'all' && inProgress.length && fresh.length ? html`<div class="hub-divider" aria-hidden="true"><span>New</span></div>` : null}
+      ${show !== 'progress' ? fresh.map((it) => html`<${NewTile} item=${it} key=${'n' + it.id} />`) : null}
+    </div>
+  </section>`;
 }
 
 function Featured({ item }) {

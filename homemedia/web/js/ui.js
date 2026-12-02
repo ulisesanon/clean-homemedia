@@ -1,7 +1,7 @@
 // Building blocks shared by the screens.
 import { html, useEffect, useRef, useState } from '../vendor/preact-htm.js';
 import { go, useStore } from './store.js';
-import { initial, left, percent } from './format.js';
+import { addedAgo, initial, left, percent } from './format.js';
 
 // ---- Icons (simple line drawings, sized by the surrounding text) ------------
 const PATHS = {
@@ -108,6 +108,22 @@ export function ContinueTile({ item, onRemove, onPlay }) {
     <button class="tile-remove" onClick=${() => onRemove(item)} aria-label=${`Remove ${item.title} from Continue watching`}>
       <${Icon} name="close" size=${16} stroke=${2.4} />
     </button>
+  </div>`;
+}
+
+/** 16:9 tile for something new (not started): opens its title page. */
+export function NewTile({ item }) {
+  const sub = [item.badge, addedAgo(item.added_at), !item.badge && item.year].filter(Boolean)[0] || (item.kind === 'show' ? 'Show' : 'Movie');
+  return html`<div class="tile tile-new">
+    <a class="tile-main" href=${'#/title/' + encodeURIComponent(item.id)} aria-label=${`${item.title}, new. ${sub}`}>
+      <div class="tile-frame" style=${colorStyle(item.colors)}>
+        <${Art} src=${item.art && (item.art.still || item.art.backdrop)}
+          fallback=${html`<div class="tile-block"><span>${item.title}</span></div>`} />
+        <span class="tile-flag">New</span>
+      </div>
+      <div class="tile-title">${item.title}</div>
+      <div class="tile-sub num">${sub}</div>
+    </a>
   </div>`;
 }
 
