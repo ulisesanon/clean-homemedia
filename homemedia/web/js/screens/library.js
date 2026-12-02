@@ -3,7 +3,7 @@
 import { html, useEffect, useLayoutEffect, useRef, useState } from '../../vendor/preact-htm.js';
 import { api, cached } from '../api.js';
 import { signedOut, useLoad, useScrollMemory } from '../hooks.js';
-import { go } from '../store.js';
+import { go, state } from '../store.js';
 import { count } from '../format.js';
 import { Icon, LargeTitle, Poster, Problem, Segmented, SkeletonGrid } from '../ui.js';
 
@@ -65,13 +65,19 @@ function LibraryResults({ cacheKey, params }) {
     pending.current = true;
     setPageStatus('loading');
     const offset = data.items.length;
+    const session = state.sessionGeneration; // which login this request belongs to
     try {
       const more = await api.library({ ...params, offset });
       if (activeKey.current !== cacheKey) return;
       setData((current) => ({ total: more.total, items: [...current.items, ...more.items] }));
       setPageStatus('idle');
     } catch (err) {
-      if (err.status === 401) { signedOut(); return; } // login expired: back to "Who's watching?"
+      // Login expired: back to "Who's watching?", but only if this request belongs to the
+      // current login and filter (a late answer from an earlier login must not log out the new one).
+      if (err.status === 401) {
+        if (state.sessionGeneration === session && activeKey.current === cacheKey) signedOut();
+        return;
+      }
       if (activeKey.current === cacheKey) setPageStatus('error');
     } finally {
       pending.current = false;
