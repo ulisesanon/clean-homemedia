@@ -15,9 +15,11 @@ Recognised layouts (the same ones Infuse, Plex and Jellyfin use):
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
+import subprocess
 import threading
 from pathlib import Path
 
@@ -49,6 +51,55 @@ JUNK_RE = re.compile(
 
 def video_id(relpath: str) -> str:
     return "vi" + hashlib.sha1(relpath.encode()).hexdigest()[:12]
+
+
+def show_id(show: str) -> str:
+    """Episodes of the same show (by name, ignoring case) share one show ID."""
+    return "sh" + hashlib.sha1(show.strip().lower().encode()).hexdigest()[:12]
+
+
+# What an iPhone (Safari's video player) can play directly, with no conversion.
+DIRECT_CONTAINERS = {"mp4", "m4v", "mov"}
+DIRECT_VIDEO = {"h264", "hevc"}
+DIRECT_AUDIO = {"aac", "mp3", "ac3", "eac3", "alac"}
+
+
+def probe(path: Path) -> dict:
+    """Read a file's format with ffprobe. Returns {} if ffprobe can't read it."""
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
+            capture_output=True, timeout=60, check=True, stdin=subprocess.DEVNULL,
+        ).stdout
+        return json.loads(out)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+
+
+def media_info(path: Path) -> dict:
+    """Duration, codecs and whether the iPhone can play the file as it is."""
+    info = probe(path)
+    streams = info.get("streams") or []
+    video = next((s for s in streams if s.get("codec_type") == "video"
+                  and not (s.get("disposition") or {}).get("attached_pic")), None)
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    try:
+        duration = float((info.get("format") or {}).get("duration") or 0) or None
+    except ValueError:
+        duration = None
+    ext = path.suffix.lower().lstrip(".")
+    vcodec = video.get("codec_name") if video else None
+    acodec = audio.get("codec_name") if audio else None
+    playable = (
+        ext in DIRECT_CONTAINERS
+        and "mp4" in (info.get("format") or {}).get("format_name", "")
+        and vcodec in DIRECT_VIDEO
+        # Safari only plays HEVC tagged "hvc1"; "hev1" files need repackaging (stage 2).
+        and (vcodec != "hevc" or video.get("codec_tag_string") == "hvc1")
+        and (audio is None or acodec in DIRECT_AUDIO)
+    )
+    return {"duration": duration, "container": ext, "vcodec": vcodec, "acodec": acodec,
+            "playable": int(playable)}
 
 
 def _clean(text: str) -> str:
@@ -124,6 +175,7 @@ class VideoScanner:
         self.db_path = db_path
         self.lock = threading.Lock()
         self.scanning = False
+        self.after_scan = []  # callbacks run after each scan (e.g. fetch TMDB details)
 
     def scan(self) -> None:
         if not self.lock.acquire(blocking=False):
@@ -136,6 +188,11 @@ class VideoScanner:
         finally:
             self.scanning = False
             self.lock.release()
+        for callback in self.after_scan:
+            try:
+                callback()
+            except Exception:
+                log.exception("After-scan step failed")
 
     def _scan(self) -> None:
         if not self.videos_dir.is_dir():
@@ -170,17 +227,23 @@ class VideoScanner:
                         conn.execute("UPDATE videos SET has_subs = ? WHERE path = ?", (int(has_subs), rel))
                         continue
                     info = parse(rel)
+                    info.update(media_info(path))
                     conn.execute(
                         """
                         INSERT INTO videos (id, path, mtime, size, kind, title, year, show, season,
-                                            episode, problem, has_subs, created)
+                                            episode, problem, has_subs, created, duration,
+                                            container, vcodec, acodec, playable)
                         VALUES (:id, :path, :mtime, :size, :kind, :title, :year, :show, :season,
-                                :episode, :problem, :has_subs, :created)
+                                :episode, :problem, :has_subs, :created, :duration,
+                                :container, :vcodec, :acodec, :playable)
                         ON CONFLICT(id) DO UPDATE SET
                             mtime=excluded.mtime, size=excluded.size, kind=excluded.kind,
                             title=excluded.title, year=excluded.year, show=excluded.show,
                             season=excluded.season, episode=excluded.episode,
-                            problem=excluded.problem, has_subs=excluded.has_subs
+                            problem=excluded.problem, has_subs=excluded.has_subs,
+                            duration=excluded.duration, container=excluded.container,
+                            vcodec=excluded.vcodec, acodec=excluded.acodec,
+                            playable=excluded.playable
                         """,
                         {"id": video_id(rel), "path": rel, "mtime": st.st_mtime, "size": st.st_size,
                          "has_subs": int(has_subs), "created": created, **info},

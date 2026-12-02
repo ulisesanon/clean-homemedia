@@ -101,6 +101,19 @@ library.
 | **4. Requests** | TMDB search with IMDb IDs; requests per profile with duplicate merging; Approve / Couldn't find it / Decline; auto-matching new files to requests by IMDb ID, asking the admin when unsure; Fix Match; alerts via ntfy and/or email |
 | **5. Polish** | Skip Intro (repeated audio across episodes); scrubbing previews; playback health page; accessibility settings; tuning the look with the real library |
 
+### Stage 1 progress
+
+Server side built (branch `build/stage-1`): profiles and logins, TMDB details
+and artwork, the stage 1 endpoints in [API.md](API.md), direct playback with
+seeking, the status page moved to `/status`, external drive support in the
+installer with backups copied to the drive.
+
+Still to do for stage 1:
+- **Music apps' own password**, separate from the admin login (on hold:
+  video first).
+- **Noticing new files as they arrive** instead of rescanning every 15 minutes.
+- The web app shell itself (UI session, `homemedia/web/`).
+
 ## Needed from the owner
 
 - **TMDB API key** (free, themoviedb.org → Settings → API), put into

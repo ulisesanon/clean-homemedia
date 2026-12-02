@@ -47,7 +47,7 @@ Tips:
 - Downloaded-style names like `Inception.2010.1080p.BluRay.x264.mkv` are fine;
   the extra words are ignored.
 - **The status page tells you which files need fixing.** Open
-  <http://homemedia.local:4533>, and under "⚠️ videos Infuse may not
+  <http://homemedia.local:4533/status>, and under "⚠️ videos Infuse may not
   recognise" it lists each problem file with a suggested fix. Rename the
   file, then click **Scan for new music & videos**.
 
@@ -66,7 +66,7 @@ Tips:
    | Path | `/dav` | `/dav` |
    | Username / password | your homemedia (music app) login | same |
 
-   The status page (<http://homemedia.local:4533>) shows the exact values to use.
+   The status page (<http://homemedia.local:4533/status>) shows the exact values to use.
 
 4. Save. Infuse scans the share and builds your library with posters, which
    takes a few minutes the first time.

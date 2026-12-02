@@ -88,11 +88,11 @@ def test_webdav_get_range_and_escape(client, videos):
 
 
 def test_video_library_and_status_page(client, videos):
-    page = client.get("/", auth=AUTH).text
+    page = client.get("/status", auth=AUTH).text
     assert '1</div><div class="l">movies' in page
     assert '1</div><div class="l">TV shows' in page
     assert "mystery.mp4" in page  # flagged: no year
     (videos / "Movies" / "mystery.mp4").rename(videos / "Movies" / "Mystery (1999).mp4")
     client.app.state.video_scanner.scan()
-    page = client.get("/", auth=AUTH).text
+    page = client.get("/status", auth=AUTH).text
     assert "mystery.mp4" not in page and '2</div><div class="l">movies' in page

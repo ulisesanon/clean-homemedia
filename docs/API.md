@@ -27,7 +27,14 @@ endpoint's shape in code without updating this file in the same pull request.
   calls TMDB directly.
 - **Kids profiles:** the server filters everything (lists, search, details) to
   Family-rated titles. The UI doesn't need to filter, but should show the
-  KIDS badge from `/api/me`.
+  KIDS badge from `/api/me`. Titles with no known rating are hidden from kids.
+- **Ratings** (`rating`): `family` (G, PG, TV-Y, TV-Y7, TV-G, TV-PG), `teen`
+  (PG-13, TV-14), `adult` (R, NC-17, TV-MA) or `null` (unknown).
+- **Error codes** used so far: `not_logged_in` (401), `wrong_password` /
+  `wrong_pin` (401 at login, 403 when leaving a kids profile), `csrf`,
+  `admin_only` (403), `not_found`, `missing_file` (404), `needs_preparing`
+  (409), `too_many_attempts` (429), `bad_request`, `weak_password`, `bad_pin`,
+  `last_admin`, `cant_delete_self` (400).
 
 ## Stage 1 endpoints
 
@@ -49,7 +56,10 @@ endpoint's shape in code without updating this file in the same pull request.
 Returns `/api/me`'s body and sets the session cookie.
 
 `POST /api/logout`. `POST /api/switch-profile` with `{"pin": "1234"}`:
-leaving a kids profile requires the household PIN; returns `204`.
+leaving a kids profile requires the household PIN; returns `204`. Both end
+the session (the app then shows "Who's watching?"). From a kids profile,
+`logout` also needs `{"pin": "…"}`, so it can't be used to get round the PIN.
+If no household PIN has been set, no PIN is needed.
 
 `GET /api/me`
 
@@ -61,7 +71,10 @@ leaving a kids profile requires the household PIN; returns `204`.
               "request_alerts": true}}
 ```
 
-`PATCH /api/me/settings` with any subset of `settings`.
+`PATCH /api/me/settings` with any subset of `settings`; returns
+`{"settings": {…all settings…}}`. `caption_style` is `default`, `large` or
+`high_contrast`; `cellular_quality` is `data_saver`, `auto` or `best`; the
+rest are `true`/`false`.
 
 ### Home
 
@@ -76,7 +89,11 @@ leaving a kids profile requires the household PIN; returns `204`.
    {"key": "continue", "title": "Continue watching", "items": [
      {"id": "vi3c4d", "kind": "movie", "title": "Charade", "year": 1963,
       "art": {"still": "/api/art/vi3c4d/backdrop?w=640"},
-      "progress": {"seconds": 1022, "duration": 6780, "label": "1h 36m left"}}]},
+      "progress": {"seconds": 1022, "duration": 6780, "label": "1h 36m left"}},
+     {"id": "vi7a7a", "kind": "episode", "title": "Guitar Basics", "year": 2020,
+      "show": "sh9e8f", "episode": "S1 E3 · Chords",
+      "art": {"still": "/api/art/vi7a7a/still?w=640"},
+      "progress": {"seconds": 300, "duration": 660, "label": "6 min left"}}]},
    {"key": "my_list", "title": "My list", "items": ["…poster items…"]},
    {"key": "recent", "title": "Recently added", "items": [
      {"id": "sh9e8f", "kind": "show", "title": "Guitar Basics", "badge": "3 new lessons",
@@ -116,14 +133,18 @@ leaving a kids profile requires the household PIN; returns `204`.
 ```
 
 Shows add `"seasons": [{"number": 1, "episodes": [{"id": "vi…", "number": 3,
-"title": "Beach Day", "runtime": 660, "still": "…", "progress": {…}, "watched": false}]}]`
-and `"next_up": "vi…"` (the episode Play/Resume should start).
+"title": "Beach Day", "overview": "…", "runtime": 660, "still": "…", "progress": {…}, "watched": false}]}]`
+and `"next_up": "vi…"` (the episode Play/Resume should start). For shows,
+`progress` is `null` and `watched` is true when every episode is watched.
+
+`progress.duration` (and `runtime`) can be `null` when it isn't known yet.
 
 Missing artwork: art fields are `null`. The UI shows a coloured block using
 `colors` with the title, as in the mockup.
 
 `PUT /api/my-list/{id}` / `DELETE /api/my-list/{id}`.
-`PUT /api/watched/{id}` / `DELETE /api/watched/{id}`.
+`PUT /api/watched/{id}` / `DELETE /api/watched/{id}` (a show ID marks every
+episode). All return `204`.
 
 ### Playback
 
@@ -135,18 +156,51 @@ Missing artwork: art fields are `null`. The UI shows a coloured block using
  "next": {"id": "vi…", "title": "S1 E4 · Picnic"}}
 ```
 
-Stage 1 plays files the iPhone can play directly; `url` supports seeking
-(HTTP Range). If a file can't be played yet: `409` with
-`{"error": {"code": "needs_preparing", "message": "…"}}`. Stage 2 adds HLS URLs
+Stage 1 plays files the iPhone can play directly (MP4/M4V/MOV with H.264 or
+HEVC tagged `hvc1`, and AAC/MP3/AC-3/E-AC-3/ALAC audio); `url` supports
+seeking (HTTP Range). If a file can't be played yet: `409` with
+`{"error": {"code": "needs_preparing", "message": "…"}}`. If the file has gone
+(for example the drive is unplugged): `404` with code `missing_file`.
+`captions` is always `[]` in stage 1, and `next` is `null` for movies and
+last episodes. Stage 2 adds HLS URLs
 (`type: application/vnd.apple.mpegurl`) and intro/credits markers.
 
 `POST /api/progress` with `{"id": "vi1a2b", "seconds": 1100, "duration": 9180}`
 every ~10 seconds while playing and on pause/close. 95%+ counts as watched.
+Returns `{"watched": true|false}`. Posting progress puts a title back in
+Continue watching if it was removed.
 
 ### Artwork
 
 `GET /api/art/{id}/{poster|backdrop|logo|still}?w=342`: images cached on the
 server, resized to the requested width.
+
+### Admin (admin profiles only; others get `403 admin_only`)
+
+`GET /api/admin/profiles`
+
+```json
+{"profiles": [{"id": "p2", "name": "Sam", "color": "#7FB2FF", "kind": "member", "needs": "password",
+               "has_password": true, "has_pin": false}],
+ "household_pin_set": true}
+```
+
+`POST /api/admin/profiles` with `{"name": "Sam", "kind": "member", "password": "…"}`
+(optional `"pin"`, `"color"`); returns `201` and the profile with `needs`.
+Admins need a password; members a password or a PIN; kids a PIN or nothing
+(never a password). Passwords are at least 8 characters; PINs 4–8 digits.
+
+`PATCH /api/admin/profiles/{id}` with any of `name`, `color`, `kind`,
+`password`, `pin` (`null` or `""` removes a password/PIN). A new password,
+PIN or kind logs that profile out everywhere.
+
+`DELETE /api/admin/profiles/{id}`: `204`. The last admin, and the profile
+you're using, can't be deleted.
+
+`PUT /api/admin/household-pin` with `{"pin": "1234"}`: `204`.
+
+`POST /api/admin/scan`: look for new videos now (and fetch their details);
+`202`.
 
 ## Later stages (shape to be filled in when built)
 

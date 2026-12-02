@@ -1,8 +1,10 @@
 """Nightly backup of homemedia's own data (not your media files).
 
-Copies the database (playlists, favourites, play counts, profiles once they
-exist) and the settings file into <data_dir>/backups, keeping the newest 14.
-Uses SQLite's backup API, so it's safe while the server is running.
+Copies the database (playlists, favourites, play counts, profiles, watch
+progress) and the settings file into <data_dir>/backups, keeping the newest 14.
+If `backup_copy_dir` is set (the installer sets it when you use an external
+drive), each backup is also copied there, so one failed drive can't lose
+everything. Uses SQLite's backup API, so it's safe while the server is running.
 
     python -m homemedia.backup          # run a backup now
     python -m homemedia.backup --list   # show existing backups
@@ -12,6 +14,7 @@ To restore, see "Restore a backup" in docs/SECURITY.md.
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import sqlite3
@@ -22,6 +25,7 @@ from pathlib import Path
 from . import config
 
 KEEP = 14
+log = logging.getLogger("homemedia.backup")
 
 
 def backup_dir(cfg: config.Config) -> Path:
@@ -50,10 +54,37 @@ def run(cfg: config.Config, config_path: str | None = None, keep: int = KEEP) ->
         shutil.copyfile(config_path, conf_copy)
         os.chmod(conf_copy, 0o600)
 
-    for pattern in ("homemedia-*.db", "config-*.toml"):
-        for old in sorted(dest_dir.glob(pattern))[:-keep]:
-            old.unlink()
+    _prune(dest_dir, keep)
+    if cfg.backup_copy_dir:
+        copy_to(cfg.backup_copy_dir, dest_dir, stamp, keep)
     return dest
+
+
+def _prune(folder: Path, keep: int) -> None:
+    for pattern in ("homemedia-*.db", "config-*.toml"):
+        for old in sorted(folder.glob(pattern))[:-keep]:
+            old.unlink()
+
+
+def copy_to(target: Path, src_dir: Path, stamp: str, keep: int = KEEP) -> bool:
+    """Copy one backup to a second place (e.g. the external drive). Never fails the backup."""
+    try:
+        # The installer creates this folder on the drive. If it's missing, the drive
+        # isn't connected: don't create it, or the copy would land on the laptop's own disk.
+        if not target.is_dir():
+            raise OSError("the folder isn't there (is the drive connected?)")
+        for name in (f"homemedia-{stamp}.db", f"config-{stamp}.toml"):
+            if (src_dir / name).is_file():
+                tmp = target / (name + ".part")
+                shutil.copyfile(src_dir / name, tmp)
+                os.chmod(tmp, 0o600)
+                tmp.replace(target / name)
+        _prune(target, keep)
+        return True
+    except OSError as e:
+        log.warning("Couldn't copy the backup to %s: %s", target, e)
+        print(f"Warning: couldn't copy the backup to {target}: {e}", file=sys.stderr)
+        return False
 
 
 def main(argv: list[str]) -> int:
