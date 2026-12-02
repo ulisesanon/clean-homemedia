@@ -16,9 +16,11 @@ know how to code. Every command is copy and paste.
   fills up quickly with movies. A 2–4 TB drive is plenty to start.
 
 **A network cable or Wi-Fi?** Wi-Fi is fine to start. A cable to the router
-is more reliable when several people watch at once. **Starlink's current
-routers have no cable port**, so a cable needs Starlink's **Ethernet Adapter**
-(about $25 from Starlink).
+is more reliable when several people watch at once. With Starlink:
+- **Gen 3 router** (comes with the current Standard kit): it has **two
+  Ethernet ports** on the back, so plug the laptop in with an ordinary cable.
+- **Gen 2 router** (older, rectangular dish) and **Starlink Mini**: no cable
+  port. The Gen 2 router needs Starlink's **Ethernet Adapter** (about $25).
 
 > ⚠️ **Installing Ubuntu erases everything on the laptop**, Windows included.
 > Copy off anything you want to keep first.
