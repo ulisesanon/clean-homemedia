@@ -89,6 +89,11 @@ def probe(path: Path) -> dict:
 def media_info(path: Path) -> dict:
     """Duration, codecs and whether the iPhone can play the file as it is."""
     info = probe(path)
+    if not info:
+        # ffprobe failed (timeout, file still copying, drive hiccup): unknown, not
+        # "unplayable", so the next scan tries again.
+        return {"duration": None, "container": path.suffix.lower().lstrip("."), "vcodec": None,
+                "acodec": None, "playable": None}
     streams = info.get("streams") or []
     video = next((s for s in streams if s.get("codec_type") == "video"
                   and not (s.get("disposition") or {}).get("attached_pic")), None)
@@ -226,6 +231,8 @@ class VideoScanner:
         conn = db.connect(self.db_path)
         try:
             known = {r["path"]: r["mtime"] for r in conn.execute("SELECT path, mtime FROM videos")}
+            # Files whose last check failed are checked again even if unchanged.
+            retry = {r["path"] for r in conn.execute("SELECT path FROM videos WHERE playable IS NULL")}
             seen: set[str] = set()
             created = now_iso()
             for root, dirs, files in os.walk(self.videos_dir):
@@ -248,7 +255,7 @@ class VideoScanner:
                         n.startswith(stem) and os.path.splitext(n)[1].lower().lstrip(".") in SUBTITLE_EXTS
                         for n in names
                     )
-                    if known.get(rel) == st.st_mtime:
+                    if known.get(rel) == st.st_mtime and rel not in retry:
                         conn.execute("UPDATE videos SET has_subs = ? WHERE path = ? AND has_subs != ?",
                                      (int(has_subs), rel, int(has_subs)))
                         continue

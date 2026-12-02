@@ -13,10 +13,10 @@ from .test_app_api import HEAT
 
 def _can_write(db_path) -> bool:
     """Whether another connection can write right now (i.e. nobody holds the lock)."""
-    other = sqlite3.connect(db_path, timeout=0.2)
+    other = sqlite3.connect(db_path, timeout=0.2, isolation_level=None)
     try:
-        other.execute("CREATE TABLE IF NOT EXISTS _probe (x)")
-        other.commit()
+        other.execute("BEGIN IMMEDIATE")   # really asks for the write lock, every time
+        other.execute("ROLLBACK")
         return True
     except sqlite3.OperationalError:
         return False
@@ -24,27 +24,39 @@ def _can_write(db_path) -> bool:
         other.close()
 
 
-def test_waiting_save_does_not_freeze_other_requests(vclient):
+def test_waiting_save_does_not_freeze_other_requests(vclient, monkeypatch):
+    from homemedia import auth
     c = vclient
     login(c, "member")
+    ticket = c.get(f"/api/play/{HEAT}").json()["ticket"]
+    reached = threading.Event()
+    real_ok = auth.ticket_ok
+
+    def ticket_ok(*args):                          # runs just before the save writes
+        reached.set()
+        return real_ok(*args)
+
+    monkeypatch.setattr(auth, "ticket_ok", ticket_ok)
     lock = sqlite3.connect(c.cfg.db_path, timeout=30)
-    lock.execute("BEGIN IMMEDIATE")                # something else is writing (e.g. a scan)
     result = {}
 
     def save():
-        p = c.get(f"/api/play/{HEAT}").json()
-        r = c.post("/api/progress", json={"id": HEAT, "seconds": 5, "duration": 100, "ticket": p["ticket"]},
+        r = c.post("/api/progress", json={"id": HEAT, "seconds": 5, "duration": 100, "ticket": ticket},
                    headers=APP_HEADERS)
         result["save"] = r.status_code
 
     t = threading.Thread(target=save)
-    t.start()
-    time.sleep(0.3)                                # the save is now waiting for the lock
-    start = time.perf_counter()
-    assert c.get("/api/profiles").status_code == 200
-    assert time.perf_counter() - start < 1.0       # other requests still answer straight away
-    lock.rollback()
-    t.join(10)
+    try:
+        lock.execute("BEGIN IMMEDIATE")            # something else is writing (e.g. a scan)
+        t.start()
+        assert reached.wait(5)                     # the save is now at its write, waiting for the lock
+        start = time.perf_counter()
+        assert c.get("/api/profiles").status_code == 200
+        assert time.perf_counter() - start < 1.0   # other requests still answer straight away
+        assert "save" not in result                # (the save really was still waiting)
+    finally:
+        lock.rollback()
+        t.join(10)
     assert result["save"] == 200                   # and the save goes through once the lock is free
 
 
@@ -94,18 +106,23 @@ def test_music_scan_holds_no_lock_while_reading_tags(tmp_path, monkeypatch):
 def test_slow_drive_in_video_share_does_not_freeze_others(vclient, monkeypatch):
     c = vclient
     real = Path.iterdir
+    entered, release = threading.Event(), threading.Event()
 
     def slow_iterdir(self):
         if self.name == "Movies":
-            time.sleep(1.5)                        # a sleeping USB drive waking up
+            entered.set()
+            release.wait(5)                        # a sleeping USB drive waking up
         return real(self)
 
     monkeypatch.setattr(Path, "iterdir", slow_iterdir)
     t = threading.Thread(target=lambda: c.request("PROPFIND", "/dav/Movies/", headers={"Depth": "1"},
                                                   auth=AUTH_PAIR))
-    t.start()
-    time.sleep(0.2)
-    start = time.perf_counter()
-    assert c.get("/api/profiles").status_code == 200
-    assert time.perf_counter() - start < 1.0
-    t.join(10)
+    try:
+        t.start()
+        assert entered.wait(5)                     # the share request is now stuck on the drive
+        start = time.perf_counter()
+        assert c.get("/api/profiles").status_code == 200
+        assert time.perf_counter() - start < 1.0
+    finally:
+        release.set()
+        t.join(10)

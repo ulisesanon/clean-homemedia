@@ -27,6 +27,7 @@ def setup(tmp_path):
     env.chmod(0o600)
     have = [tmp_path / "var" / "backups", tmp_path / "etc"]
     have[0].mkdir(parents=True)
+    (have[0] / "homemedia-20261202-033000.db").write_bytes(b"db")
     missing = tmp_path / "var" / "radarr" / "Backups"
     paths = " ".join(str(p) for p in [*have, missing])
 
@@ -86,3 +87,22 @@ def test_setup_script_is_local_only():
     assert "privatenetwork=yes" in text            # the backup job can't reach any network
     assert "chmod 600" in text and "umask 077" in text
     assert "erase" in text                         # never formats without an explicit yes
+
+
+def test_backup_needs_homemedia_database_backup(setup):
+    run, repo, env, have, missing = setup
+    for f in have[0].glob("*.db"):
+        f.unlink()
+    r, calls = run("backup")
+    assert r.returncode == 1 and "No homemedia database backup" in r.stderr and calls == []
+    have[0].rmdir()
+    r, calls = run("backup")
+    assert r.returncode == 1 and calls == []
+
+
+def test_restore_a_chosen_snapshot(setup, tmp_path):
+    run, *_ = setup
+    r, calls = run("restore", str(tmp_path / "out"), "3f9c2a1b")
+    assert r.returncode == 0 and calls[-1].endswith(f"restore 3f9c2a1b --target {tmp_path / 'out'}")
+    r, _ = run("restore", str(tmp_path / "out"), "--delete")
+    assert r.returncode == 1 and "snapshot ID" in r.stderr

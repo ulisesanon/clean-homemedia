@@ -68,7 +68,7 @@ fi
 say "Installing system packages (this can take a few minutes)…"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-PKGS=(python3 python3-venv python3-pip ffmpeg avahi-daemon git ufw unattended-upgrades exfatprogs)
+PKGS=(python3 python3-venv python3-pip ffmpeg avahi-daemon git ufw unattended-upgrades exfatprogs rsync)
 [[ "${SETUP_SHARE:-n}" =~ ^[Yy] ]] && PKGS+=(samba)
 apt-get install -y -qq "${PKGS[@]}" >/dev/null
 
@@ -146,6 +146,18 @@ fi
 # Mount a USB drive at the same place on every boot and use it for the videos,
 # so a reboot never leaves the server looking at an empty folder.
 drive_configured() { grep -q '# homemedia-drive' /etc/fstab; }
+setting() { HOMEMEDIA_CONFIG="$CONF" PYTHONPATH="$APP_DIR" "$APP_DIR/venv/bin/python" -m homemedia.config "$1"; }
+has_files() { [[ -n "$(find "$1" -mindepth 1 ! -type d -print -quit 2>/dev/null)" ]]; }
+is_empty() { [[ -z "$(find "$1" -mindepth 1 -print -quit 2>/dev/null)" ]]; }
+move_to_drive() {  # from to: each file is deleted only after it has been copied
+  [[ -d "$1" ]] || return 0
+  # exFAT/NTFS drives can't store owners or permissions: copy files and dates only.
+  local flags=(-a)
+  [[ "${NATIVE:-1}" -eq 1 ]] || flags=(-rt --no-perms --no-owner --no-group)
+  rsync "${flags[@]}" --remove-source-files "$1/" "$2/" || return 1
+  find "$1" -mindepth 1 -depth -type d -empty -delete
+  is_empty "$1"
+}
 if ! drive_configured && { [[ $ASK_DRIVE -eq 1 ]] || [[ ! -f $CONF_DIR/no-drive ]]; }; then
   mapfile -t DRIVES < <(PYTHONPATH="$SRC_DIR" python3 -m homemedia.drive list || true)
   if [[ ${#DRIVES[@]} -eq 0 ]]; then
@@ -164,7 +176,12 @@ if ! drive_configured && { [[ $ASK_DRIVE -eq 1 ]] || [[ ! -f $CONF_DIR/no-drive 
         warn "This drive is ${d_fs:-not formatted} which Linux can't use for this."
         warn "It can be erased and formatted for Linux. EVERYTHING ON IT WILL BE DELETED."
         read -rp "Type ERASE to erase and format it, or press Enter to skip: " CONFIRM </dev/tty
-        if [[ "$CONFIRM" == "ERASE" ]]; then
+        if [[ "$CONFIRM" == "ERASE" ]] && ! PYTHONPATH="$SRC_DIR" python3 -m homemedia.drive safe-to-erase "$d_path"; then
+          # Checked again right before erasing: it must still be a USB drive that
+          # doesn't hold the running system (at any depth).
+          warn "That drive can't be erased safely. Nothing was changed."
+          d_fs=""
+        elif [[ "$CONFIRM" == "ERASE" ]]; then
           umount "$d_path" 2>/dev/null || true
           mkfs.ext4 -F -q -L homemedia "$d_path"
           d_fs=ext4
@@ -184,49 +201,91 @@ if ! drive_configured && { [[ $ASK_DRIVE -eq 1 ]] || [[ ! -f $CONF_DIR/no-drive 
           cp /etc/fstab /etc/fstab.before-homemedia
           echo "$LINE" >> /etc/fstab
           systemctl daemon-reload
-          if mount "$DRIVE_MOUNT"; then
+          if ! mount "$DRIVE_MOUNT"; then
+            DRIVE_OK=0
+          elif [[ -L "$DRIVE_MOUNT/videos" || -L "$DRIVE_MOUNT/inbox" || -L "$DRIVE_BACKUPS" ]]; then
+            # A shortcut (symlink) where a folder should be could point anywhere,
+            # e.g. at /etc; changing owners on it would change the system instead.
+            warn "This drive has a shortcut where its videos, inbox or backup folder should be."
+            warn "For safety it won't be used. Remove the shortcut on another computer and try again."
+            umount "$DRIVE_MOUNT" 2>/dev/null || true
+            DRIVE_OK=0
+          else
+            DRIVE_OK=1
             NEW_VIDEOS=0 NEW_BACKUPS=0
             [[ -d "$DRIVE_MOUNT/videos" ]] || NEW_VIDEOS=1
             [[ -d "$DRIVE_BACKUPS" ]] || NEW_BACKUPS=1
-            mkdir -p "$DRIVE_MOUNT/videos" "$DRIVE_BACKUPS"
+            mkdir -p "$DRIVE_MOUNT/videos" "$DRIVE_MOUNT/inbox"
+            NATIVE=0
+            [[ "$d_fs" != exfat && "$d_fs" != vfat && "$d_fs" != ntfs ]] && NATIVE=1
             # Permissions only for folders made just now (a reused drive keeps its own).
-            if [[ "$d_fs" != exfat && "$d_fs" != vfat && "$d_fs" != ntfs ]]; then
+            if [[ $NATIVE -eq 1 ]]; then
               if [[ $NEW_VIDEOS -eq 1 ]]; then
-                [[ -n "$LOGIN_USER" ]] && chown "$LOGIN_USER":"$LOGIN_USER" "$DRIVE_MOUNT/videos"
-                chmod 755 "$DRIVE_MOUNT" "$DRIVE_MOUNT/videos"
+                [[ -n "$LOGIN_USER" ]] && chown "$LOGIN_USER":"$LOGIN_USER" "$DRIVE_MOUNT/videos" "$DRIVE_MOUNT/inbox"
+                chmod 755 "$DRIVE_MOUNT" "$DRIVE_MOUNT/videos" "$DRIVE_MOUNT/inbox"
               fi
+              mkdir -p "$DRIVE_BACKUPS"
               if [[ $NEW_BACKUPS -eq 1 ]]; then
                 chown homemedia:homemedia "$DRIVE_BACKUPS"
                 chmod 700 "$DRIVE_BACKUPS"
               fi
             fi
-            # Videos already on the laptop: offer to move them onto the drive
-            # (otherwise they'd be hidden behind it).
-            if [[ -n "$(ls -A "$MEDIA_DIR/videos" 2>/dev/null)" ]]; then
-              read -rp "Move the videos already on the laptop onto the drive? [Y/n]: " MOVE </dev/tty
-              if [[ "${MOVE:-y}" =~ ^[Yy] ]]; then
-                echo "Moving (this can take a while for big libraries)…"
-                cp -a "$MEDIA_DIR/videos/." "$DRIVE_MOUNT/videos/" && find "$MEDIA_DIR/videos" -mindepth 1 -delete
-              else
-                warn "They stay on the laptop, but won't show up until you move them onto the drive."
-              fi
+
+            # The folders the server really uses (they can be changed in the settings).
+            VIDEOS_DIR="$(setting videos_dir)"
+            INBOX_DIR="$(setting inbox_dir)"
+            make_media_dir "$VIDEOS_DIR"
+            make_media_dir "$INBOX_DIR"
+
+            # Anything already in them moves onto the drive first; otherwise it
+            # would be hidden behind the drive.
+            if has_files "$VIDEOS_DIR" || has_files "$INBOX_DIR"; then
+              read -rp "Move the videos (and inbox rips) already on the laptop onto the drive? [Y/n]: " MOVE </dev/tty
+            else
+              MOVE=y   # only empty folders: nothing to lose, move them quietly
             fi
-            echo "$DRIVE_MOUNT/videos $MEDIA_DIR/videos none bind,nofail,x-systemd.requires-mounts-for=$DRIVE_MOUNT 0 0  # homemedia-drive videos" >> /etc/fstab
-            # The inbox for new rips (Radarr/Sonarr add-on) also lives on the drive,
-            # so big files never fill the laptop's own disk.
-            mkdir -p "$DRIVE_MOUNT/inbox"
-            make_media_dir "$MEDIA_DIR/inbox"
-            if [[ -z "$(ls -A "$MEDIA_DIR/inbox" 2>/dev/null)" ]]; then
-              echo "$DRIVE_MOUNT/inbox $MEDIA_DIR/inbox none bind,nofail,x-systemd.requires-mounts-for=$DRIVE_MOUNT 0 0  # homemedia-drive inbox" >> /etc/fstab
+            if [[ "${MOVE:-y}" =~ ^[Yy] ]]; then
+              # Pause the Finder shared folder so nothing new lands mid-move.
+              SMB_WAS_ON=0
+              if systemctl is-active --quiet smbd 2>/dev/null; then systemctl stop smbd; SMB_WAS_ON=1; fi
+              has_files "$VIDEOS_DIR" && echo "Moving videos (this can take a while for big libraries)…"
+              move_to_drive "$VIDEOS_DIR" "$DRIVE_MOUNT/videos" || true
+              move_to_drive "$INBOX_DIR" "$DRIVE_MOUNT/inbox" || true
+              [[ $SMB_WAS_ON -eq 1 ]] && systemctl start smbd
+            fi
+
+            # Link each folder to the drive, but only if it's now empty, so
+            # nothing on the laptop is ever hidden.
+            VIDEOS_LINKED=0 INBOX_LINKED=0
+            if is_empty "$VIDEOS_DIR"; then
+              echo "$DRIVE_MOUNT/videos $VIDEOS_DIR none bind,nofail,x-systemd.requires-mounts-for=$DRIVE_MOUNT 0 0  # homemedia-drive videos" >> /etc/fstab
+              VIDEOS_LINKED=1
+            fi
+            if is_empty "$INBOX_DIR"; then
+              echo "$DRIVE_MOUNT/inbox $INBOX_DIR none bind,nofail,x-systemd.requires-mounts-for=$DRIVE_MOUNT 0 0  # homemedia-drive inbox" >> /etc/fstab
+              INBOX_LINKED=1
             fi
             systemctl daemon-reload
-            mount "$MEDIA_DIR/videos" || warn "Couldn't link the drive's videos folder yet; it will be linked on the next restart."
-            mount "$MEDIA_DIR/inbox" 2>/dev/null || true
-            PYTHONPATH="$SRC_DIR" python3 -m homemedia.drive set-config "$CONF" backup_copy_dir "$DRIVE_BACKUPS"
+            [[ $VIDEOS_LINKED -eq 1 ]] && { mount "$VIDEOS_DIR" || warn "Couldn't link the videos folder yet; it will be linked on the next restart."; }
+            [[ $INBOX_LINKED -eq 1 ]] && { mount "$INBOX_DIR" || true; }
+            # A plain copy of the nightly backups, only where the drive can keep it
+            # private (Linux format). For exFAT/NTFS drives, use setup-usb-backup.sh.
+            if [[ $NATIVE -eq 1 ]]; then
+              PYTHONPATH="$SRC_DIR" python3 -m homemedia.drive set-config "$CONF" backup_copy_dir "$DRIVE_BACKUPS"
+            else
+              echo "Tip: for an encrypted copy of your backups on this drive, run  sudo ./setup-usb-backup.sh"
+            fi
             rm -f "$CONF_DIR/no-drive"
-            echo "Done: the drive opens at $DRIVE_MOUNT on every start, and your videos folder is on it."
-          else
-            warn "Couldn't open the drive. Putting things back as they were."
+            if [[ $VIDEOS_LINKED -eq 1 ]]; then
+              echo "Done: the drive opens at $DRIVE_MOUNT on every start, and $VIDEOS_DIR is on it."
+            else
+              warn "The drive is set up, but $VIDEOS_DIR still has files in it, so it stays on the laptop for now."
+              warn "Move what's left in it to $DRIVE_MOUNT/videos, then run  sudo ./install.sh --drive  again."
+            fi
+            [[ $INBOX_LINKED -eq 1 ]] || warn "The inbox ($INBOX_DIR) still has files in it, so it stays on the laptop for now."
+          fi
+          if [[ $DRIVE_OK -eq 0 ]]; then
+            warn "Couldn't use the drive. Putting things back as they were."
             cp /etc/fstab.before-homemedia /etc/fstab
             systemctl daemon-reload
           fi
@@ -280,8 +339,9 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 UMask=0027"
 # Wait for the external drive's videos folder (if there is one) before starting.
 DRIVE_UNIT=""
-if grep -q '# homemedia-drive videos' /etc/fstab 2>/dev/null; then
-  DRIVE_UNIT="$(systemd-escape --path --suffix=mount "$MEDIA_DIR/videos")"
+VIDEOS_BIND="$(awk '/# homemedia-drive videos$/ {print $2; exit}' /etc/fstab 2>/dev/null || true)"
+if [[ -n "$VIDEOS_BIND" ]]; then
+  DRIVE_UNIT="$(systemd-escape --path --suffix=mount "$VIDEOS_BIND")"
 fi
 cat > /etc/systemd/system/homemedia.service <<EOF
 [Unit]

@@ -220,7 +220,9 @@ class Metadata:
             return
         conn = db.connect(self.cfg.db_path)
         try:
-            for item in self._wanted(conn):
+            # Without a key, record nothing: adding a key later then looks
+            # everything up straight away instead of a week later.
+            for item in self._wanted(conn) if self.client is not None else []:
                 query = json.dumps([item["kind"], item["title"], item["year"]])
                 row = conn.execute("SELECT query, status, fetched FROM metadata WHERE item_id = ?",
                                    (item["item_id"],)).fetchone()
@@ -240,14 +242,16 @@ class Metadata:
     def _store(self, conn, item: dict, query: str) -> None:
         base = {"item_id": item["item_id"], "query": query, "fetched": time.time(),
                 "title": item["title"], "year": item["year"]}
-        if self.client is None:
-            data = {**base, "status": "not_found"}
-        else:
-            try:
-                data = {**base, **self._lookup(item)}
-            except TMDBError as e:
-                log.warning("TMDB lookup for %r failed: %s", item["title"], e)
-                data = {**base, "status": "error"}
+        try:
+            data = {**base, **self._lookup(item)}
+        except TMDBError as e:
+            log.warning("TMDB lookup for %r failed: %s", item["title"], e)
+            data = {**base, "status": "error"}
+        except Exception:
+            # An odd answer for one title (missing fields, a dropped connection
+            # mid-download...) must not stop every title after it.
+            log.exception("TMDB lookup for %r failed", item["title"])
+            data = {**base, "status": "error"}
         if not data.get("colors"):
             data["colors"] = json.dumps(colors_for_title(data.get("title") or item["title"]))
         cols = ["item_id", "query", "status", "fetched", "tmdb_id", "imdb_id", "title", "year", "overview",

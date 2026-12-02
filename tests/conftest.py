@@ -193,6 +193,9 @@ def _app_client(tmp_path, sample_mp4, tmdb_client, web_dir=None):
         app.state.video_scanner.lock.acquire()  # wait for the startup scan
         app.state.video_scanner.lock.release()
         app.state.video_scanner.scan()          # and run one (with TMDB lookups) to be sure
+        app.state.metadata.lock.acquire()       # and let any startup TMDB lookup finish
+        app.state.metadata.lock.release()
+        app.state.metadata.refresh()
         c.cfg, c.app, c.ids, c.tmdb = cfg, app, ids, tmdb_client
         yield c
 

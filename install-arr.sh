@@ -29,6 +29,14 @@ setting() { HOMEMEDIA_CONFIG="$CONF" PYTHONPATH=/opt/homemedia /opt/homemedia/ve
 VIDEOS="$(setting videos_dir)" || die "Couldn't read the videos folder from $CONF. Run  sudo ./install.sh  again first."
 INBOX="$(setting inbox_dir)"
 [[ -n "$VIDEOS" && -n "$INBOX" ]] || die "Couldn't read the folders from $CONF."
+# Radarr and Sonarr run with home folders hidden from them (ProtectHome), a
+# safety setting we keep, so they can't use media folders inside /home or /root.
+for pair in "videos_dir:$VIDEOS" "inbox_dir:$INBOX"; do
+  case "${pair#*:}" in
+    /home/*|/root/*|/home|/root)
+      die "Radarr and Sonarr can't use folders inside /home or /root, but $CONF sets ${pair%%:*} = ${pair#*:}. Move it (for example to /srv/media) and run this again." ;;
+  esac
+done
 
 LOGIN_USER="${SUDO_USER:-}"
 [[ -n "$LOGIN_USER" && "$LOGIN_USER" != "root" ]] || LOGIN_USER="$(logname 2>/dev/null || true)"

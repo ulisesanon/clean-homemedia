@@ -231,6 +231,6 @@ server, resized to the requested width.
 
 | Stage | Endpoints |
 |---|---|
-| 3 | `GET /api/search?q=&by=all|title|actor|director&decade=` (results include `why`, typo `corrected_to`, people); `GET /api/people/{id}`; `POST /api/pick` with mood/genres/type/length/rating/unwatched → 3 titles |
-| 4 | `GET /api/catalog/search?q=` (TMDB, with IMDb IDs); `GET/POST /api/requests`; admin: `POST /api/requests/{id}/approve|decline|cant_find`, `GET /api/admin/needs-check`, `POST /api/admin/match`; in-app notifications: `GET /api/notifications` (newest first, with an unread count for the badge; admins: new requests; requesters: approved / added / couldn't find), `POST /api/notifications/read` (mark some or all as read) |
+| 3 | `GET /api/search?q=&by=all\|title\|actor\|director&decade=` (results include `why`, typo `corrected_to`, people); `GET /api/people/{id}`; `POST /api/pick` with mood/genres/type/length/rating/unwatched → 3 titles |
+| 4 | `GET /api/catalog/search?q=` (TMDB, with IMDb IDs); `GET/POST /api/requests`; admin: `POST /api/requests/{id}/approve\|decline\|cant_find`, `GET /api/admin/needs-check`, `POST /api/admin/match`; in-app notifications: `GET /api/notifications` (newest first, with an unread count for the badge; admins: new requests; requesters: approved / added / couldn't find), `POST /api/notifications/read` (mark some or all as read) |
 | 5 | Intro/credits markers in `/api/play`; trickplay sprite URLs; `GET /api/admin/health` |

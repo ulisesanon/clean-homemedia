@@ -244,10 +244,13 @@ TICKET_HOURS = 6
 
 
 def _ticket_secret(conn) -> bytes:
-    conn.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES ('ticket_secret', ?)",
-                 (secrets.token_hex(32),))
-    conn.commit()
-    return conn.execute("SELECT value FROM app_settings WHERE key = 'ticket_secret'").fetchone()[0].encode()
+    row = conn.execute("SELECT value FROM app_settings WHERE key = 'ticket_secret'").fetchone()
+    if row is None:  # first use only: create it (a read otherwise, so saves never queue for this)
+        conn.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES ('ticket_secret', ?)",
+                     (secrets.token_hex(32),))
+        conn.commit()
+        row = conn.execute("SELECT value FROM app_settings WHERE key = 'ticket_secret'").fetchone()
+    return row[0].encode()
 
 
 def _ticket_sig(conn, pid: str, vid: str, expires: int) -> str:
@@ -259,11 +262,15 @@ def make_ticket(conn, pid: str, vid: str) -> str:
     return f"{expires}.{_ticket_sig(conn, pid, vid, expires)}"
 
 
+TICKET_RE = re.compile(r"[0-9]{1,12}\.[0-9a-f]{32}", re.ASCII)
+
+
 def ticket_ok(conn, ticket, pid: str, vid: str) -> bool:
-    if not isinstance(ticket, str) or ticket.count(".") != 1:
+    # Plain ASCII digits and hex only, so odd input is refused, never an error.
+    if not isinstance(ticket, str) or not TICKET_RE.fullmatch(ticket):
         return False
     expires, sig = ticket.split(".")
-    if not expires.isdigit() or int(expires) < time.time():
+    if int(expires) < time.time():
         return False
     return hmac.compare_digest(sig, _ticket_sig(conn, pid, vid, int(expires)))
 

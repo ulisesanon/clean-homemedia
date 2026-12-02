@@ -343,8 +343,8 @@ def test_media_info(sample_mp4, monkeypatch):
         assert media_info(mp4)["playable"] == 1, audio
     monkeypatch.setattr(videos, "probe", fake("avc1", codec="h264", pix=None))  # unknown format: be safe
     assert media_info(mp4)["playable"] == 0
-    monkeypatch.setattr(videos, "probe", lambda path: {})  # not a real video
-    assert media_info(mp4)["playable"] == 0
+    monkeypatch.setattr(videos, "probe", lambda path: {})  # ffprobe failed: unknown, retried next scan
+    assert media_info(mp4)["playable"] is None
 
 
 @pytest.mark.parametrize("pix,profile,playable", [
@@ -373,7 +373,7 @@ def test_probe_only_opens_local_files(tmp_path):
     assert "not on whitelist" in r.stderr
     disguised = tmp_path / "trap.mp4"
     disguised.write_text(playlist)
-    assert media_info(disguised)["playable"] == 0
+    assert not media_info(disguised)["playable"]
 
 
 def test_old_database_is_upgraded(tmp_path):
@@ -474,3 +474,67 @@ def test_family_folder_rule():
     assert in_family_folder("Family/Beach.mp4") and in_family_folder("Movies/family/Up (2009).mp4")
     assert not in_family_folder("Movies/Family Guy (1999).mp4")        # a folder named exactly "Family"
     assert not in_family_folder("Family.mp4")
+
+
+def test_failed_probe_is_retried(vclient, monkeypatch):
+    from homemedia import videos
+    c = vclient
+    root = c.cfg.videos_dir
+    (root / "Movies" / "Late Copy (2003).mp4").write_bytes((root / "Movies/Toy Story (1995).mp4").read_bytes())
+    real = videos.probe
+    monkeypatch.setattr(videos, "probe", lambda path: {})     # e.g. timed out while still copying
+    c.app.state.video_scanner.scan()
+    vid = video_id("Movies/Late Copy (2003).mp4")
+    row = lambda: sqlite3.connect(c.cfg.db_path).execute("SELECT playable FROM videos WHERE id = ?", (vid,)).fetchone()
+    assert row()[0] is None
+    login(c)
+    assert c.get(f"/api/play/{vid}").status_code == 409        # not playable while unknown
+    monkeypatch.setattr(videos, "probe", real)
+    c.app.state.video_scanner.scan()                           # unchanged file, but checked again
+    assert row()[0] == 1
+    calls = []
+    monkeypatch.setattr(videos, "probe", lambda path: calls.append(path) or real(path))
+    c.app.state.video_scanner.scan()
+    assert calls == []                                         # a successful result is kept
+
+
+def test_key_added_later_looks_titles_up_at_once(vclient_no_tmdb):
+    from .conftest import FakeTMDB
+    c = vclient_no_tmdb
+    assert sqlite3.connect(c.cfg.db_path).execute("SELECT COUNT(*) FROM metadata").fetchone()[0] == 0
+    c.app.state.metadata.client = FakeTMDB()                  # the owner adds a key and restarts
+    c.app.state.metadata.refresh()
+    login(c)
+    assert c.get(f"/api/titles/{HEAT}").json()["overview"] == "A placeholder heist."
+
+
+def test_one_bad_title_does_not_stop_the_rest(vclient):
+    c = vclient
+    conn = sqlite3.connect(c.cfg.db_path)
+    conn.execute("DELETE FROM metadata")
+    conn.commit()
+    real = c.tmdb.get
+
+    def flaky(path, **params):
+        if path == "/movie/1001":
+            raise KeyError("unexpected answer")
+        return real(path, **params)
+
+    c.tmdb.get = flaky
+    c.app.state.metadata.refresh()
+    statuses = dict(conn.execute("SELECT item_id, status FROM metadata"))
+    assert statuses[HEAT] == "error" and statuses[TOY] == "ok" and statuses[SHOW] == "ok"
+
+
+def test_ticket_with_odd_characters_is_refused(vclient):
+    login(vclient, "member")
+    for ticket in ("\u00b2.x", "9999999999.\u00e9", "9999999999." + "g" * 32, "1" * 30 + "." + "a" * 32):
+        r = vclient.post("/api/progress", json={"id": HEAT, "seconds": 1, "duration": 10, "ticket": ticket},
+                         headers=H)
+        assert r.status_code == 409, ticket
+
+
+def test_artwork_is_rechecked_with_the_server(vclient):
+    login(vclient)
+    r = vclient.get(f"/api/art/{HEAT}/poster")
+    assert "no-cache" in r.headers["cache-control"] and "max-age=604800" not in r.headers["cache-control"]

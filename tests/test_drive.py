@@ -1,6 +1,7 @@
 """External drive helpers used by install.sh, and backups copied to the drive."""
 
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -191,3 +192,117 @@ def test_installers_share_the_media_group():
     assert 'DRIVE_GID="$(getent group media' in install          # foreign drives mounted for the media group
     arr = (root / "install-arr.sh").read_text()
     assert "owners-ok" in arr and "chgrp -R" in arr                # only where the drive supports it
+
+
+def test_drive_with_nested_system_is_never_offered():
+    tree = {"blockdevices": [
+        {"name": "sde", "path": "/dev/sde", "type": "disk", "tran": "usb", "size": 500 * GB, "children": [
+            {"name": "sde1", "path": "/dev/sde1", "type": "part", "size": 500 * GB, "fstype": "crypto_LUKS",
+             "children": [{"name": "root", "path": "/dev/mapper/root", "type": "crypt", "fstype": "LVM2_member",
+                           "children": [{"name": "vg-root", "path": "/dev/mapper/vg-root", "type": "lvm",
+                                         "fstype": "ext4", "mountpoint": "/"}]}]}]},
+        *LSBLK["blockdevices"],
+    ]}
+    paths = [c["path"] for c in drive.candidates(tree)]
+    assert "/dev/sde1" not in paths and "/dev/sde" not in paths
+    assert drive.is_candidate(tree, "/dev/sdb") and not drive.is_candidate(tree, "/dev/sde1")
+    assert not drive.is_candidate(tree, "/dev/nvme0n1p2")      # the laptop's own disk
+
+
+def test_bad_set_config_keeps_the_settings_file(tmp_path):
+    conf = tmp_path / "config.toml"
+    conf.write_text('music_dir = "/srv/media/music"\npassword = "keep me"\n')
+    root = Path(__file__).parent.parent
+    r = subprocess.run([sys.executable, "-m", "homemedia.drive", "set-config", str(conf), "bad key", "x"],
+                       cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(root)}, capture_output=True, text=True)
+    assert r.returncode == 1
+    assert conf.read_text() == 'music_dir = "/srv/media/music"\npassword = "keep me"\n'
+
+
+def test_backup_copy_survives_chmod_failure(tmp_path, monkeypatch):
+    drive_dir = tmp_path / "drive" / "homemedia-backups"
+    drive_dir.mkdir(parents=True)
+    cfg = _cfg(tmp_path, drive_dir)
+
+    def deny(path, mode):
+        raise PermissionError("not the owner")
+
+    monkeypatch.setattr(backup.os, "chmod", lambda p, m: deny(p, m) if ".part" in str(p) else None)
+    made = backup.run(cfg)
+    assert (drive_dir / made.name).is_file() and not list(drive_dir.glob("*.part"))
+
+
+def test_no_plain_backup_copy_on_drives_without_permissions(tmp_path, monkeypatch, capsys):
+    drive_dir = tmp_path / "drive" / "homemedia-backups"
+    drive_dir.mkdir(parents=True)
+    cfg = _cfg(tmp_path, drive_dir)
+    monkeypatch.setattr(backup, "_keeps_permissions", lambda folder: False)   # an exFAT drive
+    assert backup.run(cfg).is_file()                                        # the laptop copy is still made
+    assert list(drive_dir.iterdir()) == []
+    assert "encrypted USB backup" in capsys.readouterr().err
+
+
+def test_failed_copy_leaves_no_part_file(tmp_path, monkeypatch):
+    drive_dir = tmp_path / "drive" / "homemedia-backups"
+    drive_dir.mkdir(parents=True)
+    cfg = _cfg(tmp_path, drive_dir)
+
+    def full(src, dst):
+        Path(dst).write_bytes(b"half")
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(backup.shutil, "copyfile", full)
+    backup.run(cfg)
+    assert list(drive_dir.iterdir()) == []
+
+
+def _installer_helpers(tmp_path) -> Path:
+    """The small folder helpers from install.sh, extracted so they can run here."""
+    text = (Path(__file__).parent.parent / "install.sh").read_text()
+    start = text.index("has_files() {")
+    end = text.index("\n}\n", text.index("move_to_drive() {")) + 3
+    script = tmp_path / "helpers.sh"
+    script.write_text("set -euo pipefail\n" + text[start:end])
+    return script
+
+
+def _bash(script, cmd):
+    return subprocess.run(["bash", "-c", f'source "{script}"; {cmd}'], capture_output=True, text=True)
+
+
+@pytest.mark.skipif(not shutil.which("rsync"), reason="rsync needed")
+def test_installer_move_keeps_every_file(tmp_path):
+    script = _installer_helpers(tmp_path)
+    src, dst = tmp_path / "videos", tmp_path / "drive" / "videos"
+    (src / "Movies" / "Heat (1995)").mkdir(parents=True)
+    (src / "Movies" / "Heat (1995)" / "Heat (1995).mkv").write_bytes(b"x" * 1000)
+    (src / "TV Shows" / "Empty Season").mkdir(parents=True)        # empty folders move too
+    dst.mkdir(parents=True)
+    r = _bash(script, f'move_to_drive "{src}" "{dst}" && echo moved')
+    assert r.stdout.strip() == "moved", r.stderr
+    assert (dst / "Movies" / "Heat (1995)" / "Heat (1995).mkv").read_bytes() == b"x" * 1000
+    assert (dst / "TV Shows" / "Empty Season").is_dir()
+    assert list(src.iterdir()) == []                                # nothing left to hide behind the drive
+
+
+def test_installer_move_never_deletes_what_it_could_not_copy(tmp_path):
+    script = _installer_helpers(tmp_path)
+    src, dst = tmp_path / "videos", tmp_path / "drive" / "videos"
+    (src / "Movies").mkdir(parents=True)
+    (src / "Movies" / "Heat (1995).mkv").write_bytes(b"b")
+    dst.mkdir(parents=True)
+    fake = tmp_path / "bin" / "rsync"                 # a copy that fails (e.g. the drive is full)
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\nexit 23\n")
+    fake.chmod(0o755)
+    r = _bash(script, f'PATH="{fake.parent}:$PATH"; move_to_drive "{src}" "{dst}" && echo moved || echo "left on laptop"')
+    assert r.stdout.strip() == "left on laptop"
+    assert (src / "Movies" / "Heat (1995).mkv").read_bytes() == b"b"   # still there, not lost
+
+
+def test_installer_empty_checks(tmp_path):
+    script = _installer_helpers(tmp_path)
+    (tmp_path / "inbox" / "movies").mkdir(parents=True)
+    r = _bash(script, f'has_files "{tmp_path}/inbox" && echo files || echo none; '
+                      f'is_empty "{tmp_path}/inbox" && echo empty || echo "not empty"')
+    assert r.stdout.split("\n")[:2] == ["none", "not empty"]       # empty subfolders: no files, not empty

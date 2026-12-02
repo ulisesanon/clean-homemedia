@@ -5,7 +5,8 @@
 #   homemedia-restic backup            back up now (and tidy old copies)
 #   homemedia-restic check             check the backup isn't damaged
 #   homemedia-restic snapshots         list the saved backups
-#   homemedia-restic restore <folder>  put the newest backup into <folder>
+#   homemedia-restic restore <folder> [snapshot]
+#                                      put a backup (default: the newest) into <folder>
 #
 # Everything stays on this machine: the only place it writes to is the USB drive.
 set -euo pipefail
@@ -32,6 +33,11 @@ set +a
 
 case "${1:-}" in
   backup)
+    # homemedia's own database backups (the first path) are the point of this:
+    # without one, stop rather than report success with only settings saved.
+    primary="${PATHS[0]}"
+    compgen -G "$primary/homemedia-*.db" >/dev/null \
+      || die "No homemedia database backup in $primary yet. Check:  sudo journalctl -u homemedia-backup -n 30"
     existing=()
     for p in "${PATHS[@]}"; do [[ -e "$p" ]] && existing+=("$p"); done
     [[ ${#existing[@]} -gt 0 ]] || die "Nothing to back up."
@@ -46,11 +52,13 @@ case "${1:-}" in
     ;;
   restore)
     [[ -n "${2:-}" ]] || die "Where to? e.g.  homemedia-restic restore /root/restored"
-    "$RESTIC" restore latest --target "$2"
+    snapshot="${3:-latest}"
+    [[ "$snapshot" =~ ^[0-9a-f]{8,64}$|^latest$ ]] || die "That doesn't look like a snapshot ID (see: homemedia-restic snapshots)."
+    "$RESTIC" restore "$snapshot" --target "$2"
     echo "Restored into $2. See 'Restore from the USB backup' in docs/SECURITY.md for what to copy back."
     ;;
   *)
-    sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

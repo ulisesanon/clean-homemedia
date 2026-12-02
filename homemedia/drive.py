@@ -9,6 +9,9 @@ the system's python3 before anything else is installed:
     python3 -m homemedia.drive fstab <uuid> <format> <mount point> <uid> <gid> [tag]
         The /etc/fstab line that mounts the drive at the same place on every boot.
         The tag (default homemedia-drive) marks the line as homemedia's.
+    python3 -m homemedia.drive safe-to-erase <device>
+        Exit code 0 only if <device> is still one of the USB drives `list` offers
+        (checked again right before formatting, so nothing else can be erased).
     python3 -m homemedia.drive owners-ok <folder>
         Exit code 0 if the drive holding <folder> keeps Linux owners and permissions
         (ext4 etc.), 1 if it doesn't (exFAT, NTFS, FAT: set when mounting instead).
@@ -52,9 +55,10 @@ def candidates(tree: dict) -> list[dict]:
         if disk.get("type") != "disk" or disk.get("tran") != "usb":
             continue
         parts = disk.get("children") or []
-        mounts = {p.get("mountpoint") for p in [disk, *parts]}
-        if mounts & SYSTEM_MOUNTS:
-            continue  # the system itself runs from this drive
+        if _mounts_below(disk) & SYSTEM_MOUNTS:
+            # The system runs from this drive, possibly several layers down
+            # (an encrypted or LVM volume inside a partition): never offer it.
+            continue
         options = [p for p in parts if p.get("type") == "part"] or [disk]
         for p in options:
             if int(p.get("size") or 0) < MIN_SIZE:
@@ -69,6 +73,19 @@ def candidates(tree: dict) -> list[dict]:
                 "model": (disk.get("model") or "USB drive").strip(),
             })
     return found
+
+
+def _mounts_below(device: dict) -> set:
+    """Mount points of a device and everything inside it, at any depth."""
+    found = {device.get("mountpoint")}
+    for child in device.get("children") or []:
+        found |= _mounts_below(child)
+    return found
+
+
+def is_candidate(tree: dict, path: str) -> bool:
+    """Re-check, right before erasing, that `path` is still a safe USB drive."""
+    return any(c["path"] == path for c in candidates(tree))
 
 
 def human_size(n: int) -> str:
@@ -159,12 +176,15 @@ def main(argv: list[str]) -> int:
                 return 0 if owners_supported(os.path.realpath(argv[1]), f.read()) else 1
         elif cmd == "usable" and len(argv) == 2:
             return 0 if usable(argv[1]) else 1
+        elif cmd == "safe-to-erase" and len(argv) == 2:
+            return 0 if is_candidate(lsblk(), argv[1]) else 1
         elif cmd == "set-config" and len(argv) == 4:
             value = sys.stdin.readline().strip() if argv[3] == "-" else argv[3]
             with open(argv[1]) as f:
                 text = f.read()
+            new = set_config(text, argv[2], value)   # fails here, before the file is touched
             with open(argv[1], "w") as f:
-                f.write(set_config(text, argv[2], value))
+                f.write(new)
         else:
             print(__doc__)
             return 2

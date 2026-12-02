@@ -73,18 +73,40 @@ def copy_to(target: Path, src_dir: Path, stamp: str, keep: int = KEEP) -> bool:
         # isn't connected: don't create it, or the copy would land on the laptop's own disk.
         if not target.is_dir():
             raise OSError("the folder isn't there (is the drive connected?)")
+        if not _keeps_permissions(target):
+            # exFAT/NTFS/FAT drives can't keep these files private: everything on
+            # them is readable by the whole "media" group (Radarr, Sonarr...), and
+            # the settings copy holds passwords and keys. Use the encrypted USB
+            # backup (setup-usb-backup.sh) for these drives instead.
+            raise OSError("this drive's format (exFAT/NTFS/FAT) can't keep backups private; "
+                          "use the encrypted USB backup instead (setup-usb-backup.sh)")
         for name in (f"homemedia-{stamp}.db", f"config-{stamp}.toml"):
             if (src_dir / name).is_file():
                 tmp = target / (name + ".part")
-                shutil.copyfile(src_dir / name, tmp)
-                os.chmod(tmp, 0o600)
-                tmp.replace(target / name)
+                try:
+                    shutil.copyfile(src_dir / name, tmp)
+                    try:
+                        os.chmod(tmp, 0o600)
+                    except PermissionError:
+                        pass  # permissions come from the drive itself; never fail the copy for it
+                    tmp.replace(target / name)
+                finally:
+                    tmp.unlink(missing_ok=True)  # never leave a half-copied file behind
         _prune(target, keep)
         return True
     except OSError as e:
         log.warning("Couldn't copy the backup to %s: %s", target, e)
         print(f"Warning: couldn't copy the backup to {target}: {e}", file=sys.stderr)
         return False
+
+
+def _keeps_permissions(folder: Path) -> bool:
+    from .drive import owners_supported
+    try:
+        with open("/proc/self/mountinfo") as f:
+            return owners_supported(os.path.realpath(folder), f.read())
+    except OSError:
+        return True  # not Linux (or no /proc): assume a normal drive
 
 
 def main(argv: list[str]) -> int:

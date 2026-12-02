@@ -240,3 +240,21 @@ def test_profiles_command_line(tmp_path, monkeypatch, capsys):
     from homemedia import db
     row = db.connect(tmp_path / "d" / "homemedia.db").execute("SELECT password_hash FROM profiles").fetchone()
     assert auth.verify_secret("another password", row[0])
+
+
+def test_correct_login_does_not_reset_pin_guesses(vclient):
+    """Someone with one valid PIN can't use it to reset the wrong-guess count."""
+    c = vclient
+    c.app.state.login_guard.max_failures = 10
+    login(c, "admin")
+    c.post("/api/admin/profiles", json={"name": "Alex", "kind": "member", "pin": "4321"}, headers=H)
+    c.post("/api/admin/profiles", json={"name": "Little", "kind": "kids", "pin": "5555"}, headers=H)
+    ids = {p["name"]: p["id"] for p in c.get("/api/profiles").json()["profiles"]}
+    c.cookies.clear()
+    for _ in range(9):                                         # 9 wrong guesses at Alex's PIN
+        c.post("/api/login", json={"profile": ids["Alex"], "pin": "0000"}, headers=H)
+    r = c.post("/api/login", json={"profile": ids["Little"], "pin": "5555"}, headers=H)
+    assert r.status_code == 200                                # a correct login still works...
+    c.post("/api/login", json={"profile": ids["Alex"], "pin": "0001"}, headers=H)
+    r = c.post("/api/login", json={"profile": ids["Alex"], "pin": "4321"}, headers=H)
+    assert r.status_code == 429                                # ...but the guesses still count

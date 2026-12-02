@@ -24,6 +24,7 @@ say()  { printf '\n\033[1;34m==>\033[0m \033[1m%s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m%s\033[0m\n' "$*"; }
 die()  { printf '\033[1;31m%s\033[0m\n' "$*"; exit 1; }
 drive() { PYTHONPATH="$SRC_DIR" python3 -m homemedia.drive "$@"; }
+REUSED=0
 
 [[ $EUID -eq 0 ]] || die "Please run with sudo:  sudo ./setup-usb-backup.sh"
 [[ -f $CONF_DIR/config.toml ]] || die "Install homemedia first:  sudo ./install.sh"
@@ -80,6 +81,9 @@ EOF
       warn "It can be erased and formatted. EVERYTHING ON IT WILL BE DELETED."
       read -rp "Type ERASE to erase and format it, or press Enter to cancel: " CONFIRM </dev/tty
       [[ "$CONFIRM" == "ERASE" ]] || { echo "Cancelled. Nothing was changed."; exit 0; }
+      # Check again, right before erasing, that it's still a USB drive that
+      # doesn't hold the running system (at any depth).
+      drive safe-to-erase "$d_path" || die "That drive can't be erased safely. Nothing was changed."
       umount "$d_path" 2>/dev/null || true
       mkfs.ext4 -F -q -L hm-backup "$d_path"
       d_fs=ext4
@@ -89,8 +93,18 @@ EOF
     umount "$d_path" 2>/dev/null || true
     mkdir -p "$MOUNT"
     LINE="$(drive fstab "$d_uuid" "$d_fs" "$MOUNT" 0 0 homemedia-backup)" || die "Couldn't set up this drive."
-    if ! grep -q '# homemedia-backup' /etc/fstab; then
+    OLD_LINE="$(grep '# homemedia-backup$' /etc/fstab || true)"
+    if [[ "$OLD_LINE" != "$LINE" ]]; then
+      if [[ -n "$OLD_LINE" ]]; then
+        # Left over from an earlier, unfinished setup with a different drive.
+        warn "A different backup drive was set up before:"
+        warn "  $OLD_LINE"
+        read -rp "Replace it with this drive? [y/N]: " REPLACE </dev/tty
+        [[ "$REPLACE" =~ ^[Yy] ]] || { echo "Cancelled. Nothing was changed."; exit 0; }
+        umount "$MOUNT" 2>/dev/null || true
+      fi
       cp /etc/fstab /etc/fstab.before-homemedia-backup
+      sed -i '/# homemedia-backup$/d' /etc/fstab
       echo "$LINE" >> /etc/fstab
       systemctl daemon-reload
     fi
@@ -110,6 +124,7 @@ EOF
     RESTIC_REPOSITORY="$REPO" RESTIC_PASSWORD="$PASSWORD" restic cat config >/dev/null 2>&1 \
       || die "That password doesn't open it. Nothing was changed."
     NEW_PASSWORD=0
+    REUSED=1
   else
     # A long random password. restic encrypts the backup with it; without it the
     # backup can't be opened, by anyone, including you.
@@ -142,18 +157,19 @@ fi
 # ---------------------------------------------------------------- nightly and weekly jobs
 say "Setting up the nightly backup…"
 install -m 755 "$SRC_DIR/tools/homemedia-restic" /usr/local/sbin/homemedia-restic
-DRIVE_DIR="$(dirname "$REPO")"
-# Restricted: can read what it backs up, can only write to the USB drive, and
-# has no network access at all.
+# Restricted: can read what it backs up, can only write inside its own backup
+# folder on the USB drive, and has no network access at all. CAP_DAC_OVERRIDE
+# lets it write there even when the drive's format (exFAT/NTFS, e.g. the videos
+# drive) gives files to another owner; everywhere else is read-only to it.
 HARDEN="NoNewPrivileges=yes
 PrivateTmp=yes
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=$DRIVE_DIR
+ReadWritePaths=$REPO
 CacheDirectory=homemedia-restic
-CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
@@ -214,6 +230,18 @@ WantedBy=timers.target
 EOF
 systemctl daemon-reload
 systemctl enable --now homemedia-restic.timer homemedia-restic-check.timer >/dev/null 2>&1
+
+if [[ $REUSED -eq 1 ]]; then
+  # Reconnected an existing backup (e.g. after reinstalling the laptop). Don't
+  # back up the fresh install now: the old backup should stay the newest one
+  # until it has been restored.
+  say "Connected to the backup already on this drive."
+  echo "  Nothing was backed up yet, so your older backups stay first in line."
+  echo "  To bring them back, follow 'Restore from the USB backup' in docs/SECURITY.md"
+  echo "  now. Nightly backups start tonight."
+  echo
+  exit 0
+fi
 
 say "Making the first backup now…"
 systemctl start homemedia-backup.service 2>/dev/null || true

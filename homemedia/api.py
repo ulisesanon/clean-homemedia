@@ -74,9 +74,16 @@ def make_router(cfg: Config, guard: LoginGuard, video_scanner=None, metadata=Non
     async def optional_body(request: Request) -> dict:
         return await body(request) if await request.body() else {}
 
+    # Wrong app passwords/PINs count twice: in the per-device total shared with
+    # the music apps and video share, and in an app-only count that a correct
+    # login never clears. Otherwise someone with one valid PIN could guess 9
+    # times, log in to reset the count, and repeat forever.
+    def app_key(ip: str) -> str:
+        return f"app:{ip}"
+
     def check_blocked(request: Request) -> str:
         ip = client_ip(request)
-        wait = guard.blocked_for(ip)
+        wait = max(guard.blocked_for(ip), guard.blocked_for(app_key(ip)))
         if wait:
             raise AuthError(429, "too_many_attempts",
                             f"Too many wrong passwords or PINs. Try again in {minutes(wait)}.",
@@ -91,6 +98,7 @@ def make_router(cfg: Config, guard: LoginGuard, video_scanner=None, metadata=Non
         ip = check_blocked(request)
         if not auth.verify_secret(str(pin or ""), stored):
             guard.failure(ip)
+            guard.failure(app_key(ip))
             raise AuthError(403, "wrong_pin", "That PIN isn't right.")
         guard.success(ip)
 
@@ -118,6 +126,7 @@ def make_router(cfg: Config, guard: LoginGuard, video_scanner=None, metadata=Non
             stored = row["password_hash"] if need == "password" else row["pin_hash"]
             if not isinstance(secret, str) or not auth.verify_secret(secret, stored):
                 guard.failure(ip)
+                guard.failure(app_key(ip))
                 raise AuthError(401, f"wrong_{need}", f"That {'password' if need == 'password' else 'PIN'} isn't right.")
             guard.success(ip)
         old = request.cookies.get(auth.SESSION_COOKIE)
@@ -304,7 +313,10 @@ def make_router(cfg: Config, guard: LoginGuard, video_scanner=None, metadata=Non
         if not found:
             raise AuthError(404, "not_found", "No such image.")
         file, ctype = found
-        return FileResponse(file, media_type=ctype, headers={"Cache-Control": "private, max-age=604800"})
+        # "no-cache": the browser keeps the image but asks the server each time
+        # (a quick "not modified" when allowed), so a kids profile on the same
+        # browser can never be shown artwork it isn't allowed to see.
+        return FileResponse(file, media_type=ctype, headers={"Cache-Control": "private, no-cache"})
 
     # ------------------------------------------------------------ admin
     def admin_list(conn) -> dict:
