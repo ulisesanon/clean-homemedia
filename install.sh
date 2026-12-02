@@ -188,6 +188,16 @@ Unattended-Upgrade::Automatic-Reboot "true";
 Unattended-Upgrade::Automatic-Reboot-Time "04:30";
 EOF
 
+# ---------------------------------------------------------------- homemedia.local on IPv4 only
+# Starlink gives devices IPv6 addresses too. If homemedia.local also pointed
+# at the laptop's IPv6 address, Macs and iPhones would often try that first,
+# get blocked by the firewall (which only trusts the home network's IPv4
+# addresses) and hang before falling back. Advertising IPv4 only avoids that.
+if [[ -f /etc/avahi/avahi-daemon.conf ]]; then
+  sed -i -E 's/^#?use-ipv6=.*/use-ipv6=no/; s/^#?publish-aaaa-on-ipv4=.*/publish-aaaa-on-ipv4=no/' /etc/avahi/avahi-daemon.conf
+  systemctl restart avahi-daemon 2>/dev/null || true
+fi
+
 # ---------------------------------------------------------------- laptop: ignore lid
 mkdir -p /etc/systemd/logind.conf.d
 cat > /etc/systemd/logind.conf.d/homemedia-lid.conf <<EOF

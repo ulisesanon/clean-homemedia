@@ -305,6 +305,12 @@ class Scanner:
                     if self.count % 500 == 0:
                         conn.commit()
 
+            if not seen and known:
+                # A completely empty folder while the library has songs almost
+                # always means the drive isn't connected. Keep the library.
+                log.warning("No music found in %s, but the library has %d songs. Is the drive "
+                            "connected? Keeping the library as it is.", self.music_dir, len(known))
+                return
             removed = [p for p in known if p not in seen]
             for i in range(0, len(removed), 500):
                 chunk = removed[i : i + 500]

@@ -185,6 +185,10 @@ class VideoScanner:
                         {"id": video_id(rel), "path": rel, "mtime": st.st_mtime, "size": st.st_size,
                          "has_subs": int(has_subs), "created": created, **info},
                     )
+            if not seen and known:
+                log.warning("No videos found in %s, but the library has %d. Is the drive "
+                            "connected? Keeping the library as it is.", self.videos_dir, len(known))
+                return
             for rel in known:
                 if rel not in seen:
                     conn.execute("DELETE FROM videos WHERE path = ?", (rel,))

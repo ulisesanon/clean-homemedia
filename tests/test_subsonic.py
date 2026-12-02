@@ -101,3 +101,27 @@ def test_status_page(client):
     assert client.get("/").status_code == 401
     r = client.get("/", auth=(USER, PASSWORD))
     assert r.status_code == 200 and "3</div><div class=\"l\">songs" in r.text
+
+
+def test_abandoned_transcode_stops_ffmpeg(client):
+    import asyncio
+
+    from homemedia import subsonic
+
+    song = api(client, "search3", query="Song C")["searchResult3"]["song"][0]
+    path = client.cfg.music_dir / "Zed" / "Second" / "01.flac"
+
+    async def take_one_chunk_then_disconnect():
+        resp = subsonic._transcode(path, "mp3", 64)
+        it = resp.body_iterator
+        first = await it.__anext__()
+        await it.aclose()  # what happens when the phone goes away mid-song
+        return first, resp.ffmpeg_procs[0]
+
+    first, proc = asyncio.run(take_one_chunk_then_disconnect())
+    assert first and proc.returncode is not None
+
+
+def test_opensubsonic_extensions_without_login(client):
+    r = client.get("/rest/getOpenSubsonicExtensions", params={"f": "json"}).json()["subsonic-response"]
+    assert r["status"] == "ok" and r["openSubsonicExtensions"]

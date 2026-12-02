@@ -10,13 +10,19 @@ Design mockup (clickable iPhone prototype, browser, TV and admin screens):
 ## The hardware it's tuned for
 
 **One device does everything:** the Dell runs the server, stores the media
-(with an external drive) and does all video conversion. No second computer is
-needed for any task.
+and does all video conversion. No second computer is needed for any task.
+
+**Decided: own hardware at home, not a cloud server.** The library is under
+1 TB and most watching happens at home, so the Dell is cheapest (about $2–3 a
+month of electricity after a one-time storage purchase) and fastest. A cloud
+server would only win with lots of remote viewing; it would also mean
+uploading the whole library over Starlink.
 
 | | Known so far | To confirm |
 |---|---|---|
 | Server (the only device) | Dell Latitude 7000-series running Ubuntu: 64-bit Intel Core with **Quick Sync**, 8–16 GB memory, small SSD | Exact model (sticker on the bottom), e.g. 7490 |
-| Video storage | USB 3 external drive | Size |
+| Library | Under 1 TB, mostly watched at home | — |
+| Video storage | **Preferred:** swap the internal SSD for a 2 TB M.2 SSD before installing Ubuntu (one box, nothing to come unplugged). **Alternative:** a USB 3 external drive | Exact SSD type for the model |
 | Internet | Starlink standard plan: shared address (no port forwarding), upload usually ~5–25 Mbps | Actual evening upload speed (speedtest.net) |
 | Remote access | Tailscale (required with Starlink) | — |
 

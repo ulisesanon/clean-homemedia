@@ -11,9 +11,13 @@ know how to code. Every command is copy and paste.
   7000-series**, but any 64-bit laptop works.
 - A USB stick, **8 GB or bigger**. It will be erased.
 - Your Mac and your iPhone.
-- **Optional, for videos:** a **USB 3 external hard drive**. The laptop's own
-  drive is fast but small (usually 256–512 GB), which is fine for music but
-  fills up quickly with movies. A 2–4 TB drive is plenty to start.
+- **For videos, more storage.** The laptop's own drive is fast but small
+  (usually 256–512 GB): fine for music, quickly filled by movies. Either:
+  - **Swap in a bigger internal drive (recommended):** Latitude 7000s use a
+    standard **M.2 SSD** behind the bottom panel. A **2 TB** one keeps
+    everything in one box. Do it **before** installing Ubuntu, which then
+    goes onto the new drive. Check the exact drive type for your model first.
+  - **Or use a USB 3 external drive** (2 TB is plenty for now).
 
 **A network cable or Wi-Fi?** Wi-Fi is fine to start. A cable to the router
 is more reliable when several people watch at once. With Starlink:

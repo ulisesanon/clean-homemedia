@@ -9,13 +9,13 @@ Spec: http://www.subsonic.org/pages/api.jsp and https://opensubsonic.netlify.app
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import io
 import json
 import logging
 import shutil
-import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Callable
@@ -851,28 +851,67 @@ def download(ctx, p):
     return FileResponse(path, media_type=s["content_type"], filename=path.name)
 
 
+class ClosingStreamingResponse(StreamingResponse):
+    """A StreamingResponse that always closes its generator when it ends.
+
+    When a client disconnects, Starlette stops iterating but leaves the async
+    generator suspended, so its cleanup (stopping ffmpeg) wouldn't run until
+    garbage collection, if ever. Closing it here makes cleanup immediate.
+    """
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            close = getattr(self.body_iterator, "aclose", None)
+            if close is not None:
+                await close()
+
+
 def _transcode(path: Path, fmt: str, kbps: int) -> Response:
+    """Convert on the fly (e.g. FLAC -> 128k MP3 over cellular).
+
+    ffmpeg is started when the first bytes are sent and is always stopped when
+    the stream ends for any reason, including the phone disconnecting
+    mid-song (skipping, losing signal). Otherwise abandoned ffmpeg processes
+    would pile up.
+    """
     codec = {"mp3": ("libmp3lame", "mp3", "audio/mpeg"),
              "aac": ("aac", "adts", "audio/aac"),
              "opus": ("libopus", "ogg", "audio/ogg")}[fmt]
     cmd = [
-        "ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0", "-vn",
+        "ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-map", "0:a:0", "-vn",
         "-c:a", codec[0], "-b:a", f"{kbps}k", "-f", codec[1], "pipe:1",
     ]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    procs: list = []  # exposed for tests
 
-    def chunks():
+    async def chunks():
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.DEVNULL,
+        )
+        procs.append(proc)
         try:
             while True:
-                data = proc.stdout.read(64 * 1024)
+                data = await proc.stdout.read(64 * 1024)
                 if not data:
                     break
                 yield data
         finally:
-            proc.kill()
-            proc.wait()
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            # Reap the process even if this task is being cancelled.
+            try:
+                await asyncio.shield(proc.wait())
+            except asyncio.CancelledError:
+                pass
 
-    return StreamingResponse(chunks(), media_type=codec[2])
+    response = ClosingStreamingResponse(chunks(), media_type=codec[2])
+    response.ffmpeg_procs = procs
+    return response
 
 
 # --- things we don't support yet: answer politely so apps don't error ---
@@ -992,6 +1031,10 @@ def make_router(cfg: Config, scanner: Scanner, guard: LoginGuard | None = None) 
         wait = guard.blocked_for(ip)
         if wait:
             return render(params, error=ApiError(40, f"Too many wrong passwords. Try again in {minutes(wait)}."))
+        # The OpenSubsonic spec says this one must work without logging in;
+        # apps call it first to see what the server supports.
+        if name == "getOpenSubsonicExtensions":
+            return render(params, get_extensions(None, params))
         try:
             _check_auth(cfg, params)
         except ApiError as e:
