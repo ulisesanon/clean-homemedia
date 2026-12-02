@@ -169,12 +169,14 @@ function About({ t }) {
     <div class="about-poster" aria-hidden="true"><${PosterArt} item=${t} /></div>
     ${directors.length || cast.length ? html`<div class="about-block">
       <h2 class="about-head">Credits</h2>
-      ${directors.length ? html`<div class="credit-line"><span class="credit-label">Directed by</span>${names(directors)}</div>` : null}
-      ${cast.length ? html`<div class="credit-line"><span class="credit-label">Starring</span>${names(cast)}</div>` : null}
+      <div class="list-group">
+        ${directors.length ? html`<div class="credit-line"><span class="credit-label">Directed by</span>${names(directors)}</div>` : null}
+        ${cast.length ? html`<div class="credit-line"><span class="credit-label">Starring</span>${names(cast)}</div>` : null}
+      </div>
     </div>` : null}
     ${rows.length ? html`<div class="about-block">
       <h2 class="about-head">Technical</h2>
-      <dl class="spec-sheet num">${rows.map(([k, v]) => html`<div class="credit-line"><dt class="credit-label">${k}</dt><dd>${v}</dd></div>`)}</dl>
+      <dl class="list-group spec-sheet num">${rows.map(([k, v]) => html`<div class="credit-line"><dt class="credit-label">${k}</dt><dd>${v}</dd></div>`)}</dl>
     </div>` : null}
   </section>`;
 }
@@ -199,10 +201,13 @@ function Episodes({ t, nextId, onPlay }) {
   return html`<section class="episodes" aria-label="Episodes">
     <div class="season-bar pad">
       ${many
-        ? html`<div class="season-tabs hscroll" role="group" aria-label="Season">
-            ${seasons.map((s) => html`<button class="season-tab num" aria-pressed=${s.number === season.number ? 'true' : 'false'}
-              onClick=${() => setSeasonNo(s.number)}>Season ${s.number}</button>`)}
-          </div>`
+        ? html`<label class="season-menu">
+            <span class="season-menu-text num">Season ${season.number}</span>
+            <${Icon} name="chevronDown" size=${16} stroke=${2.4} />
+            <select aria-label="Season" value=${String(season.number)} onChange=${(e) => setSeasonNo(Number(e.currentTarget.value))}>
+              ${seasons.map((s) => html`<option value=${String(s.number)}>Season ${s.number} (${plural(s.episodes.length, 'episode')})</option>`)}
+            </select>
+          </label>`
         : html`<h2 class="season-single num">Season ${season.number}</h2>`}
       <span class="season-count num">${plural(season.episodes.length, 'episode')}</span>
     </div>

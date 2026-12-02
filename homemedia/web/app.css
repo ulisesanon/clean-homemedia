@@ -347,7 +347,7 @@ button.avatar:active { opacity: 0.7; }
 .grid-more { margin-top: var(--space-3); }
 .empty-box { margin-top: var(--space-3); padding: var(--space-6) var(--space-5); border-radius: var(--radius-card); background: var(--surface); color: var(--muted); text-align: center; display: flex; flex-direction: column; align-items: center; gap: var(--space-3); }
 
-/* ---- Title page ------------------------------------------------------------------ */
+/* ---- Title page (laid out like the Apple TV app's title pages) -------------------- */
 .title-page { background: var(--tint); padding-top: 0; display: flow-root; } /* flow-root: the card's top margin stays tinted */
 .title-page > * { max-width: none !important; }
 .title-page.title-problem { padding-top: max(env(safe-area-inset-top), var(--space-3)); background: var(--bg); }
@@ -360,80 +360,70 @@ button.avatar:active { opacity: 0.7; }
 }
 .hero-art .art { width: 100%; height: 100%; object-fit: cover; }
 .hero-art.skeleton { background-color: var(--surface-2); }
-/* No artwork: the title's colour with a fine 1px grid, so it reads as intentional */
+/* No artwork: the title's colour with soft light from the top corner */
 .hero-block {
   position: absolute; inset: 0; background-color: var(--block-bg);
-  background-image:
-    linear-gradient(to right, color-mix(in srgb, var(--block-fg) 9%, transparent) var(--line), transparent var(--line)),
-    linear-gradient(to bottom, color-mix(in srgb, var(--block-fg) 9%, transparent) var(--line), transparent var(--line));
-  background-size: var(--space-7) var(--space-7);
-  background-position: -1px -1px;
+  background-image: radial-gradient(120% 90% at 85% 0%, color-mix(in srgb, var(--block-fg) 16%, transparent), transparent 60%);
 }
 .hero-shade {
   position: absolute; inset: 0;
-  background: linear-gradient(to bottom, var(--overlay) 0%, transparent 22%, transparent 42%, var(--tint) 100%);
+  background: linear-gradient(to bottom, var(--overlay) 0%, transparent 20%, transparent 40%, var(--tint) 100%);
 }
 .no-art .hero-shade { background: linear-gradient(to bottom, transparent 45%, var(--tint) 100%); }
 .hero-back { position: absolute; top: max(env(safe-area-inset-top), var(--space-3)); left: max(var(--gutter), env(safe-area-inset-left)); z-index: 2; }
+.hero-back .icon-btn { width: 36px; height: 36px; position: relative; }
+.hero-back .icon-btn::after { content: ""; position: absolute; inset: -4px; } /* 44pt tap area */
 
 /* Details: sit on the fade at the bottom of the artwork on phone */
 .hero-content {
   position: relative; margin-top: -136px; padding: 0 max(var(--gutter), env(safe-area-inset-left)) 0;
   display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3);
 }
-.eyebrow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.eyebrow span + span::before { content: ""; display: inline-block; width: var(--space-3); height: var(--line); background: currentColor; opacity: 0.6; vertical-align: middle; margin-right: var(--space-2); }
+.eyebrow { display: flex; flex-wrap: wrap; align-items: center; gap: 0; }
+.eyebrow span + span::before { content: "·"; margin: 0 var(--space-2); }
 .hero-title { width: 100%; }
-.hero-title-text { display: block; font-size: var(--fs-display); line-height: 0.95; letter-spacing: -0.02em; overflow-wrap: anywhere; text-wrap: balance; }
+.hero-title-text { display: block; font-size: var(--fs-display); font-weight: 800; line-height: 1; letter-spacing: -0.02em; overflow-wrap: anywhere; text-wrap: balance; }
 .hero-title .title-logo { max-width: min(80%, 420px); max-height: 140px; object-fit: contain; object-position: left bottom; }
 
-/* Meta: a data strip with 1px dividers */
-.hero-meta { display: flex; flex-wrap: wrap; align-items: center; font-size: var(--fs-sm); color: var(--text-soft); font-weight: 500; row-gap: var(--space-2); }
-.hero-meta > span:not(.rating-badge) + span:not(.rating-badge) { border-left: var(--line) solid var(--line-on-art); }
-.hero-meta > span:not(.rating-badge) { padding: 0 var(--space-3); }
-.hero-meta > span:first-child:not(.rating-badge) { padding-left: 0; }
+/* Meta line: year · length · 4K · HDR10 · 5.1 [rating] (as in the TV app) */
+.hero-meta { display: flex; flex-wrap: wrap; align-items: center; font-size: var(--fs-md); color: var(--text-soft); row-gap: var(--space-2); }
+.hero-meta > span:not(.rating-badge) + span:not(.rating-badge)::before { content: "·"; margin: 0 var(--space-2); color: var(--muted); }
 .rating-badge {
-  height: 22px; padding: 0 var(--space-2); margin-left: var(--space-1); border-radius: 2px; border: var(--line) solid var(--line-on-art-strong);
-  font-size: var(--fs-label); font-weight: 600; letter-spacing: var(--track-label); text-transform: uppercase;
-  display: inline-flex; align-items: center; color: var(--text);
+  height: 20px; padding: 0 6px; margin-left: var(--space-2); border-radius: 4px; border: var(--line) solid var(--text-soft);
+  font-size: var(--fs-label); font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase;
+  display: inline-flex; align-items: center; color: var(--text-soft);
 }
 .hero-meta > .rating-badge:first-child { margin-left: 0; }
 
-/* Genre chips: outline only on the artwork, still 44px tall to tap */
+/* Genre chips: small tinted buttons on the artwork, 44pt tap area */
 .hero-genres { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-.hero-genres .chip { background: transparent; border-color: var(--line-on-art); color: var(--text-soft); min-height: 32px; padding: 0 var(--space-3); position: relative; font-size: var(--fs-xs); }
-.hero-genres .chip::after { content: ""; position: absolute; inset: -6px 0; } /* keeps the tap area 44px tall */
-@media (hover: hover) { .hero-genres .chip:hover { border-color: var(--line-on-art-strong); color: var(--text); background: var(--glass); } }
-.hero-genres .chip:active { background: var(--glass-strong); }
+.hero-genres .chip { background: var(--glass-strong); color: var(--text); min-height: 32px; padding: 0 var(--space-3); position: relative; font-size: var(--fs-sm); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); }
+.hero-genres .chip::after { content: ""; position: absolute; inset: -6px 0; } /* keeps the tap area 44pt tall */
+@media (hover: hover) { .hero-genres .chip:hover { background: var(--track); } }
 
 .hero-overview {
   font-size: var(--fs-md); line-height: var(--lh-text); color: var(--text-soft); max-width: 60ch;
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
 }
 .hero-overview.open { -webkit-line-clamp: unset; display: block; }
-.more-btn { margin-top: calc(-1 * var(--space-3)); font-size: var(--fs-sm); }
+.more-btn { margin-top: calc(-1 * var(--space-3)); font-size: var(--fs-md); font-weight: 600; }
 
-/* Buttons: Play full width, then the three actions in one bordered strip */
-.hero-actions { width: 100%; display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-2); }
-.btn-play { width: 100%; min-height: var(--play-h); }
-.hero-small-actions {
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
-  border: var(--line) solid var(--line-on-art); border-radius: var(--radius-button); overflow: hidden;
-}
+/* Buttons: large filled Play, then three tinted buttons (icon over label) */
+.hero-actions { width: 100%; display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-2); }
+.btn-play { width: 100%; min-height: var(--play-h); font-size: var(--fs-body); }
+.hero-small-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }
 .action {
-  position: relative; min-height: 64px; background: var(--glass);
+  position: relative; min-height: 60px; background: var(--glass-strong); border-radius: var(--radius-button); overflow: hidden;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-1);
   font-size: var(--fs-xs); font-weight: 500; text-align: center; padding: var(--space-2); color: var(--text);
-  transition: background-color var(--speed), color var(--speed);
+  backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+  transition: background-color var(--speed), color var(--speed), opacity var(--speed);
 }
-.action + .action { border-left: var(--line) solid var(--line-on-art); }
-.action:focus-visible { outline-offset: -2px; border-radius: 0; }
-.action:active:not(:disabled) { background: var(--glass-strong); }
-.action[aria-pressed="true"] { color: var(--accent); }
-.action[aria-pressed="true"]::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--accent); }
+.action:active:not(:disabled) { opacity: 0.7; }
+.action[aria-pressed="true"] .icon { color: var(--accent); }
 .action:disabled { cursor: not-allowed; }
-.action:disabled:not(.is-busy):not([aria-pressed]) { color: var(--disabled); background: transparent; }
-@media (hover: hover) { .action:hover:not(:disabled) { background: var(--glass-strong); } }
+.action:disabled:not(.is-busy):not([aria-pressed]) { color: var(--disabled); background: var(--glass); }
+@media (hover: hover) { .action:hover:not(:disabled) { background: var(--track); } }
 /* Saving (no spinner): a thin accent line runs along the bottom */
 .action.is-busy { cursor: progress; }
 .action.is-busy::after {
@@ -445,17 +435,17 @@ button.avatar:active { opacity: 0.7; }
 /* Loading placeholders for the title page */
 /* Phone: the placeholders sit below the artwork block instead of on its fade */
 .title-page[aria-busy] .hero-content { margin-top: var(--space-5); }
-.sk-line { height: 14px; border-radius: 2px; }
-.sk-title { height: 44px; width: 72%; border-radius: 2px; }
+.sk-line { height: 14px; border-radius: 4px; }
+.sk-title { height: 40px; width: 72%; border-radius: var(--radius-small); }
 .sk-play { height: var(--play-h); width: 100%; border-radius: var(--radius-button); }
-.sk-actions { height: 64px; width: 100%; border-radius: var(--radius-button); }
-.sk-tabs { height: var(--tap); width: 220px; max-width: 100%; border-radius: var(--radius-button); }
+.sk-actions { height: 60px; width: 100%; border-radius: var(--radius-button); }
+.sk-tabs { height: 36px; width: 140px; max-width: 100%; border-radius: var(--radius-chip); }
 
-/* Wide screens: details sit on the artwork, like a cinema title card */
+/* Wide screens: details on the artwork, in a rounded card */
 @media (min-width: 900px) {
   .title-hero {
     margin: max(env(safe-area-inset-top), var(--space-5)) var(--gutter) 0; border-radius: var(--radius-banner); overflow: hidden;
-    min-height: min(76vh, 640px); display: flex; align-items: flex-end; border: var(--line) solid var(--line-on-art);
+    min-height: min(76vh, 640px); display: flex; align-items: flex-end;
   }
   .hero-art { position: absolute; inset: 0; height: auto; }
   .hero-shade, .no-art .hero-shade {
@@ -465,94 +455,94 @@ button.avatar:active { opacity: 0.7; }
   }
   .hero-back { top: var(--space-5); left: var(--space-5); }
   .hero-content { margin: 0; padding: 120px var(--space-7) var(--space-7); max-width: 720px; gap: var(--space-4); }
-  .hero-title-text { font-size: clamp(3rem, 5vw, 4.5rem); }
+  .hero-title-text { font-size: clamp(3rem, 5vw, 4.25rem); }
   .hero-actions { flex-direction: row; align-items: stretch; margin-top: var(--space-3); }
   .btn-play { width: auto; padding: 0 var(--space-6); }
   .hero-small-actions { display: flex; }
-  .action { flex-direction: row; min-height: var(--play-h); padding: 0 var(--space-4); font-size: var(--fs-sm); gap: var(--space-2); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+  .action { flex-direction: row; min-height: var(--play-h); padding: 0 var(--space-4); font-size: var(--fs-md); gap: var(--space-2); }
   .title-page[aria-busy] .hero-content { margin-top: 0; width: 100%; }
   .sk-play { width: 200px; }
   .sk-actions { height: var(--play-h); width: 380px; }
 }
 
-/* Seasons: tabs with an accent underline on a 1px rule */
+/* Seasons: an iOS pull-down button ("Season 1 ⌄") that opens the phone's own picker */
 .episodes { margin-top: var(--space-6); }
 .season-bar {
-  display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-4);
-  border-bottom: var(--line) solid var(--line-on-art); margin: 0 max(var(--gutter), env(safe-area-inset-left)) var(--space-4);
-  padding: 0 !important;
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-4);
+  margin: 0 max(var(--gutter), env(safe-area-inset-left)) var(--space-3); padding: 0 !important;
 }
-.season-tabs { padding: 0; gap: var(--space-5); margin-bottom: calc(-1 * var(--line)); flex: 1; min-width: 0; scroll-padding-inline: 0; }
-.season-tab {
-  position: relative; min-height: var(--tap); padding: 0 2px; font-family: var(--font-heading); font-weight: 700; font-size: 1.0625rem;
-  color: var(--muted); white-space: nowrap; border-bottom: 2px solid transparent;
-  transition: color var(--speed), border-color var(--speed);
+.season-menu {
+  position: relative; display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--tap); padding: 0 var(--space-3);
+  margin-left: calc(-1 * var(--space-3)); border-radius: var(--radius-chip); font-size: var(--fs-lg); font-weight: 700;
+  transition: background-color var(--speed), opacity var(--speed);
 }
-.season-tab[aria-pressed="true"] { color: var(--text); border-bottom-color: var(--accent); }
-.season-tab:active { color: var(--text-soft); }
-.season-tab:focus-visible { outline-offset: -2px; }
-@media (hover: hover) { .season-tab:hover:not([aria-pressed="true"]) { color: var(--text); border-bottom-color: var(--line-on-art-strong); } }
-.season-single { font-size: 1.0625rem; min-height: var(--tap); display: flex; align-items: center; }
-.season-count { font-size: var(--fs-sm); color: var(--muted); min-height: var(--tap); display: flex; align-items: center; white-space: nowrap; }
+.season-menu .icon { color: var(--accent); }
+.season-menu select { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; opacity: 0; cursor: pointer; appearance: none; -webkit-appearance: none; border: 0; }
+.season-menu:active { opacity: 0.6; }
+@media (hover: hover) { .season-menu:hover { background: var(--glass); } }
+.season-menu:focus-within:has(select:focus-visible) { outline: 2px solid var(--accent); outline-offset: 0; }
+.season-single { font-size: var(--fs-lg); min-height: var(--tap); display: flex; align-items: center; }
+.season-count { font-size: var(--fs-md); color: var(--muted); white-space: nowrap; }
 
-/* Episodes: a sideways row of 16:9 cards */
+/* Episodes: a sideways row of 16:9 pictures with text under them */
 .episode-row { gap: var(--space-4); align-items: flex-start; padding-top: var(--space-1); padding-bottom: var(--space-2); }
 .episode { flex: 0 0 var(--episode-w); display: block; text-align: left; min-width: 0; border-radius: var(--radius-poster); }
 .episode-frame {
   position: relative; aspect-ratio: 16 / 9; border-radius: var(--radius-poster); overflow: hidden;
-  background: var(--block-bg); color: var(--block-fg);
+  background: var(--block-bg); color: var(--block-fg); transition: transform var(--speed) var(--ease), opacity var(--speed);
 }
-.episode-frame .art { width: 100%; height: 100%; object-fit: cover; transition: opacity calc(var(--speed) * 2) ease, filter var(--speed); }
+.episode-frame .art { width: 100%; height: 100%; object-fit: cover; }
 .episode-block {
   position: absolute; inset: 0; display: grid; place-items: center;
-  background-image: linear-gradient(to right, color-mix(in srgb, var(--block-fg) 9%, transparent) var(--line), transparent var(--line));
-  background-size: var(--space-6) 100%;
+  background-image: radial-gradient(120% 100% at 80% 0%, color-mix(in srgb, var(--block-fg) 16%, transparent), transparent 60%);
 }
-.episode-block span { font-family: var(--font-heading); font-weight: 700; font-size: 2.25rem; letter-spacing: -0.02em; }
+.episode-block span { font-family: var(--font-heading); font-weight: 800; font-size: 2.25rem; letter-spacing: -0.02em; }
 .episode-code {
-  position: absolute; left: var(--space-2); top: var(--space-2); padding: 2px var(--space-2); border-radius: 2px;
-  background: var(--overlay); color: var(--text); font-size: var(--fs-label); font-weight: 600; letter-spacing: var(--track-label);
+  position: absolute; left: var(--space-2); top: var(--space-2); padding: 2px 6px; border-radius: var(--radius-small);
+  background: var(--overlay); color: var(--text); font-size: var(--fs-label); font-weight: 600;
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
 }
 .episode-block ~ .episode-code { display: none; } /* the block already shows the number */
 .episode-play {
-  position: absolute; right: var(--space-2); bottom: var(--space-3); width: 36px; height: 36px; border-radius: var(--radius-button);
-  background: var(--overlay); border: var(--line) solid var(--line-on-art); color: var(--text); display: grid; place-items: center; padding-left: 2px;
+  position: absolute; right: var(--space-2); bottom: var(--space-3); width: 32px; height: 32px; border-radius: 50%;
+  background: var(--overlay); color: var(--text); display: grid; place-items: center; padding-left: 2px;
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
   opacity: 0; transition: opacity var(--speed), background-color var(--speed), color var(--speed);
 }
-.episode-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--track); }
+.episode-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: var(--track); }
 .episode-bar.empty { background: transparent; }
-.episode-next { margin-top: var(--space-3); font-size: var(--fs-label); font-weight: 600; letter-spacing: var(--track-label); text-transform: uppercase; color: var(--accent); }
+.episode-next { margin-top: var(--space-3); font-size: var(--fs-xs); font-weight: 600; text-transform: uppercase; letter-spacing: var(--track-label); color: var(--accent); }
 .episode-title { margin-top: var(--space-3); font-weight: 600; font-size: var(--fs-md); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .episode-next + .episode-title { margin-top: 2px; }
 .episode-sub { display: flex; gap: var(--space-2); font-size: var(--fs-sm); color: var(--muted); margin-top: 2px; }
 .episode-sub > span + span::before { content: "·"; margin-right: var(--space-2); }
-.episode-status.is-new { color: var(--accent); font-weight: 500; }
+.episode-status.is-new { color: var(--accent); font-weight: 600; }
 .episode[data-next="true"] .episode-frame { --frame-line: var(--accent); --frame-w: 2px; }
 .episode[data-next="true"] .episode-play, .episode:focus-visible .episode-play { opacity: 1; }
 .episode:focus-visible { outline-offset: 4px; }
-.episode:active .episode-frame .art { filter: brightness(0.85); }
+.episode:active .episode-frame { opacity: 0.75; }
 @media (hover: hover) {
-  .episode:hover .episode-play { opacity: 1; background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
-  .episode:hover:not([data-next="true"]) .episode-frame { --frame-line: var(--line-on-art-strong); }
-  .episode:hover .episode-title { color: var(--text); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: var(--line); }
+  .episode:hover .episode-frame { transform: scale(1.02); }
+  .episode:hover .episode-play { opacity: 1; background: var(--accent); color: var(--on-accent); }
 }
 @media (hover: none) { .episode-play { opacity: 1; } }
 
-/* About: poster, credits and technical specs (label column + values) */
-.about { margin-top: var(--space-7); display: grid; gap: var(--space-6); }
+/* About: poster, then Credits and Technical as grouped inset lists */
+.about { margin-top: var(--space-7); display: grid; gap: var(--space-5); }
 .about-poster { display: none; }
-.about-head { font-size: var(--fs-label); font-family: var(--font-text); font-weight: 600; letter-spacing: var(--track-label); text-transform: uppercase; color: var(--text-soft); margin-bottom: var(--space-2); }
-.credit-line { display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: baseline; gap: var(--space-3); padding: var(--space-3) 0; border-top: var(--line) solid var(--line-on-art); font-size: var(--fs-sm); margin: 0; }
-.credit-line:last-child { border-bottom: var(--line) solid var(--line-on-art); }
-.credit-label { font-size: var(--fs-label); font-weight: 500; letter-spacing: var(--track-label); text-transform: uppercase; color: var(--muted); }
-.credit-names { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); }
-.name-chip { font-weight: 500; color: var(--text); }
-.spec-sheet { margin: 0; }
-.spec-sheet dd { margin: 0; font-weight: 500; color: var(--text); }
-/* Specs in the meta strip: plain text, a touch brighter than the year and length */
-.hero-meta > .spec { color: var(--text); font-weight: 600; letter-spacing: 0.02em; }
+.about-head { font-size: var(--fs-sm); font-family: var(--font-text); font-weight: 400; letter-spacing: var(--track-label); text-transform: uppercase; color: var(--muted); margin: 0 var(--space-4) var(--space-2); }
+.list-group { margin: 0; border-radius: var(--radius-card); background: var(--glass); overflow: hidden; }
+.credit-line { position: relative; display: grid; grid-template-columns: 104px minmax(0, 1fr); align-items: baseline; gap: var(--space-3); padding: var(--space-3) var(--space-4); font-size: var(--fs-md); margin: 0; min-height: var(--tap); }
+.credit-line + .credit-line::before { content: ""; position: absolute; top: 0; left: var(--space-4); right: 0; border-top: var(--hairline) solid var(--line-on-art); }
+.credit-label { font-size: var(--fs-md); color: var(--muted); }
+.credit-names { display: block; }
+.name-chip { color: var(--text); }
+.name-chip + .name-chip::before { content: ", "; color: var(--muted); }
+.spec-sheet dd { margin: 0; color: var(--text); }
+/* Specs in the meta line: a touch brighter than the year and length */
+.hero-meta > .spec { color: var(--text); font-weight: 600; }
 @media (min-width: 900px) {
-  .about { grid-template-columns: 160px minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-7); align-items: start; }
+  .about { grid-template-columns: 160px minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-6); align-items: start; }
   .about-poster { display: block; }
   .credit-line { grid-template-columns: 120px minmax(0, 1fr); }
 }
