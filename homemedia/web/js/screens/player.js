@@ -252,28 +252,32 @@ export function PlayerScreen({ id }) {
 
     <div class="player-ui">
       <div class="player-top">
-        <button class="icon-btn glass" onClick=${close} aria-label="Close player"><${Icon} name="close" size=${20} stroke=${2.2} /></button>
-        <div class="player-title">
-          <div class="player-name">${ctx.title || 'Now playing'}</div>
-          ${ctx.subtitle ? html`<div class="player-sub">${ctx.subtitle}</div>` : null}
-        </div>
+        <button class="icon-btn glass" onClick=${close} aria-label="Close player"><${Icon} name="close" size=${18} stroke=${2.2} /></button>
         <div class="player-top-right">
           ${airplay ? html`<button class="icon-btn glass" aria-label="AirPlay to a TV" onClick=${() => video.current.webkitShowPlaybackTargetPicker()}><${Icon} name="airplay" size=${20} /></button>` : null}
-          ${captions.length ? html`<button class="icon-btn glass" aria-label="Captions" aria-pressed=${capIndex >= 0 ? 'true' : 'false'}
-              onClick=${() => { setCapIndex(capIndex >= 0 ? -1 : lastCap.current); poke(); }}><${Icon} name="captions" size=${20} /></button>` : null}
-          <button class=${'icon-btn glass ' + (changed ? 'has-dot' : '')} aria-label="Playback settings" aria-expanded=${panel ? 'true' : 'false'} aria-controls="osd-panel"
-            disabled=${!info} onClick=${() => setPanel(!panel)}><${Icon} name="sliders" size=${20} /></button>
         </div>
       </div>
 
       <div class="player-center">
-        <button class="skip-btn" onClick=${() => skip(-10)} aria-label="Back 10 seconds" disabled=${!info}><${Icon} name="rewind" size=${34} stroke=${1.8} /></button>
-        <button class="play-btn" onClick=${toggle} aria-label=${playing ? 'Pause' : 'Play'} disabled=${!info}><${Icon} name=${playing ? 'pause' : 'play'} size=${30} /></button>
-        <button class="skip-btn" onClick=${() => skip(10)} aria-label="Forward 10 seconds" disabled=${!info}><${Icon} name="forward" size=${34} stroke=${1.8} /></button>
+        <button class="skip-btn" onClick=${() => skip(-10)} aria-label="Back 10 seconds" disabled=${!info}><${Icon} name="rewind" size=${36} stroke=${1.7} /></button>
+        <button class="play-btn" onClick=${toggle} aria-label=${playing ? 'Pause' : 'Play'} disabled=${!info}><${Icon} name=${playing ? 'pause' : 'play'} size=${48} /></button>
+        <button class="skip-btn" onClick=${() => skip(10)} aria-label="Forward 10 seconds" disabled=${!info}><${Icon} name="forward" size=${36} stroke=${1.7} /></button>
       </div>
 
       <div class="player-bottom">
-        ${speed !== 1 ? html`<div class="osd-status num">${speedLabel(speed)}</div>` : null}
+        <div class="player-info">
+          <div class="player-title">
+            <div class="player-name">${ctx.title || 'Now playing'}</div>
+            ${ctx.subtitle ? html`<div class="player-sub">${ctx.subtitle}</div>` : null}
+          </div>
+          <div class="player-tools">
+            ${speed !== 1 ? html`<span class="osd-status num">${speedLabel(speed)}</span>` : null}
+            ${captions.length ? html`<button class="icon-btn glass" aria-label="Captions" aria-pressed=${capIndex >= 0 ? 'true' : 'false'}
+                onClick=${() => { setCapIndex(capIndex >= 0 ? -1 : lastCap.current); poke(); }}><${Icon} name="captions" size=${20} /></button>` : null}
+            <button class=${'icon-btn glass ' + (changed ? 'has-dot' : '')} aria-label="Playback settings" aria-expanded=${panel ? 'true' : 'false'} aria-controls="osd-panel"
+              disabled=${!info} onClick=${() => setPanel(!panel)}><${Icon} name="ellipsis" size=${22} /></button>
+          </div>
+        </div>
         <input class="timeline" type="range" min="0" max=${duration || 0} step="1" value=${shownTime}
           style=${`--pct:${pct}%`} aria-label="Timeline" aria-valuetext=${`${clock(shownTime)} of ${clock(duration)}`}
           onInput=${(e) => { setScrubbing(Number(e.currentTarget.value)); poke(); }}
@@ -328,6 +332,7 @@ function SettingsPanel({ captions, capIndex, setCapIndex, syncOffset, setSyncOff
   const capsOff = capIndex < 0;
   return html`<div class="osd-scrim" onClick=${(e) => { if (e.target === e.currentTarget) onClose(); }}>
     <section class="osd-panel" id="osd-panel" role="dialog" aria-label="Playback settings" ref=${ref}>
+      <div class="sheet-grabber" aria-hidden="true"></div>
       <div class="osd-head">
         <h2>Playback</h2>
         <button class="icon-btn" onClick=${onClose} aria-label="Close settings"><${Icon} name="close" size=${18} stroke=${2.2} /></button>

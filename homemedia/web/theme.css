@@ -20,7 +20,7 @@
 
   /* ---- Lines (always 1px: --line) --------------------------------------- */
   --line: 1px;
-  --hairline: 0.5px;      /* iOS-style separators (1 device pixel on Retina screens) */
+  --hairline: 1px;        /* separators: 1px, thinner on Retina screens (below) */
   --border: #36332F;        /* hairlines, chip and input borders */
   --border-strong: #55504A; /* hover, outlined buttons */
 
@@ -60,6 +60,7 @@
   --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.40); /* toasts, sheets, menus */
   --shadow-thumb: 0 3px 8px rgba(0, 0, 0, 0.12), 0 3px 1px rgba(0, 0, 0, 0.04); /* segmented thumb, switch knob */
   --material: rgba(30, 28, 26, 0.82);      /* translucent bars and cards over video */
+  --glyph-shadow: 0 1px 6px rgba(0, 0, 0, 0.4); /* white glyphs and text over video */
 
   /* Caption styles (Profile → Caption style) */
   --cap-bg: rgba(0, 0, 0, 0.6);
@@ -140,6 +141,9 @@
     --fs-md: 1rem;
   }
 }
+
+/* Retina screens: iOS-thin separators (one device pixel) */
+@media (min-resolution: 2dppx) { :root { --hairline: 0.5px; } }
 
 /* Profile setting "Larger text" */
 :root.larger-text { --text-base: 19px; }

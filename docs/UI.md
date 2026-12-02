@@ -99,9 +99,9 @@ Order, top to bottom:
    "34 min left", a 44 px ✕ that removes the item with the toast "Removed from
    Continue watching"), then a thin vertical "NEW" divider, then up to 8
    recently added titles you haven't started ("NEW" label on the picture,
-   "Added 2 days ago" or "3 new lessons"; tap opens the title page). Tabs
-   **All · In progress · New** with counts narrow the row; **See all new** →
-   Library. Hidden when both are empty.
+   "Added 2 days ago" or "3 new lessons"; tap opens the title page). A segmented
+   control **All · In progress · New** (with counts) narrows the row; **See All**
+   → Library. Hidden when both are empty.
 4. **Pick for me** card (accent) → Pick for me.
 5. **My list** (only if not empty).
 6. **Browse by genre**: 44 px chips → Library filtered by that genre.
@@ -111,13 +111,14 @@ Order, top to bottom:
 the hub, so new titles appear once, near the top.)
 
 ### Library (stage 1)
-Title and count ("2,414 titles", tabular numbers). A **filter bar that sticks
-to the top** while you scroll: All/Movies/Shows switch, then one row of
+Large title ("Library", or the genre) with the count ("2,414 titles", tabular
+numbers) beside it; on scroll it collapses into a compact bar with the title
+in small type. A **filter bar that sticks under it** while you scroll: All/Movies/Shows switch, then one row of
 compact controls (sideways-scrolling on phone): **Unwatched** (checkbox
 button), **Genre**, **Year** (decades), **Quality** (4K / 1080p / 720p / SD),
 **Sort** (Recently added / A–Z / Year), and **Clear (n)** when filters are on.
-Each dropdown shows its name and choice ("GENRE Comedy") and opens the
-phone's own picker; a control that's set gets an accent border. Unwatched,
+Each is an iOS pull-down button showing its name and choice ("Genre Comedy ⌄")
+that opens the phone's own picker; a control that's set turns accent. Unwatched,
 Year and Quality appear only when the server sends `facets` (proposed, see
 API.md "Proposed"). Filters are kept in the address
 (`#/library?genre=Comedy&unwatched=1&decade=1950&res=4k`). 3-column poster
@@ -158,18 +159,23 @@ Laid out like a cinema "title card" (owner's reference, Dec 2026):
 
 ### Player (stage 1 basic, stage 2 and 5 extras)
 - Native `<video>` (so AirPlay and Picture in Picture work), custom controls
-  on top: close, title + episode, **AirPlay**, **captions** toggle, **settings**
-  (sliders icon; a small accent mark when speed or subtitle timing is changed);
-  −10 s, play/pause (accent, 76 px), +10 s; timeline with tabular times; the
-  speed ("1.5×") shows above the timeline when it isn't normal.
-- **Settings panel**: a right-hand side panel on iPad/desktop, a bottom sheet
-  on phone, each section in 1px-bordered lists:
-  - **Subtitles**: Off / each language; **Timing** stepper (−/+ 0.25 s, up to
+  on top, **laid out like the iPhone's own player**: top-left a round close
+  (✕) button, top-right **AirPlay**; in the middle −10 s, play/pause (large
+  white glyph, no filled circle) and +10 s; at the bottom the title and
+  episode on the left with **captions** and **more** (⋯, opens the settings;
+  a small accent dot when speed or subtitle timing is changed) on the right,
+  then a thin white scrubber that thickens while dragged, with elapsed and
+  remaining time (tabular) under its ends. The speed ("1.5×") shows next to
+  the buttons when it isn't normal.
+- **Settings panel**: a bottom sheet with a grabber on phone, a floating
+  translucent panel above the controls on iPad/desktop (like a popover); each
+  section a grouped inset list, the choice marked with a checkmark:
+  - **Subtitles**: Off / each language; **Timing** iOS stepper (−/+ 0.25 s, up to
     ±10 s, "Subtitles later/earlier", Reset). Done in the browser by moving
     the caption cues.
   - **Audio**: shown only with 2+ tracks. Switchable where the browser can
     (Safari); elsewhere the list is shown with a note.
-  - **Speed**: 0.5× · 0.75× · Normal · 1.25× · 1.5× · 2× (`playbackRate`).
+  - **Speed**: a segmented control, 0.5× · 0.75× · Normal · 1.25× · 1.5× · 2× (`playbackRate`).
   - **Up next**: the next few episodes (01, 02, 03 with length), tap to play.
 - **Up next card** at the credits (server `credits_at`, else the last 20 s):
   thumbnail, "Up next in 8", episode name, **Play now** / **Cancel**, an accent
