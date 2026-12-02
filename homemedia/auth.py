@@ -48,7 +48,7 @@ DEFAULT_SETTINGS = {
 }
 SETTING_CHOICES = {
     "caption_style": ("default", "large", "high_contrast"),
-    "cellular_quality": ("data_saver", "auto", "best"),
+    "cellular_quality": ("saver", "auto", "best"),
 }
 
 # scrypt cost: ~16 MB of memory and a few tens of milliseconds per check.

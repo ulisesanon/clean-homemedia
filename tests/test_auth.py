@@ -45,6 +45,8 @@ def test_login_me_and_settings(vclient):
     assert c.get("/api/me").json()["settings"]["caption_style"] == "large"
     assert c.patch("/api/me/settings", json={"autoplay": "yes"}, headers=H).status_code == 400
     assert c.patch("/api/me/settings", json={"caption_style": "huge"}, headers=H).status_code == 400
+    assert c.patch("/api/me/settings", json={"cellular_quality": "saver"}, headers=H).status_code == 200
+    assert c.patch("/api/me/settings", json={"cellular_quality": "data_saver"}, headers=H).status_code == 400
     assert c.patch("/api/me/settings", json={"nope": True}, headers=H).status_code == 400
 
 

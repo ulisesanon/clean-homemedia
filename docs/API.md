@@ -71,10 +71,11 @@ If no household PIN has been set, no PIN is needed.
               "request_alerts": true}}
 ```
 
-`PATCH /api/me/settings` with any subset of `settings`; returns
-`{"settings": {…all settings…}}`. `caption_style` is `default`, `large` or
-`high_contrast`; `cellular_quality` is `data_saver`, `auto` or `best`; the
-rest are `true`/`false`.
+`PATCH /api/me/settings` with any subset of `settings`. Allowed values:
+`caption_style` is `default`, `large` or `high_contrast`; `cellular_quality`
+is `saver`, `auto` or `best`; the rest are `true`/`false`.
+
+The response is `{"settings": {…all settings…}}`.
 
 ### Home
 
