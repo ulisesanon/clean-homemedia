@@ -74,6 +74,13 @@ function PosterBlock({ item }) {
   </div>`;
 }
 
+/** Poster artwork that isn't a link (title page): image or colour block. */
+export function PosterArt({ item }) {
+  return html`<div class="poster-frame" style=${colorStyle(item.colors)}>
+    <${Art} src=${item.art && item.art.poster} fallback=${html`<${PosterBlock} item=${item} />`} />
+  </div>`;
+}
+
 export function Poster({ item, showBadge = true }) {
   return html`<a class="poster" href=${'#/title/' + encodeURIComponent(item.id)} aria-label=${item.title + (item.badge ? `, ${item.badge}` : '')}>
     <div class="poster-frame" style=${colorStyle(item.colors)}>

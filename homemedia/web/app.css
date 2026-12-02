@@ -455,16 +455,23 @@ button.avatar:active { transform: scale(0.96); }
 }
 @media (hover: none) { .episode-play { opacity: 1; } }
 
-/* Credits: label column + names */
-.credits { margin-top: var(--space-6); display: flex; flex-direction: column; }
-.credit-line { display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: baseline; gap: var(--space-3); padding: var(--space-3) 0; border-top: var(--line) solid var(--line-on-art); font-size: var(--fs-sm); }
+/* About: poster, credits and technical specs (label column + values) */
+.about { margin-top: var(--space-7); display: grid; gap: var(--space-6); }
+.about-poster { display: none; }
+.about-head { font-size: var(--fs-label); font-family: var(--font-text); font-weight: 600; letter-spacing: var(--track-label); text-transform: uppercase; color: var(--text-soft); margin-bottom: var(--space-2); }
+.credit-line { display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: baseline; gap: var(--space-3); padding: var(--space-3) 0; border-top: var(--line) solid var(--line-on-art); font-size: var(--fs-sm); margin: 0; }
 .credit-line:last-child { border-bottom: var(--line) solid var(--line-on-art); }
 .credit-label { font-size: var(--fs-label); font-weight: 500; letter-spacing: var(--track-label); text-transform: uppercase; color: var(--muted); }
 .credit-names { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); }
 .name-chip { font-weight: 500; color: var(--text); }
+.spec-sheet { margin: 0; }
+.spec-sheet dd { margin: 0; font-weight: 500; color: var(--text); }
+/* Specs in the meta strip: plain text, a touch brighter than the year and length */
+.hero-meta > .spec { color: var(--text); font-weight: 600; letter-spacing: 0.02em; }
 @media (min-width: 900px) {
-  .credits { max-width: 720px; margin-left: var(--gutter); padding: 0 !important; }
-  .credit-line { grid-template-columns: 140px minmax(0, 1fr); }
+  .about { grid-template-columns: 160px minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-7); align-items: start; }
+  .about-poster { display: block; }
+  .credit-line { grid-template-columns: 120px minmax(0, 1fr); }
 }
 
 /* ---- Player ------------------------------------------------------------------------ */

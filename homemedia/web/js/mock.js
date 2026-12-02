@@ -95,6 +95,23 @@ for (const t of TITLES) {
     })),
   }));
 }
+// Technical details (PROPOSED in docs/API.md, not agreed with the server yet).
+// Some titles have none on purpose, so the UI is seen without them.
+const TECH = {
+  vi1a2b: { resolution: '2160p', hdr: 'HDR10', video_codec: 'HEVC', audio_codec: 'DTS-HD MA', audio_channels: '5.1', container: 'MKV', size: 18400000000 },
+  vi3c4d: { resolution: '1080p', hdr: null, video_codec: 'H.264', audio_codec: 'AAC', audio_channels: '2.0', container: 'MP4', size: 4200000000 },
+  vi7g8h: { resolution: '1080p', hdr: null, video_codec: 'H.264', audio_codec: 'AC-3', audio_channels: '1.0', container: 'MP4', size: 2900000000 },
+  vi1k2l: { resolution: '720p', hdr: null, video_codec: 'H.264', audio_codec: 'AAC', audio_channels: '2.0', container: 'MP4', size: 1600000000 },
+  vi3m4n: { resolution: '1080p', hdr: null, video_codec: 'HEVC', audio_codec: 'AAC', audio_channels: '2.0', container: 'MKV', size: 1900000000 },
+  vi5o6p: { resolution: '480p', hdr: null, video_codec: 'H.264', audio_codec: 'AAC', audio_channels: '1.0', container: 'MP4', size: 900000000 },
+  vi7q8r: { resolution: '2160p', hdr: 'Dolby Vision', video_codec: 'HEVC', audio_codec: 'TrueHD Atmos', audio_channels: '7.1', container: 'MKV', size: 22100000000 },
+  vi9s0t: { resolution: '1080p', hdr: null, video_codec: 'H.264', audio_codec: 'AAC', audio_channels: '2.0', container: 'MP4', size: 2400000000 },
+  vi1u2v: { resolution: '1080p', hdr: null, video_codec: 'H.264', audio_codec: 'AAC', audio_channels: '2.0', container: 'MP4', size: 2500000000 },
+  sh9e8f: { resolution: '2160p', hdr: 'HDR10', video_codec: 'HEVC', audio_codec: 'AAC', audio_channels: '2.0', container: 'MOV', size: 6100000000 },
+  sh7d6c: { resolution: '1080p', hdr: null, video_codec: 'H.264', audio_codec: 'AAC', audio_channels: '2.0', container: 'MP4', size: 3300000000 },
+  sh5b4a: { resolution: '1080p', hdr: null, video_codec: 'H.264', audio_codec: 'AC-3', audio_channels: '5.1', container: 'MKV', size: 7800000000 },
+};
+for (const t of TITLES) if (TECH[t.id]) t.tech = TECH[t.id];
 const byId = new Map(TITLES.map((t) => [t.id, t]));
 function findVideo(id) {
   if (byId.has(id)) return { title: byId.get(id) };
@@ -159,6 +176,7 @@ function details(t) {
     colors: t.colors, in_my_list: list(S.myList).includes(t.id), watched: isWatched(t.id),
     progress: { seconds: prog()[t.id] || 0, duration: t.runtime }, imdb_id: null, tmdb_id: null,
   };
+  if (t.tech) out.tech = t.tech;
   if (t.seasons) {
     out.seasons = t.seasons.map((s) => ({ number: s.number, episodes: s.episodes.map((e) => ({
       id: e.id, number: e.number, title: e.title, runtime: e.runtime,

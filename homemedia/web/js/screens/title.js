@@ -4,8 +4,8 @@ import { html, useEffect, useRef, useState } from '../../vendor/preact-htm.js';
 import { api, forget } from '../api.js';
 import { useLoad } from '../hooks.js';
 import { back, toast } from '../store.js';
-import { percent, plural, rating, runtime } from '../format.js';
-import { Art, BackButton, Chip, Icon, Problem, genreHref } from '../ui.js';
+import { bytes, percent, plural, rating, resolutionLabel, runtime } from '../format.js';
+import { Art, BackButton, Chip, Icon, PosterArt, Problem, genreHref } from '../ui.js';
 import { playTitle } from './player.js';
 
 function findEpisode(t, id) {
@@ -102,6 +102,9 @@ function TitleView({ t, setData }) {
   const longOverview = (t.overview || '').length > 120;
   const hasArt = !!(t.art && t.art.backdrop);
   const meta = [t.year, runtime(t.runtime)].filter(Boolean);
+  // Technical details are optional (proposed in docs/API.md): show what's there.
+  const tech = t.tech || {};
+  const specs = [resolutionLabel(tech.resolution), tech.hdr, tech.audio_channels && Number(tech.audio_channels) >= 5 ? tech.audio_channels : null].filter(Boolean);
 
   return html`<main class="screen title-page" style=${`--tint:${c.tint || 'var(--bg)'};--block-bg:${c.bg || 'var(--surface-2)'};--block-fg:${c.fg || 'var(--text)'}`}>
     <section class=${'title-hero ' + (hasArt ? 'has-art' : 'no-art')}>
@@ -116,8 +119,9 @@ function TitleView({ t, setData }) {
         <h1 class="hero-title">
           <${Art} src=${t.art && t.art.logo} alt=${t.title} class="title-logo" eager fallback=${html`<span class="hero-title-text">${t.title}</span>`} />
         </h1>
-        ${meta.length || t.rating ? html`<div class="hero-meta num">
+        ${meta.length || specs.length || t.rating ? html`<div class="hero-meta num">
           ${meta.map((m) => html`<span>${m}</span>`)}
+          ${specs.map((m) => html`<span class="spec">${m}</span>`)}
           ${t.rating ? html`<span class="rating-badge" title="Rating">${rating(t.rating)}</span>` : null}
         </div>` : null}
         ${t.genres && t.genres.length ? html`<div class="hero-genres" aria-label="Genres">${t.genres.map((g) => html`<${Chip} href=${genreHref(g)}>${g}</${Chip}>`)}</div>` : null}
@@ -146,11 +150,33 @@ function TitleView({ t, setData }) {
     ${isShow ? html`<${Episodes} t=${t} nextId=${next && next.episode.id}
         onPlay=${(s, e) => play(e.id, `${epCode(s, e)} · ${e.title}`, !!e.watched)} />` : null}
 
-    ${(t.directors && t.directors.length) || (t.cast && t.cast.length) ? html`<section class="pad credits" aria-label="Credits">
-      ${t.directors && t.directors.length ? html`<div class="credit-line"><span class="credit-label">Directed by</span><span class="credit-names">${t.directors.map((p) => html`<span class="name-chip">${p.name}</span>`)}</span></div>` : null}
-      ${t.cast && t.cast.length ? html`<div class="credit-line"><span class="credit-label">Starring</span><span class="credit-names">${t.cast.map((p) => html`<span class="name-chip">${p.name}</span>`)}</span></div>` : null}
-    </section>` : null}
+    <${About} t=${t} />
   </main>`;
+}
+
+/** Poster, credits and the technical spec sheet, side by side on wide screens. */
+function About({ t }) {
+  const directors = t.directors || [], cast = t.cast || [];
+  const tech = t.tech;
+  const rows = tech ? [
+    ['Video', [resolutionLabel(tech.resolution) && `${resolutionLabel(tech.resolution)}${tech.resolution && resolutionLabel(tech.resolution) !== tech.resolution ? ` (${tech.resolution})` : ''}`, tech.hdr, tech.video_codec].filter(Boolean).join(' · ')],
+    ['Audio', [tech.audio_codec, tech.audio_channels].filter(Boolean).join(' · ')],
+    ['File', [tech.container, bytes(tech.size)].filter(Boolean).join(' · ')],
+  ].filter(([, v]) => v) : [];
+  if (!directors.length && !cast.length && !rows.length) return null;
+  const names = (list) => html`<span class="credit-names">${list.map((p) => html`<span class="name-chip">${p.name}</span>`)}</span>`;
+  return html`<section class="pad about" aria-label="About this title">
+    <div class="about-poster" aria-hidden="true"><${PosterArt} item=${t} /></div>
+    ${directors.length || cast.length ? html`<div class="about-block">
+      <h2 class="about-head">Credits</h2>
+      ${directors.length ? html`<div class="credit-line"><span class="credit-label">Directed by</span>${names(directors)}</div>` : null}
+      ${cast.length ? html`<div class="credit-line"><span class="credit-label">Starring</span>${names(cast)}</div>` : null}
+    </div>` : null}
+    ${rows.length ? html`<div class="about-block">
+      <h2 class="about-head">Technical</h2>
+      <dl class="spec-sheet num">${rows.map(([k, v]) => html`<div class="credit-line"><dt class="credit-label">${k}</dt><dd>${v}</dd></div>`)}</dl>
+    </div>` : null}
+  </section>`;
 }
 
 function Episodes({ t, nextId, onPlay }) {

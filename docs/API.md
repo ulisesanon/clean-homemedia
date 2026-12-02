@@ -150,6 +150,33 @@ every ~10 seconds while playing and on pause/close. 95%+ counts as watched.
 `GET /api/art/{id}/{poster|backdrop|logo|still}?w=342`: images cached on the
 server, resized to the requested width.
 
+## Proposed (needs server agreement)
+
+> **Not agreed yet.** The UI session added these so the screens could be
+> designed and built against sample data (`homemedia/web/js/mock.js`). The
+> server doesn't send them yet. Every one is **optional**: when a field or
+> parameter is missing, the web app hides the control or line that uses it.
+> The server session should confirm, change or reject each item here before
+> it moves up into the stage sections above.
+
+### P1. Technical details on titles
+
+`GET /api/titles/{id}` adds an optional `tech` object (for a show: the most
+common values across its episodes).
+
+```json
+"tech": {"resolution": "2160p", "hdr": "HDR10", "video_codec": "HEVC",
+         "audio_codec": "DTS-HD MA", "audio_channels": "5.1",
+         "container": "MKV", "size": 18400000000}
+```
+
+- `resolution`: vertical size as `"2160p"`, `"1080p"`, `"720p"`, `"480p"` …
+  The UI shows 2000+ as **4K**, 1000+ as **1080p**, 700+ as **720p**, else **SD**.
+- `hdr`: `"HDR10"`, `"HDR10+"`, `"Dolby Vision"`, `"HLG"` or `null` (SDR).
+- `audio_channels`: `"1.0"`, `"2.0"`, `"5.1"`, `"7.1"`. `size` is bytes.
+- Any key may be missing or `null`. Without `tech` the title page shows no
+  specs and no Technical block.
+
 ## Later stages (shape to be filled in when built)
 
 | Stage | Endpoints |

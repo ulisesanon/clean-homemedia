@@ -121,7 +121,14 @@ Laid out like a cinema "title card" (owner's reference, Dec 2026):
   New / 8 min left". The episode that's up next is outlined in accent, labelled
   "Up next" and scrolled into view. Episodes with no picture show a block in the
   title's colour with "E03".
-- "Directed by" and "Starring" name chips below (→ person page, stage 3).
+- **Specs in the meta line** when the server sends them (proposed `tech`,
+  see API.md "Proposed"): picture size (4K / 1080p / 720p / SD), HDR format,
+  and surround sound (5.1 / 7.1) as plain text between 1px dividers, not badges.
+- **About** below the episodes: on iPad/desktop three columns (poster, Credits,
+  Technical); on phone Credits then Technical stacked (the artwork is already at
+  the top). Credits: "Directed by" and "Starring" names (→ person page, stage 3).
+  Technical: Video (4K (2160p) · HDR10 · HEVC), Audio (DTS-HD MA · 5.1), File
+  (MKV · 18.4 GB). Lines without data are left out; no data, no block.
 
 ### Player (stage 1 basic, stage 2 and 5 extras)
 - Native `<video>` (so AirPlay and Picture in Picture work), custom controls
