@@ -9,9 +9,13 @@ Design mockup (clickable iPhone prototype, browser, TV and admin screens):
 
 ## The hardware it's tuned for
 
+**One device does everything:** the Dell runs the server, stores the media
+(with an external drive) and does all video conversion. No second computer is
+needed for any task.
+
 | | Known so far | To confirm |
 |---|---|---|
-| Server | Dell Latitude 7000-series: 64-bit Intel Core with **Quick Sync**, 8–16 GB memory, small SSD | Exact model (sticker on the bottom), e.g. 7490 |
+| Server (the only device) | Dell Latitude 7000-series running Ubuntu: 64-bit Intel Core with **Quick Sync**, 8–16 GB memory, small SSD | Exact model (sticker on the bottom), e.g. 7490 |
 | Video storage | USB 3 external drive | Size |
 | Internet | Starlink standard plan: shared address (no port forwarding), upload usually ~5–25 Mbps | Actual evening upload speed (speedtest.net) |
 | Remote access | Tailscale (required with Starlink) | — |
@@ -21,15 +25,27 @@ on them are marked *(tune)*.
 
 ## Hardware-driven decisions
 
-1. **Use Intel Quick Sync for video conversion.** ffmpeg uses the laptop's
-   built-in video converter (VAAPI/QSV on Linux) instead of the main processor.
+1. **Convert as little as possible.** For each new file, the server uses the
+   first step that works and stops there:
+   1. **Play it as it is**: MP4/MOV with H.264 or HEVC video and AAC audio.
+   2. **Repackage it** (change the container, such as MKV to MP4, without
+      re-encoding): seconds, no quality loss.
+   3. **Convert only the audio** (add a stereo AAC track next to DTS/TrueHD).
+   4. **Fully re-encode the video**: only when nothing else works, overnight.
+
+   Most files stop at step 1 or 2, so the laptop's speed rarely matters.
+2. **Use Intel Quick Sync for the conversion that remains.** ffmpeg uses the
+   laptop's built-in video converter (VAAPI/QSV on Linux) instead of the main
+   processor.
    - Live conversion: roughly 3–5 HD streams at once instead of about 1.
-   - Overnight preparation runs much faster.
+   - Full re-encodes (step 4) run much faster.
    - Fall back to normal (software) conversion automatically if the hardware
      converter isn't available, and log which one is in use.
-2. **Quality levels tuned for Starlink's upload** *(tune)*. Prepared versions
-   for streaming away from home are kept light so 1–2 remote viewers stay
-   smooth:
+3. **Make away-from-home versions live, not stored** *(tune)*. Lower-quality
+   versions are created on the fly with Quick Sync only while someone is
+   watching remotely, instead of storing extra copies of every file. That
+   saves disk space and overnight time. Levels, tuned for Starlink's upload so
+   1–2 remote viewers stay smooth:
 
    | Level | Resolution | Target bitrate | Used for |
    |---|---|---|---|
@@ -41,12 +57,12 @@ on them are marked *(tune)*.
    The player picks the level automatically (HLS with several quality levels)
    and steps down rather than buffering. Profile setting "Quality on cellular"
    (Data saver / Automatic / Best) nudges the choice.
-3. **Limit simultaneous remote streams** (admin setting, default **2**)
+4. **Limit simultaneous remote streams** (admin setting, default **2**)
    *(tune)*. A third remote viewer gets a friendly "the server is busy away
    from home, try a lower quality or try again shortly" message instead of
    everyone buffering. Streams from inside the home network are never limited.
    The admin dashboard shows a "Now playing" list.
-4. **External drive support in the installer.** The installer should detect a
+5. **External drive support in the installer.** The installer should detect a
    USB drive, mount it at the same place on every boot, and point the videos
    folder at it, so a reboot never leaves the server looking at an empty
    folder. No reformatting without an explicit yes.
@@ -60,7 +76,7 @@ library.
 | Stage | What gets built |
 |---|---|
 | **1. Foundation** | Profiles and logins (admin, members, kids with PIN and a Family-only rating cap); TMDB details and artwork (title logos, backdrops, poster colours for tinting); web app shell with Home, Library and detail pages; direct playback of iPhone-compatible files; external drive support in the installer |
-| **2. Playback** | Resume points per profile and Continue Watching (95% counts as watched); next-episode countdown and autoplay; captions (text subtitles converted, missing ones fetched); overnight preparation with Quick Sync: iPhone-friendly versions, stereo tracks, the quality levels above; remote stream limit |
+| **2. Playback** | Resume points per profile and Continue Watching (95% counts as watched); next-episode countdown and autoplay; captions (text subtitles converted, missing ones fetched); the "convert as little as possible" steps (play as is → repackage → audio only → overnight re-encode with Quick Sync); live away-from-home quality levels; remote stream limit |
 | **3. Discovery** | Search with typo tolerance, actor/director/year filters, person pages, recent searches; Pick for me (moods, filters, three picks); My List; genre browsing |
 | **4. Requests** | TMDB search with IMDb IDs; requests per profile with duplicate merging; Approve / Couldn't find it / Decline; auto-matching new files to requests by IMDb ID, asking the admin when unsure; Fix Match; alerts via ntfy and/or email |
 | **5. Polish** | Skip Intro (repeated audio across episodes); scrubbing previews; playback health page; accessibility settings; tuning the look with the real library |
