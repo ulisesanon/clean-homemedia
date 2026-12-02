@@ -1,7 +1,7 @@
 // "Who's watching?" — pick a profile, then a password or PIN if it needs one.
 import { html, useEffect, useState } from '../../vendor/preact-htm.js';
 import { api, demo, forget } from '../api.js';
-import { applySettings, go, rememberProfile, setState, toast, useStore } from '../store.js';
+import { applySettings, go, rememberProfile, setSession, toast, useStore } from '../store.js';
 import { Avatar, Logo, PinPad, Problem, Sheet } from '../ui.js';
 import { plural } from '../format.js';
 
@@ -34,7 +34,7 @@ export function WhoScreen() {
       forget(); // drop anything cached for the previous profile
       rememberProfile(profile.id);
       applySettings(meBody.settings);
-      setState({ me: meBody });
+      setSession(meBody);
       setAsking(null);
       go('/', { replace: true });
     } catch (err) {

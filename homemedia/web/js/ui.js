@@ -119,9 +119,9 @@ export function Toggle({ label, sub, checked, onChange, disabled }) {
 }
 
 /** Row of mutually exclusive options (All / Movies / Shows). */
-export function Segmented({ label, options, value, onChange, class: cls = '' }) {
+export function Segmented({ label, options, value, onChange, disabled, class: cls = '' }) {
   return html`<div class="segmented ${cls}" role="group" aria-label=${label}>
-    ${options.map((o) => html`<button aria-pressed=${o.value === value ? 'true' : 'false'}
+    ${options.map((o) => html`<button disabled=${disabled} aria-pressed=${o.value === value ? 'true' : 'false'}
       onClick=${() => onChange(o.value)}>${o.label}</button>`)}
   </div>`;
 }
@@ -194,7 +194,7 @@ export function Sheet({ label, onClose, children, class: cls = '' }) {
   const ref = useRef(null);
   useEffect(() => {
     const prev = document.activeElement;
-    const first = ref.current && ref.current.querySelector('input, button');
+    const first = ref.current && ref.current.querySelector('input:not([hidden]):not([type="hidden"]), button');
     if (first) first.focus();
     const onKey = (e) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);

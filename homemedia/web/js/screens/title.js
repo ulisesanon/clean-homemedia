@@ -30,7 +30,7 @@ export function TitleScreen({ id }) {
 function TitleView({ t, setData }) {
   const isShow = t.kind === 'show';
   const c = t.colors || {};
-  const [busy, setBusy] = useState('');
+  const [busy, setBusy] = useState(false);
   const [showAll, setShowAll] = useState(false);
 
   // What the big button plays.
@@ -49,17 +49,18 @@ function TitleView({ t, setData }) {
   const play = (vid = playId, sub = subtitle, fromStart = restart) => playTitle(vid, { title: t.title, subtitle: sub, restart: fromStart });
 
   async function toggle(field, apiCall, onText, offText) {
+    if (busy) return;
     const on = !t[field];
-    setBusy(field);
-    setData({ ...t, [field]: on });
+    setBusy(true);
+    setData((current) => ({ ...current, [field]: on }));
     try {
       await apiCall(t.id, on);
       forget('/home');
       toast(on ? onText : offText);
     } catch (err) {
-      setData({ ...t, [field]: !on });
+      setData((current) => ({ ...current, [field]: t[field] }));
       toast(err.offline ? 'Can’t reach homemedia. Try again in a moment.' : err.message, 'error');
-    } finally { setBusy(''); }
+    } finally { setBusy(false); }
   }
 
   const episodeCount = (t.seasons || []).reduce((n, s) => n + s.episodes.length, 0);
@@ -90,10 +91,10 @@ function TitleView({ t, setData }) {
         <div class="hero-actions">
           <button class="btn btn-accent btn-play" onClick=${() => play()} disabled=${!canPlay}><${Icon} name="play" size=${18} />${playLabel}</button>
           <div class="hero-small-actions">
-            <button class="action" aria-pressed=${t.in_my_list ? 'true' : 'false'} disabled=${busy === 'in_my_list'}
+            <button class="action" aria-pressed=${t.in_my_list ? 'true' : 'false'} disabled=${busy}
               onClick=${() => toggle('in_my_list', api.setMyList, 'Added to My list', 'Removed from My list')}>
               <${Icon} name=${t.in_my_list ? 'check' : 'plus'} size=${20} /><span>My list</span></button>
-            <button class="action" aria-pressed=${t.watched ? 'true' : 'false'} disabled=${busy === 'watched'}
+            <button class="action" aria-pressed=${t.watched ? 'true' : 'false'} disabled=${busy}
               onClick=${() => toggle('watched', api.setWatched, 'Marked as watched', 'Marked as not watched')}>
               <${Icon} name="check" size=${20} stroke=${t.watched ? 3 : 2} /><span>${t.watched ? 'Watched' : 'Mark watched'}</span></button>
             <button class="action" disabled aria-describedby="dl-note"

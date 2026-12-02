@@ -2,7 +2,7 @@
 // address (e.g. #/title/vi1a2b) and keeps the tab bar in sync.
 import { html, render, useEffect, useState } from '../vendor/preact-htm.js';
 import { api, demo } from './api.js';
-import { applySettings, back, canGoBack, go, profileStillFresh, setState, useStore } from './store.js';
+import { applySettings, back, canGoBack, go, profileStillFresh, rememberProfile, setSession, useStore } from './store.js';
 import { Icon, Offline, Toasts, SkeletonHome } from './ui.js';
 import { WhoScreen } from './screens/who.js';
 import { HomeScreen } from './screens/home.js';
@@ -54,12 +54,13 @@ function App() {
     try {
       const meBody = await api.me();
       applySettings(meBody.settings);
-      setState({ me: meBody });
-      if (!profileStillFresh(meBody.profile.id)) go('/who', { replace: true }); // long time away
+      setSession(meBody);
+      if (profileStillFresh(meBody.profile.id)) rememberProfile(meBody.profile.id);
+      else go('/who', { replace: true }); // long time away
       setBoot('ready');
     } catch (err) {
       if (err.offline) return setBoot('offline');
-      setState({ me: null });
+      setSession(null);
       if (parseRoute().name !== 'who') go('/who', { replace: true });
       setBoot('ready');
     }

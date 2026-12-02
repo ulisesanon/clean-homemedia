@@ -46,8 +46,7 @@ export function PlayerScreen({ id }) {
     const v = video.current;
     if (!v || !v.duration || !isFinite(v.duration)) return;
     lastSaved.current = v.currentTime;
-    api.progress(id, v.currentTime, v.duration, { keepalive }).catch(() => {});
-    forget('/home');
+    api.progress(id, v.currentTime, v.duration, { keepalive }).then(() => forget('/home'), () => {});
   };
   useEffect(() => {
     const onHide = () => { if (document.visibilityState === 'hidden') save(true); };
@@ -97,9 +96,14 @@ export function PlayerScreen({ id }) {
   // Keyboard on computers: space = play/pause, arrows = 10 s.
   useEffect(() => {
     const onKey = (e) => {
-      if (e.target.tagName === 'INPUT' && e.key !== ' ') return;
-      if (e.key === ' ' || e.key === 'k') { e.preventDefault(); toggle(); }
-      else if (e.key === 'ArrowLeft') skip(-10);
+      if (e.key === ' ' || e.key === 'k') {
+        if (e.target.isContentEditable || e.target.closest?.('button, input, select, textarea, a[href], summary, [role="button"], [role="slider"], [role="switch"]')) return;
+        e.preventDefault();
+        toggle();
+        return;
+      }
+      if (e.target.tagName === 'INPUT') return;
+      if (e.key === 'ArrowLeft') skip(-10);
       else if (e.key === 'ArrowRight') skip(10);
       else if (e.key === 'Escape') close();
     };

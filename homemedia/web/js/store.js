@@ -4,10 +4,16 @@ import { useEffect, useState } from '../vendor/preact-htm.js';
 const listeners = new Set();
 export const state = {
   me: null,          // body of GET /api/me, or null when not logged in
+  sessionGeneration: 0,
+  savingSettings: false,
   toasts: [],        // [{id, text, tone}]
 };
 function emit() { for (const fn of listeners) fn(); }
 export function setState(patch) { Object.assign(state, patch); emit(); }
+
+export function setSession(me) {
+  setState({ me, sessionGeneration: state.sessionGeneration + 1, savingSettings: false });
+}
 
 /** Re-render a component whenever shared state changes. */
 export function useStore() {
@@ -52,17 +58,28 @@ export function profileStillFresh(id) {
 }
 
 // ---- Navigation (address looks like  /#/library?genre=Comedy) ---------------
+const pendingReplacements = [];
 export function go(path, { replace = false } = {}) {
   const hash = '#' + path;
-  if (replace) location.replace(hash);
-  else location.hash = hash;
+  const oldURL = location.href;
+  const newURL = new URL(hash, oldURL).href;
+  if (oldURL === newURL) return;
+  if (replace) {
+    pendingReplacements.push({ oldURL, newURL });
+    location.replace(hash);
+  } else location.hash = hash;
 }
 // A rough record of the screens visited in this tab, so Back knows whether
 // there is an app screen to return to.
 const visited = [location.hash];
-window.addEventListener('hashchange', () => {
-  if (visited.length > 1 && visited[visited.length - 2] === location.hash) visited.pop();
-  else visited.push(location.hash);
+window.addEventListener('hashchange', ({ oldURL, newURL }) => {
+  const hash = new URL(newURL).hash;
+  const pending = pendingReplacements[0];
+  if (pending && pending.oldURL === oldURL && pending.newURL === newURL) {
+    pendingReplacements.shift();
+    visited[visited.length - 1] = hash;
+  } else if (visited.length > 1 && visited[visited.length - 2] === hash) visited.pop();
+  else visited.push(hash);
 });
 export function canGoBack() { return visited.length > 1; }
 /** Go back if there is somewhere in the app to go back to, else to `fallback`. */

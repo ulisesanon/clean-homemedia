@@ -26,13 +26,23 @@ export function HomeScreen() {
   if (isEmpty) return html`<main class="screen">${header}<${EmptyLibrary} /></main>`;
 
   async function remove(item) {
-    const before = data;
-    setData({ ...data, rows: data.rows.map((r) => r.key === 'continue' ? { ...r, items: r.items.filter((i) => i.id !== item.id) } : r) });
+    const order = rows.continue.items;
+    const updateItems = (update) => setData((current) => ({
+      ...current,
+      rows: current.rows.map((r) => r.key === 'continue' ? { ...r, items: update(r.items) } : r),
+    }));
+    updateItems((items) => items.filter((i) => i.id !== item.id));
     try {
       await api.removeContinue(item.id);
       toast('Removed from Continue watching');
     } catch (err) {
-      setData(before);
+      updateItems((items) => {
+        if (items.some((i) => i.id === item.id)) return items;
+        const after = order.slice(order.findIndex((i) => i.id === item.id) + 1);
+        const index = items.findIndex((i) => after.some((next) => next.id === i.id));
+        if (index < 0) return [...items, item];
+        return [...items.slice(0, index), item, ...items.slice(index)];
+      });
       toast(err.offline ? 'Can’t reach homemedia. Try again in a moment.' : err.message, 'error');
     }
   }

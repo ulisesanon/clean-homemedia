@@ -1,7 +1,7 @@
 // Profile and settings.
 import { html, useState } from '../../vendor/preact-htm.js';
 import { api, forget } from '../api.js';
-import { applySettings, go, setState, toast, useStore } from '../store.js';
+import { applySettings, go, setSession, setState, state, toast, useStore } from '../store.js';
 import { signedOut } from '../hooks.js';
 import { Avatar, PinPad, Segmented, Toggle } from '../ui.js';
 
@@ -10,7 +10,7 @@ const CELLULAR = [{ value: 'saver', label: 'Data saver' }, { value: 'auto', labe
 const CAPTION_STYLES = [{ value: 'default', label: 'Default' }, { value: 'large', label: 'Large' }, { value: 'high_contrast', label: 'High contrast' }];
 
 export function ProfileScreen() {
-  const { me } = useStore();
+  const { me, savingSettings, sessionGeneration } = useStore();
   const [pinOpen, setPinOpen] = useState(false);
   const [pinError, setPinError] = useState('');
   const [pinBusy, setPinBusy] = useState(false);
@@ -20,17 +20,22 @@ export function ProfileScreen() {
 
   // Change a setting straight away, undo it if the server says no.
   async function set(key, value) {
-    const before = settings;
-    const next = { ...settings, [key]: value };
-    setState({ me: { ...me, settings: next } });
+    if (state.sessionGeneration !== sessionGeneration || state.savingSettings) return;
+    const current = state.me;
+    const before = current.settings;
+    const next = { ...before, [key]: value };
+    setState({ me: { ...current, settings: next }, savingSettings: true });
     applySettings(next);
     try {
       await api.saveSettings({ [key]: value });
     } catch (err) {
+      if (state.sessionGeneration !== sessionGeneration) return;
       if (err.status === 401) return signedOut();
-      setState({ me: { ...me, settings: before } });
+      setState({ me: current });
       applySettings(before);
       toast(err.offline ? 'Can’t reach homemedia, so that change wasn’t saved.' : err.message, 'error');
+    } finally {
+      if (state.sessionGeneration === sessionGeneration) setState({ savingSettings: false });
     }
   }
 
@@ -39,8 +44,10 @@ export function ProfileScreen() {
     setPinError('');
     try {
       await api.switchProfile(pin);
+      if (state.sessionGeneration !== sessionGeneration) return;
       setPinOpen(false);
       forget();
+      setSession(null);
       go('/who');
     } catch (err) {
       if (err.status === 429) setPinError('Too many tries. Wait a few minutes, then try again.');
@@ -60,32 +67,32 @@ export function ProfileScreen() {
 
     <h2 class="section-label">Playback</h2>
     <div class="settings-group">
-      <${Toggle} label="Autoplay next episode" sub="Starts the next one after a short countdown" checked=${settings.autoplay} onChange=${(v) => set('autoplay', v)} />
-      <${Toggle} label="Skip intros automatically" sub="When a show’s intro is known" checked=${settings.auto_skip_intro} onChange=${(v) => set('auto_skip_intro', v)} />
+      <${Toggle} label="Autoplay next episode" sub="Starts the next one after a short countdown" checked=${settings.autoplay} disabled=${savingSettings} onChange=${(v) => set('autoplay', v)} />
+      <${Toggle} label="Skip intros automatically" sub="When a show’s intro is known" checked=${settings.auto_skip_intro} disabled=${savingSettings} onChange=${(v) => set('auto_skip_intro', v)} />
       <div class="setting column">
         <span class="setting-text"><span class="setting-label">Quality on cellular</span><span class="setting-sub">Data saver uses less of your plan</span></span>
-        <${Segmented} label="Quality on cellular" options=${CELLULAR} value=${settings.cellular_quality || 'auto'} onChange=${(v) => set('cellular_quality', v)} class="segmented-dark" />
+        <${Segmented} label="Quality on cellular" options=${CELLULAR} value=${settings.cellular_quality || 'auto'} disabled=${savingSettings} onChange=${(v) => set('cellular_quality', v)} class="segmented-dark" />
       </div>
     </div>
 
     <h2 class="section-label">Captions & accessibility</h2>
     <div class="settings-group">
-      <${Toggle} label="Captions" sub="Show captions when a video has them" checked=${settings.captions} onChange=${(v) => set('captions', v)} />
+      <${Toggle} label="Captions" sub="Show captions when a video has them" checked=${settings.captions} disabled=${savingSettings} onChange=${(v) => set('captions', v)} />
       <div class="setting column">
         <span class="setting-text"><span class="setting-label">Caption style</span></span>
         <div class=${'caption-preview ' + ({ large: 'cap-large', high_contrast: 'cap-contrast' }[settings.caption_style] || '')} aria-hidden="true">
           <span class="caption-sample">This is how captions look.</span>
         </div>
-        <${Segmented} label="Caption style" options=${CAPTION_STYLES} value=${settings.caption_style || 'default'} onChange=${(v) => set('caption_style', v)} class="segmented-dark" />
+        <${Segmented} label="Caption style" options=${CAPTION_STYLES} value=${settings.caption_style || 'default'} disabled=${savingSettings} onChange=${(v) => set('caption_style', v)} class="segmented-dark" />
       </div>
-      <${Toggle} label="Audio descriptions" sub="Use the described audio track when there is one" checked=${settings.audio_descriptions} onChange=${(v) => set('audio_descriptions', v)} />
-      <${Toggle} label="Larger text" sub="Makes text across the app bigger" checked=${settings.larger_text} onChange=${(v) => set('larger_text', v)} />
-      <${Toggle} label="Reduce motion" sub="Turns off animations" checked=${settings.reduce_motion} onChange=${(v) => set('reduce_motion', v)} />
+      <${Toggle} label="Audio descriptions" sub="Use the described audio track when there is one" checked=${settings.audio_descriptions} disabled=${savingSettings} onChange=${(v) => set('audio_descriptions', v)} />
+      <${Toggle} label="Larger text" sub="Makes text across the app bigger" checked=${settings.larger_text} disabled=${savingSettings} onChange=${(v) => set('larger_text', v)} />
+      <${Toggle} label="Reduce motion" sub="Turns off animations" checked=${settings.reduce_motion} disabled=${savingSettings} onChange=${(v) => set('reduce_motion', v)} />
     </div>
 
     ${kids ? null : html`<h2 class="section-label">Notifications</h2>
     <div class="settings-group">
-      <${Toggle} label="Request updates" sub="Shown in the app" checked=${settings.request_alerts} onChange=${(v) => set('request_alerts', v)} />
+      <${Toggle} label="Request updates" sub="Shown in the app" checked=${settings.request_alerts} disabled=${savingSettings} onChange=${(v) => set('request_alerts', v)} />
     </div>`}
 
     <div class="settings-group note">

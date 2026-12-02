@@ -3,7 +3,7 @@
 /** 9180 → "2h 33m"; 660 → "11 min" */
 export function runtime(seconds) {
   if (!seconds) return '';
-  const m = Math.round(seconds / 60);
+  const m = Math.max(1, Math.round(seconds / 60));
   if (m < 60) return `${m} min`;
   const h = Math.floor(m / 60), r = m % 60;
   return r ? `${h}h ${r}m` : `${h}h`;

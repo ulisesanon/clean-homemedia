@@ -1,5 +1,5 @@
 // Library: All / Movies / Shows, one genre at a time, sort, poster grid.
-import { html, useEffect, useRef, useState } from '../../vendor/preact-htm.js';
+import { html, useEffect, useLayoutEffect, useRef, useState } from '../../vendor/preact-htm.js';
 import { api, cached } from '../api.js';
 import { useLoad, useScrollMemory } from '../hooks.js';
 import { go } from '../store.js';
@@ -16,9 +16,14 @@ export function LibraryScreen({ query }) {
   const genre = query.get('genre') || '';
   const params = { type, genre, sort, offset: 0, limit: PAGE };
   const key = api.libraryPath(params);
+  return html`<${LibraryResults} key=${key} cacheKey=${key} params=${params} />`;
+}
 
-  const { data, error, reload, setData } = useLoad(key, () => api.library(params));
-  useScrollMemory(key, !!data);
+function LibraryResults({ cacheKey, params }) {
+  const { type, sort, genre } = params;
+
+  const { data, error, reload, setData } = useLoad(cacheKey, () => api.library(params));
+  useScrollMemory(cacheKey, !!data);
 
   // Genre list comes from the Home response.
   const [genres, setGenres] = useState(() => (cached('/home') || {}).genres || []);
@@ -32,23 +37,42 @@ export function LibraryScreen({ query }) {
   };
 
   // Load more posters when the end of the grid scrolls into view.
-  const [loadingMore, setLoadingMore] = useState(false);
+  const [pageStatus, setPageStatus] = useState('idle');
+  const pending = useRef(false);
+  const activeKey = useRef(cacheKey);
+  useLayoutEffect(() => () => { activeKey.current = null; }, []);
   const sentinel = useRef(null);
   const hasMore = data && data.items.length < data.total;
+
+  async function loadMore() {
+    if (pending.current || activeKey.current !== cacheKey) return;
+    pending.current = true;
+    setPageStatus('loading');
+    const offset = data.items.length;
+    try {
+      const more = await api.library({ ...params, offset });
+      if (activeKey.current !== cacheKey) return;
+      setData((current) => ({ total: more.total, items: [...current.items, ...more.items] }));
+      setPageStatus('idle');
+    } catch {
+      if (activeKey.current === cacheKey) setPageStatus('error');
+    } finally {
+      pending.current = false;
+    }
+  }
+
   useEffect(() => {
-    if (!hasMore || !sentinel.current) return;
-    const io = new IntersectionObserver(async ([entry]) => {
-      if (!entry.isIntersecting || loadingMore) return;
-      setLoadingMore(true);
-      try {
-        const more = await api.library({ ...params, offset: data.items.length });
-        setData({ total: more.total, items: [...data.items, ...more.items] });
-      } catch { /* the user can scroll again to retry */ }
-      setLoadingMore(false);
+    if (!hasMore || !sentinel.current || pageStatus !== 'idle') return;
+    let observing = true;
+    const io = new IntersectionObserver(([entry]) => {
+      if (!observing || !entry.isIntersecting) return;
+      observing = false;
+      io.disconnect();
+      loadMore();
     }, { rootMargin: '600px' });
     io.observe(sentinel.current);
-    return () => io.disconnect();
-  }, [data, hasMore, loadingMore]);
+    return () => { observing = false; io.disconnect(); };
+  }, [data, hasMore, pageStatus]);
 
   return html`<main class="screen library">
     <div class="pad">
@@ -73,7 +97,10 @@ export function LibraryScreen({ query }) {
         : !data ? html`<${SkeletonGrid} />`
         : data.items.length === 0 ? html`<div class="empty-box">Nothing here yet. Try another genre or type.</div>`
         : html`<div class="grid">${data.items.map((it) => html`<${Poster} item=${it} key=${it.id} showBadge=${false} />`)}</div>`}
-      ${hasMore ? html`<div ref=${sentinel} class="grid-more" aria-hidden="true">${loadingMore ? html`<${SkeletonGrid} count=${3} />` : null}</div>` : null}
+      ${hasMore ? html`<div class="grid-more" ref=${sentinel}>
+        ${pageStatus === 'error' ? html`<button class="btn btn-outline" onClick=${loadMore}>Retry loading more</button>`
+          : pageStatus === 'loading' ? html`<${SkeletonGrid} count=${3} />` : null}
+      </div>` : null}
     </div>
   </main>`;
 }
