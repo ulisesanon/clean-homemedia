@@ -102,7 +102,7 @@ function Hub({ inProgress, recent, onRemove }) {
     </div>
     <div class="hscroll">
       ${show !== 'new' ? inProgress.map((it) => html`<${ContinueTile} item=${it} key=${it.id} onRemove=${onRemove}
-        onPlay=${() => playTitle(it.id, { title: it.title, subtitle: it.subtitle })} />`) : null}
+        onPlay=${() => playTitle(it.id, { title: it.title, subtitle: it.episode })} />`) : null}
       ${show === 'all' && inProgress.length && fresh.length ? html`<div class="hub-divider" aria-hidden="true"><span>New</span></div>` : null}
       ${show !== 'progress' ? fresh.map((it) => html`<${NewTile} item=${it} key=${'n' + it.id} />`) : null}
     </div>

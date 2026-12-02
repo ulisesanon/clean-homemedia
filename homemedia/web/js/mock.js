@@ -396,7 +396,8 @@ function home() {
       if (!f || !visible(f.title)) return null;
       const duration = f.episode ? f.episode.runtime : f.title.runtime;
       return { id, title_id: f.title.id, kind: f.episode ? 'episode' : 'movie', title: f.title.title,
-        subtitle: f.episode ? `S${f.season.number} E${f.episode.number} · ${f.episode.title}` : null,
+        // docs/API.md: episodes carry `show` and `episode` ("S1 E3 · Chords")
+        ...(f.episode ? { show: f.title.id, episode: `S${f.season.number} E${f.episode.number} · ${f.episode.title}` } : {}),
         year: f.title.year, art: { still: art(f.title, 'backdrop', 640) }, colors: { bg: f.title.colors.bg, fg: f.title.colors.fg },
         progress: { seconds, duration } };
     }).filter(Boolean);

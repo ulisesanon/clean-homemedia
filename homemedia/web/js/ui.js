@@ -108,7 +108,7 @@ export function ContinueTile({ item, onRemove, onPlay }) {
         <div class="bar"><div class="bar-fill" style=${`width:${percent(item.progress)}%`}></div></div>
       </div>
       <div class="tile-title">${item.title}</div>
-      <div class="tile-sub">${item.subtitle ? item.subtitle + ' · ' : ''}${left(item.progress)}</div>
+      <div class="tile-sub">${item.episode ? item.episode + ' · ' : ''}${left(item.progress)}</div>
     </button>
     <button class="tile-remove" onClick=${() => onRemove(item)} aria-label=${`Remove ${item.title} from Continue watching`}>
       <${Icon} name="close" size=${16} stroke=${2.4} />
