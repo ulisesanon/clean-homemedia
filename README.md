@@ -1,0 +1,59 @@
+# homemedia
+
+A self-hosted music and media server for an old laptop, built to work with the
+best existing iPhone apps instead of needing its own.
+
+- **Music:** speaks the [Subsonic / OpenSubsonic API](https://opensubsonic.netlify.app),
+  so it works with **Amperfy** (iPhone, with CarPlay and offline downloads),
+  play:Sub, Narjo, Symfonium, Feishin and others.
+- **Video:** coming next, served to **Infuse**.
+
+👉 **New here? Follow the [beginner setup guide](docs/SETUP.md).**
+
+## Status
+
+| Stage | What | Status |
+|---|---|---|
+| 1 | Music library: scan folders, read tags and cover art, SQLite | ✅ |
+| 2 | Subsonic API: browse, search, stream, cover art, playlists, favorites, play counts, transcoding over cellular | ✅ |
+| 3 | Video library: movies and shows, posters from TMDB, served to Infuse | ⏳ next |
+| 4 | Web app: browse and manage the library, upload from a browser | ⏳ |
+| 5 | Extras: lyrics, multiple users, synced "continue where I left off" | ⏳ |
+
+## How it works
+
+```
+homemedia/
+  config.py     settings from /etc/homemedia/config.toml
+  db.py         SQLite schema
+  scanner.py    walks the music folder, reads tags (mutagen), keeps the DB in sync
+  subsonic.py   the Subsonic API that phone apps talk to (/rest/*)
+  main.py       web server, status page, background rescans
+install.sh      one-shot installer for Ubuntu/Debian (systemd service, Samba share)
+```
+
+- IDs are derived from file paths and tag names, so they **stay the same across
+  rescans**. Phone apps rely on this for offline downloads and playlists.
+- Streaming serves the original file, with seeking support. When an app asks for
+  a lower bitrate (for example on cellular), ffmpeg converts it on the fly.
+
+## Development
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+.venv/bin/pytest            # needs ffmpeg installed
+```
+
+Run locally with a config file:
+
+```toml
+# dev.toml
+music_dir = "~/Music"
+data_dir = "./data"
+username = "me"
+password = "pw"
+```
+
+```bash
+HOMEMEDIA_CONFIG=dev.toml .venv/bin/python -m homemedia
+```
