@@ -2,17 +2,22 @@
 // "Can't reach homemedia") even when the server is unreachable.
 // Always tries the network first, so updates show up straight away.
 // Never stores anything from /api (your library, videos, logins).
-const CACHE = 'homemedia-shell-v2';
+const PREFIX = 'homemedia-shell-';
+const CACHE = PREFIX + 'v3';
 const SHELL = [
   './', 'index.html', 'theme.css', 'app.css', 'manifest.webmanifest',
   'vendor/preact-htm.js',
   'js/app.js', 'js/api.js', 'js/store.js', 'js/hooks.js', 'js/ui.js', 'js/format.js',
   'js/screens/who.js', 'js/screens/home.js', 'js/screens/library.js', 'js/screens/title.js',
-  'js/screens/player.js', 'js/screens/profile.js',
+  'js/screens/player.js', 'js/screens/profile.js', 'js/mock.js',
   'fonts/inter-latin-400-normal.woff2', 'fonts/inter-latin-500-normal.woff2',
   'fonts/inter-latin-600-normal.woff2', 'fonts/space-grotesk-latin-700-normal.woff2',
   'icons/icon.svg', 'icons/apple-touch-icon.png',
 ];
+
+// Only these exact files are ever stored or served from the copy: never
+// another page on the server (such as the logged-in status page).
+const SHELL_URLS = new Set(SHELL.map((p) => new URL(p, self.registration.scope).href));
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -20,14 +25,15 @@ self.addEventListener('install', (e) => {
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys()
-    .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+    // Remove only homemedia's own older copies, never other caches on the site.
+    .then((keys) => Promise.all(keys.filter((k) => k.startsWith(PREFIX) && k !== CACHE).map((k) => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.origin !== location.origin) return;
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/demo/') || e.request.headers.has('range')) return;
+  if (e.request.method !== 'GET' || e.request.headers.has('range')) return;
+  if (!SHELL_URLS.has(url.origin + url.pathname)) return; // not one of the app's own files: leave it alone
   e.respondWith(
     fetch(e.request)
       .then((res) => {
@@ -35,6 +41,6 @@ self.addEventListener('fetch', (e) => {
         return res;
       })
       .catch(() => caches.match(e.request, { ignoreSearch: true })
-        .then((hit) => hit || (e.request.mode === 'navigate' ? caches.match('index.html') : Response.error()))),
+        .then((hit) => hit || Response.error())),
   );
 });

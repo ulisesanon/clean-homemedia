@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from '../vendor/preact-htm.js';
-import { cached } from './api.js';
+import { cached, forget } from './api.js';
 import { go, setSession, forgetProfile } from './store.js';
 
 /**
@@ -33,6 +33,7 @@ export function useLoad(cacheKey, fetcher, deps = [cacheKey]) {
 
 /** The session ended (expired or logged out elsewhere): back to the picker. */
 export function signedOut() {
+  forget();
   forgetProfile();
   setSession(null);
   go('/who', { replace: true });

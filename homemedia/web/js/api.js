@@ -62,13 +62,16 @@ async function request(method, path, body, { keepalive = false } = {}) {
 
 // ---- Small cache so going Back shows the last screen instantly --------------
 const cache = new Map();
+let cacheEpoch = 0; // goes up on a full clear (e.g. a new login), so late answers can't refill it
 export function cached(key) { return cache.get(key); }
 export function forget(prefix = '') {
+  if (!prefix) cacheEpoch++;
   for (const k of [...cache.keys()]) if (k.startsWith(prefix)) cache.delete(k);
 }
 async function get(path) {
+  const epoch = cacheEpoch;
   const data = await request('GET', path);
-  cache.set(path, data);
+  if (epoch === cacheEpoch) cache.set(path, data); // ignore answers that started before a login change
   return data;
 }
 
