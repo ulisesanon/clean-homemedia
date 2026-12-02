@@ -154,6 +154,9 @@ Laid out like a cinema "title card" (owner's reference, Dec 2026):
 - **About** below the episodes: on iPad/desktop three columns (poster, Credits,
   Technical); on phone Credits then Technical stacked (the artwork is already at
   the top). Credits: "Directed by" and "Starring" names (→ person page, stage 3).
+- **Admins only:** a "Rating" pull-down (Automatic / Family / Teen / Adult /
+  Not rated) with a note on where the rating came from, so your own videos can
+  be shown on the Kids profile (`PUT`/`DELETE /api/admin/titles/{id}/rating`).
   Technical: Video (4K (2160p) · HDR10 · HEVC), Audio (DTS-HD MA · 5.1), File
   (MKV · 18.4 GB). Lines without data are left out; no data, no block.
 

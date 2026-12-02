@@ -4,7 +4,7 @@
 // −10 s / play / +10 s, the timeline, and an "Up next" card at the credits.
 import { html, useEffect, useRef, useState } from '../../vendor/preact-htm.js';
 import { api, forget } from '../api.js';
-import { back, go, useStore, sessionChangedElsewhere } from '../store.js';
+import { back, go, toast, useStore, sessionChangedElsewhere } from '../store.js';
 import { clock, runtime } from '../format.js';
 import { Art, Icon, Problem } from '../ui.js';
 
@@ -67,18 +67,30 @@ export function PlayerScreen({ id }) {
   const [upNext, setUpNext] = useState({ dismissed: false, left: COUNTDOWN });
   const hideTimer = useRef(null);
 
+  // Playback ticket: proves progress belongs to the profile that started this
+  // video. Each save returns a fresh one. If the server says the profile has
+  // changed, stop saving for this player (nothing would be saved anyway).
+  const ticket = useRef(null);
+  const stopSaving = useRef(false);
   const load = () => {
     setError(null);
-    api.play(id).then(setInfo, setError);
+    api.play(id).then((d) => { ticket.current = d.ticket || null; stopSaving.current = false; setInfo(d); }, setError);
   };
   useEffect(load, [id]);
 
   // Save progress (every ~10 s while playing, on pause and when leaving).
   const save = (keepalive = false) => {
     const v = video.current;
-    if (!v || !v.duration || !isFinite(v.duration) || sessionChangedElsewhere) return;
+    if (!v || !v.duration || !isFinite(v.duration) || sessionChangedElsewhere || stopSaving.current) return;
     lastSaved.current = v.currentTime;
-    api.progress(id, v.currentTime, v.duration, { keepalive }).then(() => forget('/home'), () => {});
+    api.progress(id, v.currentTime, v.duration, ticket.current, { keepalive }).then(
+      (res) => { if (res && res.ticket) ticket.current = res.ticket; forget('/home'); },
+      (err) => {
+        if (err.code !== 'profile_changed' || stopSaving.current) return;
+        stopSaving.current = true;
+        toast('Switched profile, so progress for this video isn’t being saved', 'info');
+      },
+    );
   };
   useEffect(() => {
     const onHide = () => { if (document.visibilityState === 'hidden') save(true); };

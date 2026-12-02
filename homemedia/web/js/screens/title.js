@@ -3,7 +3,7 @@
 import { html, useEffect, useRef, useState } from '../../vendor/preact-htm.js';
 import { api, forget } from '../api.js';
 import { useLoad } from '../hooks.js';
-import { back, toast } from '../store.js';
+import { back, toast, useStore } from '../store.js';
 import { bytes, left, percent, plural, rating, resolutionLabel, runtime } from '../format.js';
 import { Art, BackButton, Chip, Icon, PosterArt, Problem, genreHref } from '../ui.js';
 import { playTitle } from './player.js';
@@ -150,12 +150,14 @@ function TitleView({ t, setData }) {
     ${isShow ? html`<${Episodes} t=${t} nextId=${next && next.episode.id}
         onPlay=${(s, e) => play(e.id, `${epCode(s, e)} · ${e.title}`, !!e.watched)} />` : null}
 
-    <${About} t=${t} />
+    <${About} t=${t} setData=${setData} />
   </main>`;
 }
 
 /** Poster, credits and the technical spec sheet, side by side on wide screens. */
-function About({ t }) {
+function About({ t, setData }) {
+  const { me } = useStore();
+  const isAdmin = !!(me && me.profile.kind === 'admin');
   const directors = t.directors || [], cast = t.cast || [];
   const tech = t.tech;
   const rows = tech ? [
@@ -163,7 +165,7 @@ function About({ t }) {
     ['Audio', [tech.audio_codec, tech.audio_channels].filter(Boolean).join(' · ')],
     ['File', [tech.container, bytes(tech.size)].filter(Boolean).join(' · ')],
   ].filter(([, v]) => v) : [];
-  if (!directors.length && !cast.length && !rows.length) return null;
+  if (!directors.length && !cast.length && !rows.length && !isAdmin) return null;
   const names = (list) => html`<span class="credit-names">${list.map((p) => html`<span class="name-chip">${p.name}</span>`)}</span>`;
   return html`<section class="pad about" aria-label="About this title">
     <div class="about-poster" aria-hidden="true"><${PosterArt} item=${t} /></div>
@@ -178,7 +180,61 @@ function About({ t }) {
       <h2 class="about-head">Technical</h2>
       <dl class="list-group spec-sheet num">${rows.map(([k, v]) => html`<div class="credit-line"><dt class="credit-label">${k}</dt><dd>${v}</dd></div>`)}</dl>
     </div>` : null}
+    ${isAdmin ? html`<${AdminRating} t=${t} setData=${setData} />` : null}
   </section>`;
+}
+
+// Admin only: set the rating by hand (e.g. so your own videos show on the Kids
+// profile), or go back to automatic (Family folder, then TMDB). docs/API.md, Admin.
+const RATING_CHOICES = [
+  { value: 'auto', label: 'Automatic' },
+  { value: 'family', label: 'Family' },
+  { value: 'teen', label: 'Teen' },
+  { value: 'adult', label: 'Adult' },
+  { value: 'none', label: 'Not rated' },
+];
+const SOURCE_TEXT = {
+  admin: 'Set by you.',
+  folder: 'From the Family folder it’s in.',
+  tmdb: 'From TMDB.',
+};
+function AdminRating({ t, setData }) {
+  const [busy, setBusy] = useState(false);
+  const value = t.rating_source === 'admin' ? (t.rating || 'none') : 'auto';
+  const chosen = RATING_CHOICES.find((o) => o.value === value) || RATING_CHOICES[0];
+  const note = t.rating_source === 'admin' || t.rating_source === 'folder' || t.rating_source === 'tmdb'
+    ? SOURCE_TEXT[t.rating_source] : 'Not known, so hidden from Kids.';
+  async function change(next) {
+    if (next === value || busy) return;
+    setBusy(true);
+    try {
+      const res = await api.setRating(t.id, next === 'none' ? null : next);
+      setData((cur) => ({ ...cur, rating: res.rating, rating_source: res.rating_source }));
+      forget('/home'); forget('/library');
+      const label = RATING_CHOICES.find((o) => o.value === next).label;
+      toast(next === 'auto' ? 'Rating set back to automatic' : `Rating set to ${label}`);
+    } catch (err) {
+      toast(err.offline ? 'Can’t reach homemedia, so the rating wasn’t changed.' : err.message, 'error');
+    } finally { setBusy(false); }
+  }
+  return html`<div class="about-block">
+    <h2 class="about-head">Rating <span class="muted">· admin only</span></h2>
+    <div class="list-group">
+      <div class="credit-line rating-line">
+        <span class="credit-label">Rating</span>
+        <span class="rating-control">
+          <label class=${'filter-select ' + (value !== 'auto' ? 'is-set' : '')} aria-busy=${busy ? 'true' : undefined}>
+            <span class="filter-value">${chosen.label}${value === 'auto' && t.rating ? ` (${rating(t.rating)})` : ''}</span>
+            <${Icon} name="chevronDown" size=${14} stroke=${2.2} />
+            <select aria-label="Rating" value=${value} disabled=${busy} onChange=${(e) => change(e.currentTarget.value)}>
+              ${RATING_CHOICES.map((o) => html`<option value=${o.value}>${o.label}</option>`)}
+            </select>
+          </label>
+          <span class="rating-note muted">${note} Only Family titles show on the Kids profile.</span>
+        </span>
+      </div>
+    </div>
+  </div>`;
 }
 
 function Episodes({ t, nextId, onPlay }) {

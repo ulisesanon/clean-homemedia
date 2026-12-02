@@ -108,6 +108,13 @@ export const api = {
   setWatched: (id, on) => request(on ? 'PUT' : 'DELETE', `/watched/${enc(id)}`),
 
   play: (id) => request('GET', `/play/${enc(id)}`),
-  progress: (id, seconds, duration, opts) =>
-    request('POST', '/progress', { id, seconds: Math.round(seconds), duration: Math.round(duration) }, opts),
+  // `ticket` comes from GET /play and is renewed by every save (docs/API.md, "Playback ticket").
+  progress: (id, seconds, duration, ticket, opts) =>
+    request('POST', '/progress', { id, seconds: Math.round(seconds), duration: Math.round(duration), ticket }, opts),
+
+  // Admin: set a title's rating by hand ('family' | 'teen' | 'adult' | null = not rated),
+  // or 'auto' to go back to automatic (Family folder, then TMDB).
+  setRating: (id, value) => (value === 'auto'
+    ? request('DELETE', `/admin/titles/${enc(id)}/rating`)
+    : request('PUT', `/admin/titles/${enc(id)}/rating`, { rating: value })),
 };

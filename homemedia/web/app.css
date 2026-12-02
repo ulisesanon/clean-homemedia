@@ -536,6 +536,10 @@ button.avatar:active { opacity: 0.7; }
 .credit-line { position: relative; display: grid; grid-template-columns: 104px minmax(0, 1fr); align-items: baseline; gap: var(--space-3); padding: var(--space-3) var(--space-4); font-size: var(--fs-md); margin: 0; min-height: var(--tap); }
 .credit-line + .credit-line::before { content: ""; position: absolute; top: 0; left: var(--space-4); right: 0; border-top: var(--hairline) solid var(--line-on-art); }
 .credit-label { font-size: var(--fs-md); color: var(--muted); }
+.rating-line { align-items: center; }
+.rating-control { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
+.rating-note { font-size: var(--fs-sm); line-height: var(--lh-text); }
+.filter-select[aria-busy="true"] { opacity: 0.6; cursor: progress; }
 .credit-names { display: block; }
 .name-chip { color: var(--text); }
 .name-chip + .name-chip::before { content: ", "; color: var(--muted); }

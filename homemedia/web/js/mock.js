@@ -42,7 +42,7 @@ const TITLES = [
   T('vi3c4d', 'movie', 'Charade', 1963, 113, 'teen', ['Thriller', 'Romance', 'Comedy'], '#B84A62', '#FBEFF2', '#2A1419',
     'After her husband is murdered, a woman in Paris is pursued by men who want the fortune he stole — and by a charming stranger whose name keeps changing.',
     { directors: ['Stanley Donen'], cast: ['Cary Grant', 'Audrey Hepburn', 'Walter Matthau'], art: true, added: 6 }),
-  T('vi5e6f', 'movie', 'Night of the Living Dead', 1968, 96, 'mature', ['Horror'], '#2B2D31', '#E8E3D9', '#17181B',
+  T('vi5e6f', 'movie', 'Night of the Living Dead', 1968, 96, 'adult', ['Horror'], '#2B2D31', '#E8E3D9', '#17181B',
     'Strangers barricade themselves in a farmhouse in rural Pennsylvania as the dead begin to rise.',
     { directors: ['George A. Romero'], cast: ['Duane Jones', 'Judith O’Dea'], added: 7 }),
   T('vi7g8h', 'movie', 'The General', 1926, 78, 'family', ['Comedy', 'Action'], '#8C3B2E', '#F6E7D8', '#24130F',
@@ -123,7 +123,7 @@ const ARCHIVE_SIZE = 2400;
   const COL = [['#C9A227', '#1B1608', '#2A2617'], ['#B84A62', '#FBEFF2', '#2A1419'], ['#2F4A6D', '#E9EEF5', '#141C27'], ['#5F7F6B', '#F1F5EF', '#18201B'],
     ['#8C3B2E', '#F6E7D8', '#24130F'], ['#46505E', '#ECEFF3', '#191C21'], ['#D7C49E', '#2B2416', '#221E15'], ['#1F6F78', '#E6F6F7', '#11272A']];
   const RES = ['2160p', '1080p', '1080p', '1080p', '720p', '480p'];
-  const RAT = ['family', 'teen', 'teen', 'mature'];
+  const RAT = ['family', 'teen', 'teen', 'adult'];
   let seed = 7;
   const rnd = (n) => { seed = (seed * 16807) % 2147483647; return seed % n; };
   for (let i = 0; i < ARCHIVE_SIZE; i++) {
@@ -170,7 +170,15 @@ const me = () => PROFILES.find((p) => p.id === S.session);
 const list = (bag) => (bag[S.session] ||= []);
 const prog = () => (S.progress[S.session] ||= {});
 const isKids = () => me() && me().kind === 'kids';
-const visible = (t) => !isKids() || t.rating === 'family';
+// Rating as the server works it out: the admin's choice, then a Family
+// folder, then TMDB (docs/API.md). Home Videos stands in for a Family folder.
+function effRating(t) {
+  const o = (S.ratings || {})[t.id];
+  if (o) return { rating: o.rating, rating_source: 'admin' };
+  if (t.id === 'sh9e8f') return { rating: 'family', rating_source: 'folder' };
+  return { rating: t.rating || null, rating_source: t.rating ? 'tmdb' : null };
+}
+const visible = (t) => !isKids() || effRating(t).rating === 'family';
 
 function art(t, kind, w) {
   if (!t.art) return null;
@@ -199,7 +207,8 @@ function posterItem(t) {
 function details(t) {
   const out = {
     id: t.id, kind: t.kind, title: t.title, year: t.year, runtime: t.kind === 'movie' ? t.runtime : null,
-    rating: t.rating, genres: t.genres, overview: t.overview,
+    rating: effRating(t).rating, ...(me().kind === 'admin' ? { rating_source: effRating(t).rating_source } : {}),
+    genres: t.genres, overview: t.overview,
     directors: (t.directors || []).map((name, i) => ({ name, person: `pe${t.id}${i}` })),
     cast: (t.cast || []).map((name, i) => ({ name, person: `pc${t.id}${i}` })),
     art: { backdrop: art(t, 'backdrop', 1280), logo: art(t, 'logo', 600), poster: art(t, 'poster', 342) },
@@ -330,19 +339,45 @@ export async function handle(method, fullPath, body, mode) {
       : null;
     return json(200, { url: 'demo/sample.mp4', type: 'video/mp4', start_at: prog()[parts[1]] ? 8 : 0,
       captions: [{ label: 'English', lang: 'en', url: 'demo/sample.en.vtt' }, { label: 'Español', lang: 'es', url: 'demo/sample.en.vtt' /* demo reuses the English file */ }],
-      next, queue, credits_at: next ? 9 : null, ...(audio_tracks ? { audio_tracks } : {}) });
+      next, queue, credits_at: next ? 9 : null, ...(audio_tracks ? { audio_tracks } : {}),
+      ticket: newTicket(parts[1]) });
   }
 
   if (method === 'POST' && path === '/progress') {
-    const { id, seconds, duration } = body;
-    if (duration && seconds / duration >= 0.95) { delete prog()[id]; list(S.watched).push(id); }
+    const { id, seconds, duration, ticket } = body;
+    // Playback ticket: must belong to this profile and this video, or nothing is saved.
+    if (!ticket || !String(ticket).startsWith(`${S.session}.${id}.`)) {
+      return fail(409, 'profile_changed', 'Progress wasn’t saved: the profile changed since this video started.');
+    }
+    let watched = false;
+    if (duration && seconds / duration >= 0.95) { delete prog()[id]; list(S.watched).push(id); watched = true; }
     else prog()[id] = seconds;
+    S.hidden[S.session] = (S.hidden[S.session] || []).filter((x) => x !== id); // saving puts it back in Continue watching
     persist();
-    return json(204, null);
+    return json(200, { watched, ticket: newTicket(id) });
+  }
+
+  // Admin: set or clear a title's rating by hand.
+  if ((method === 'PUT' || method === 'DELETE') && parts[0] === 'admin' && parts[1] === 'titles' && parts[3] === 'rating') {
+    if (me().kind !== 'admin') return fail(403, 'admin_only', 'Only an admin can do that.');
+    const t = byId.get(parts[2]);
+    if (!t) return fail(404, 'not_found', 'That title isn’t in the library.');
+    S.ratings ||= {};
+    if (method === 'DELETE') delete S.ratings[t.id];
+    else {
+      const r = body && body.rating;
+      if (![null, 'family', 'teen', 'adult'].includes(r)) return fail(400, 'bad_request', 'Unknown rating.');
+      S.ratings[t.id] = { rating: r };
+    }
+    persist();
+    return json(200, { id: t.id, ...effRating(t) });
   }
 
   return fail(404, 'not_found', 'Not found.');
 }
+
+let ticketSeq = 0;
+function newTicket(id) { return `${S.session}.${id}.${Date.now()}-${++ticketSeq}`; }
 
 function meBody() {
   const p = me();

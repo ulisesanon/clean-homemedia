@@ -31,7 +31,7 @@ export function percent(progress) {
   return Math.max(0, Math.min(100, (progress.seconds / progress.duration) * 100));
 }
 
-const RATINGS = { family: 'Family', teen: 'Teen', mature: 'Mature' };
+const RATINGS = { family: 'Family', teen: 'Teen', adult: 'Adult', mature: 'Adult' };
 export function rating(r) { return RATINGS[r] || (r ? r[0].toUpperCase() + r.slice(1) : ''); }
 
 export function initial(name) { return (name || '?').trim().charAt(0).toUpperCase(); }
