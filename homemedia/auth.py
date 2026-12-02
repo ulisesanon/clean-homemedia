@@ -233,6 +233,41 @@ def household_pin_hash(conn) -> str | None:
     return row["value"] if row else None
 
 
+# ---------------------------------------------------------------- playback tickets
+#
+# GET /api/play hands out a ticket tied to the profile and the video; progress
+# saves must bring it back. If someone switches profile while a video is still
+# playing, the old player's saves no longer match the session and are refused,
+# so watch progress can't land on the wrong profile.
+
+TICKET_HOURS = 6
+
+
+def _ticket_secret(conn) -> bytes:
+    conn.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES ('ticket_secret', ?)",
+                 (secrets.token_hex(32),))
+    conn.commit()
+    return conn.execute("SELECT value FROM app_settings WHERE key = 'ticket_secret'").fetchone()[0].encode()
+
+
+def _ticket_sig(conn, pid: str, vid: str, expires: int) -> str:
+    return hmac.new(_ticket_secret(conn), f"{pid}|{vid}|{expires}".encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def make_ticket(conn, pid: str, vid: str) -> str:
+    expires = int(time.time()) + TICKET_HOURS * 3600
+    return f"{expires}.{_ticket_sig(conn, pid, vid, expires)}"
+
+
+def ticket_ok(conn, ticket, pid: str, vid: str) -> bool:
+    if not isinstance(ticket, str) or ticket.count(".") != 1:
+        return False
+    expires, sig = ticket.split(".")
+    if not expires.isdigit() or int(expires) < time.time():
+        return False
+    return hmac.compare_digest(sig, _ticket_sig(conn, pid, vid, int(expires)))
+
+
 # ---------------------------------------------------------------- sessions
 
 def start_session(conn, pid: str) -> str:

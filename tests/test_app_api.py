@@ -1,6 +1,8 @@
 """TMDB details and artwork, Home/Library/title pages, kids filtering and playback."""
 
 import io
+import time
+import subprocess
 import sqlite3
 import urllib.error
 import urllib.request
@@ -226,10 +228,18 @@ def test_my_list_and_watched(vclient):
 
 # ---------------------------------------------------------------- playback
 
+def save(c, vid, seconds, duration):
+    """Save progress the way the app does: with the ticket from /api/play."""
+    ticket = c.get(f"/api/play/{vid}").json()["ticket"]
+    return c.post("/api/progress", json={"id": vid, "seconds": seconds, "duration": duration, "ticket": ticket},
+                  headers=H)
+
 def test_play_and_seek(vclient):
     login(vclient, "member")
     p = vclient.get(f"/api/play/{HEAT}").json()
+    ticket = p.pop("ticket")
     assert p == {"url": f"/api/stream/{HEAT}", "type": "video/mp4", "start_at": 0, "captions": [], "next": None}
+    assert isinstance(ticket, str) and ticket
     full = vclient.get(p["url"])
     assert full.status_code == 200 and full.headers["accept-ranges"] == "bytes"
     size = len(full.content)
@@ -263,8 +273,8 @@ def test_episode_play_has_next(vclient):
 
 def test_progress_continue_watching_and_watched(vclient):
     login(vclient, "member")
-    r = vclient.post("/api/progress", json={"id": HEAT, "seconds": 3600, "duration": 10200}, headers=H)
-    assert r.status_code == 200 and r.json() == {"watched": False}
+    r = save(vclient, HEAT, 3600, 10200)
+    assert r.status_code == 200 and r.json()["watched"] is False and r.json()["ticket"]
     assert vclient.get(f"/api/play/{HEAT}").json()["start_at"] == 3600
     rows = {r["key"]: r for r in vclient.get("/api/home").json()["rows"]}
     item = rows["continue"]["items"][0]
@@ -272,7 +282,7 @@ def test_progress_continue_watching_and_watched(vclient):
     assert item["progress"] == {"seconds": 3600, "duration": 10200, "label": "1h 50m left"}
     assert vclient.get(f"/api/titles/{HEAT}").json()["progress"]["seconds"] == 3600
 
-    vclient.post("/api/progress", json={"id": EP1, "seconds": 30, "duration": 60}, headers=H)
+    save(vclient, EP1, 30, 60)
     items = {r["key"]: r for r in vclient.get("/api/home").json()["rows"]}["continue"]["items"]
     assert items[0]["id"] == EP1 and items[0]["kind"] == "episode" and items[0]["episode"] == "S1 E1 · Pilot"
     assert items[0]["progress"]["label"] == "1 min left"
@@ -284,8 +294,8 @@ def test_progress_continue_watching_and_watched(vclient):
     assert [i["id"] for i in items] == [HEAT]
 
     # 95% counts as watched.
-    r = vclient.post("/api/progress", json={"id": HEAT, "seconds": 9700, "duration": 10200}, headers=H)
-    assert r.json() == {"watched": True}
+    r = save(vclient, HEAT, 9700, 10200)
+    assert r.json()["watched"] is True
     assert "continue" not in {r["key"] for r in vclient.get("/api/home").json()["rows"]}
     d = vclient.get(f"/api/titles/{HEAT}").json()
     assert d["watched"] is True and vclient.get(f"/api/play/{HEAT}").json()["start_at"] == 0
@@ -299,7 +309,7 @@ def test_progress_continue_watching_and_watched(vclient):
 
 def test_progress_is_per_profile(vclient):
     login(vclient, "member")
-    vclient.post("/api/progress", json={"id": HEAT, "seconds": 100, "duration": 1000}, headers=H)
+    save(vclient, HEAT, 100, 1000)
     login(vclient, "admin")
     assert vclient.get(f"/api/play/{HEAT}").json()["start_at"] == 0
 
@@ -311,19 +321,59 @@ def test_media_info(sample_mp4, monkeypatch):
     assert 3.5 < info["duration"] < 4.5
     assert media_info(mkv)["playable"] == 0
 
-    def fake(tag, audio="aac"):
+    def fake(tag, audio="aac", codec="hevc", pix="yuv420p"):
         return lambda path: {"format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2", "duration": "10"},
-                             "streams": [{"codec_type": "video", "codec_name": "hevc", "codec_tag_string": tag},
+                             "streams": [{"codec_type": "video", "codec_name": codec, "codec_tag_string": tag,
+                                          "pix_fmt": pix},
                                          {"codec_type": "audio", "codec_name": audio}]}
     from homemedia import videos
     monkeypatch.setattr(videos, "probe", fake("hvc1"))
     assert media_info(mp4)["playable"] == 1
+    monkeypatch.setattr(videos, "probe", fake("hvc1", pix="yuv420p10le"))  # 10-bit HEVC plays
+    assert media_info(mp4)["playable"] == 1
+    monkeypatch.setattr(videos, "probe", fake("hvc1", pix="yuv422p10le"))  # 4:2:2 HEVC doesn't
+    assert media_info(mp4)["playable"] == 0
     monkeypatch.setattr(videos, "probe", fake("hev1"))   # Safari can't play this tag
     assert media_info(mp4)["playable"] == 0
-    monkeypatch.setattr(videos, "probe", fake("hvc1", "dts"))
+    for audio in ("dts", "truehd", "opus", "flac"):
+        monkeypatch.setattr(videos, "probe", fake("hvc1", audio))
+        assert media_info(mp4)["playable"] == 0, audio
+    for audio in ("ac3", "eac3", "mp3", "alac"):
+        monkeypatch.setattr(videos, "probe", fake("hvc1", audio))
+        assert media_info(mp4)["playable"] == 1, audio
+    monkeypatch.setattr(videos, "probe", fake("avc1", codec="h264", pix=None))  # unknown format: be safe
     assert media_info(mp4)["playable"] == 0
     monkeypatch.setattr(videos, "probe", lambda path: {})  # not a real video
     assert media_info(mp4)["playable"] == 0
+
+
+@pytest.mark.parametrize("pix,profile,playable", [
+    ("yuv420p", "high", 1),
+    ("yuv420p10le", "high10", 0),   # High 10: iPhones can't decode it
+    ("yuv422p", "high422", 0),
+    ("yuv444p", "high444", 0),
+])
+def test_h264_colour_formats(tmp_path, pix, profile, playable):
+    f = tmp_path / f"{profile}.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=10", "-t", "1",
+                    "-c:v", "libx264", "-pix_fmt", pix, "-profile:v", profile, str(f)], check=True)
+    assert media_info(f)["playable"] == playable
+
+
+def test_probe_only_opens_local_files(tmp_path):
+    """A "video" that is really a playlist pointing at a web address must not be fetched."""
+    from homemedia import videos
+    # Newer ffmpeg already refuses playlists disguised with a video extension; older
+    # ones (e.g. Ubuntu 22.04's) don't, which is what the whitelist is for. A file
+    # named .m3u8 shows the whitelist itself at work on any version.
+    playlist = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:10.0,\nhttp://127.0.0.1:9/x.ts\n#EXT-X-ENDLIST\n"
+    trap = tmp_path / "trap.m3u8"
+    trap.write_text(playlist)
+    r = subprocess.run(["ffprobe", "-v", "error", *videos.PROTOCOLS, str(trap)], capture_output=True, text=True)
+    assert "not on whitelist" in r.stderr
+    disguised = tmp_path / "trap.mp4"
+    disguised.write_text(playlist)
+    assert media_info(disguised)["playable"] == 0
 
 
 def test_old_database_is_upgraded(tmp_path):
@@ -341,3 +391,86 @@ def test_old_database_is_upgraded(tmp_path):
     cols = {r[1] for r in conn.execute("PRAGMA table_info(videos)")}
     assert {"duration", "playable", "vcodec"} <= cols
     assert conn.execute("SELECT mtime FROM videos").fetchone()[0] == 0  # re-checked on the next scan
+
+
+def test_progress_needs_a_ticket_from_the_same_profile(vclient):
+    c = vclient
+    login(c, "member")
+    ticket = c.get(f"/api/play/{HEAT}").json()["ticket"]
+    body = {"id": HEAT, "seconds": 100, "duration": 1000}
+    for bad in ({}, {"ticket": "nonsense"}, {"ticket": "99999999999.abc"}, {"ticket": 5}):
+        r = c.post("/api/progress", json={**body, **bad}, headers=H)
+        assert r.status_code == 409 and r.json()["error"]["code"] == "profile_changed", bad
+    ep_ticket = c.get(f"/api/play/{EP1}").json()["ticket"]
+    assert c.post("/api/progress", json={**body, "ticket": ep_ticket}, headers=H).status_code == 409  # other video
+    r = c.post("/api/progress", json={**body, "ticket": ticket}, headers=H)
+    assert r.status_code == 200
+    renewed = r.json()["ticket"]
+    # Someone switches to another profile while the old player is still open:
+    login(c, "admin")
+    r = c.post("/api/progress", json={**body, "seconds": 500, "ticket": renewed}, headers=H)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "profile_changed"
+    assert c.get(f"/api/play/{HEAT}").json()["start_at"] == 0          # nothing saved on the admin profile
+    login(c, "member")
+    assert c.get(f"/api/play/{HEAT}").json()["start_at"] == 100         # member's progress untouched
+
+
+def test_expired_ticket(vclient, monkeypatch):
+    from homemedia import auth
+    login(vclient, "member")
+    ticket = vclient.get(f"/api/play/{HEAT}").json()["ticket"]
+    real = time.time
+    monkeypatch.setattr(auth.time, "time", lambda: real() + auth.TICKET_HOURS * 3600 + 60)
+    r = vclient.post("/api/progress", json={"id": HEAT, "seconds": 1, "duration": 10, "ticket": ticket}, headers=H)
+    assert r.status_code == 409
+
+
+# ---------------------------------------------------------------- ratings for your own videos
+
+def test_family_folder_and_admin_ratings(vclient):
+    c = vclient
+    root = c.cfg.videos_dir
+    (root / "Family" / "Home Videos").mkdir(parents=True)
+    (root / "Family" / "Home Videos" / "Beach Trip (2024).mp4").write_bytes(
+        (root / "Movies/Toy Story (1995).mp4").read_bytes())
+    c.app.state.video_scanner.scan()
+    beach = video_id("Family/Home Videos/Beach Trip (2024).mp4")
+
+    login(c, "kids")
+    kids_ids = {i["id"] for i in c.get("/api/library").json()["items"]}
+    assert beach in kids_ids and OLD not in kids_ids                  # Family folder: visible to kids
+
+    login(c, "admin")
+    d = c.get(f"/api/titles/{beach}").json()
+    assert d["rating"] == "family" and d["rating_source"] == "folder"
+    assert c.get(f"/api/titles/{HEAT}").json()["rating_source"] == "tmdb"
+    assert c.get(f"/api/titles/{OLD}").json()["rating_source"] is None
+
+    # The admin rates the unrated old film as family, and hides the beach video.
+    r = c.put(f"/api/admin/titles/{OLD}/rating", json={"rating": "family"}, headers=H)
+    assert r.json() == {"id": OLD, "rating": "family", "rating_source": "admin"}
+    assert c.put(f"/api/admin/titles/{beach}/rating", json={"rating": None}, headers=H).status_code == 200
+    assert c.put(f"/api/admin/titles/{SHOW}/rating", json={"rating": "teen"}, headers=H).status_code == 200
+    login(c, "kids")
+    kids_ids = {i["id"] for i in c.get("/api/library").json()["items"]}
+    assert OLD in kids_ids and beach not in kids_ids and SHOW not in kids_ids  # admin beats folder and TMDB
+
+    login(c, "admin")
+    r = c.delete(f"/api/admin/titles/{beach}/rating", headers=H)        # back to automatic
+    assert r.json() == {"id": beach, "rating": "family", "rating_source": "folder"}
+
+    bad = [({"rating": "pg"}, 400), ({}, 400)]
+    for body, code in bad:
+        assert c.put(f"/api/admin/titles/{OLD}/rating", json=body, headers=H).status_code == code
+    assert c.put(f"/api/admin/titles/{EP1}/rating", json={"rating": "family"}, headers=H).status_code == 400
+    assert c.put("/api/admin/titles/vinope/rating", json={"rating": "family"}, headers=H).status_code == 404
+    login(c, "member")
+    assert c.put(f"/api/admin/titles/{OLD}/rating", json={"rating": "adult"}, headers=H).status_code == 403
+    assert "rating_source" not in c.get(f"/api/titles/{HEAT}").json()  # only admins see where it came from
+
+
+def test_family_folder_rule():
+    from homemedia.library import in_family_folder
+    assert in_family_folder("Family/Beach.mp4") and in_family_folder("Movies/family/Up (2009).mp4")
+    assert not in_family_folder("Movies/Family Guy (1999).mp4")        # a folder named exactly "Family"
+    assert not in_family_folder("Family.mp4")

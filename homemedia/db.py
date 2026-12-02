@@ -151,6 +151,13 @@ CREATE TABLE IF NOT EXISTS progress (
     PRIMARY KEY (profile_id, video_id)
 );
 
+-- Ratings the admin set by hand (rating NULL = "not rated", hidden from kids).
+CREATE TABLE IF NOT EXISTS rating_overrides (
+    item_id TEXT PRIMARY KEY,
+    rating  TEXT,
+    set_at  REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS my_list (
     profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
     item_id    TEXT NOT NULL,

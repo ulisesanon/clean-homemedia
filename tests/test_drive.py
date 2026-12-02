@@ -156,3 +156,38 @@ def test_config_command_prints_folders(tmp_path, monkeypatch, capsys):
     conf.write_text(conf.read_text() + 'inbox_dir = "/srv/rips"\n')
     config.main(["inbox_dir"])
     assert capsys.readouterr().out.strip() == "/srv/rips"
+
+
+MOUNTINFO = """\
+22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw
+30 22 8:1 / /mnt/homemedia-drive rw,noatime shared:5 - exfat /dev/sda1 rw,uid=1000,gid=998
+31 22 8:1 /videos /srv/media/videos rw,noatime shared:5 - exfat /dev/sda1 rw,uid=1000,gid=998
+32 22 8:17 / /mnt/my\\040backup rw - ext4 /dev/sdb1 rw
+33 22 8:33 / /mnt/old rw - fuseblk /dev/sdc1 rw
+"""
+
+
+def test_which_drives_keep_permissions():
+    assert drive.fs_type("/srv/media/videos/Movies", MOUNTINFO) == "exfat"     # through the bind mount
+    assert drive.fs_type("/srv/media/inbox", MOUNTINFO) == "ext4"              # laptop disk
+    assert drive.fs_type("/srv/media/videos2", MOUNTINFO) == "ext4"            # not fooled by a prefix
+    assert drive.fs_type("/mnt/my backup/restic", MOUNTINFO) == "ext4"         # spaces in mount points
+    assert not drive.owners_supported("/mnt/homemedia-drive/videos", MOUNTINFO)
+    assert not drive.owners_supported("/mnt/old/x", MOUNTINFO)                  # NTFS via ntfs-3g
+    assert drive.owners_supported("/srv/media/inbox/movies", MOUNTINFO)
+
+
+def test_owners_ok_command_runs(tmp_path):
+    root = Path(__file__).parent.parent
+    r = subprocess.run([sys.executable, "-m", "homemedia.drive", "owners-ok", str(tmp_path)], cwd=tmp_path,
+                       env={**os.environ, "PYTHONPATH": str(root)})
+    assert r.returncode in (0, 1)
+
+
+def test_installers_share_the_media_group():
+    root = Path(__file__).parent.parent
+    install = (root / "install.sh").read_text()
+    assert "groupadd --system media" in install
+    assert 'DRIVE_GID="$(getent group media' in install          # foreign drives mounted for the media group
+    arr = (root / "install-arr.sh").read_text()
+    assert "owners-ok" in arr and "chgrp -R" in arr                # only where the drive supports it

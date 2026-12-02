@@ -62,10 +62,20 @@ for u in radarr sonarr homemedia ${LOGIN_USER:+"$LOGIN_USER"}; do
   usermod -aG "$MEDIA_GROUP" "$u"
 done
 mkdir -p "$VIDEOS/Movies" "$VIDEOS/TV Shows" "$INBOX/movies" "$INBOX/tv"
-chgrp -R "$MEDIA_GROUP" "$VIDEOS" "$INBOX"
-chmod -R g+rwX "$VIDEOS" "$INBOX"
-# New files and folders inside inherit the group.
-find "$VIDEOS" "$INBOX" -type d -exec chmod g+s {} +
+owners_ok() { PYTHONPATH=/opt/homemedia python3 -m homemedia.drive owners-ok "$1"; }
+for dir in "$VIDEOS" "$INBOX"; do
+  if owners_ok "$dir"; then
+    # Group-writable for the media group; new files and folders inherit the group.
+    if ! { chgrp -R "$MEDIA_GROUP" "$dir" && chmod -R g+rwX "$dir" && find "$dir" -type d -exec chmod g+s {} +; }; then
+      warn "Couldn't set permissions on $dir everywhere; some files may not import."
+    fi
+  else
+    # exFAT/NTFS/FAT drives (from Windows or a Mac) have no owners or permissions.
+    # install.sh mounts them so everything on them belongs to the media group.
+    echo "  $dir is on a Windows/Mac-formatted drive: permissions come from how it's"
+    echo "  mounted, so there's nothing to change here."
+  fi
+done
 
 # The shared folder: new files group-writable and in the media group.
 if [[ -f /etc/samba/smb.conf ]] && grep -q '^\[media\]' /etc/samba/smb.conf; then

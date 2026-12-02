@@ -25,6 +25,7 @@ import urllib.request
 from pathlib import Path
 
 from . import db
+from .fileutil import write_atomic
 from .videos import show_id
 
 log = logging.getLogger("homemedia.tmdb")
@@ -339,10 +340,7 @@ class Metadata:
         except TMDBError as e:
             log.warning("Downloading artwork failed: %s", e)
             return None
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".part")
-        tmp.write_bytes(data)
-        tmp.replace(path)
+        write_atomic(path, data)  # safe if two people open the same new poster at once
         return data
 
     def resized(self, tmdb_path: str, width: int) -> tuple[Path, str] | None:
@@ -364,14 +362,14 @@ class Metadata:
                 from PIL import Image
                 with Image.open(io.BytesIO(data)) as im:
                     if im.width > width:
-                        im = im.resize((width, max(1, round(im.height * width / im.width))), Image.LANCZOS)
-                    out.parent.mkdir(parents=True, exist_ok=True)
-                    tmp = out.with_suffix(out.suffix + ".part")
+                        # reducing_gap lets JPEGs decode at reduced size first (less memory).
+                        im.thumbnail((width, im.height), Image.LANCZOS, reducing_gap=2.0)
+                    buf = io.BytesIO()
                     if is_png:
-                        im.save(tmp, "PNG", optimize=True)
+                        im.save(buf, "PNG", optimize=True)
                     else:
-                        im.convert("RGB").save(tmp, "JPEG", quality=85, progressive=True)
-                    tmp.replace(out)
+                        im.convert("RGB").save(buf, "JPEG", quality=85, progressive=True)
+                write_atomic(out, buf.getvalue())
             except Exception:
                 log.exception("Resizing artwork failed")
                 return None

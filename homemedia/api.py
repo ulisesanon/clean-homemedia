@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from . import auth, db
 from .auth import AuthError
 from .config import Config
-from .library import WATCHED_AT, Library
+from .library import RATINGS, WATCHED_AT, Library
 from .security import LoginGuard, client_ip, minutes
 
 VIDEO_TYPES = {"mp4": "video/mp4", "m4v": "video/mp4", "mov": "video/quicktime"}
@@ -58,6 +58,10 @@ def make_router(cfg: Config, guard: LoginGuard, video_scanner=None, metadata=Non
             raise AuthError(403, "admin_only", "Only an admin can do that.")
         return profile
 
+    # Reading the request body is the only async step. Everything else (database,
+    # password hashing, files) runs in endpoints declared with plain `def`, which
+    # FastAPI runs in a worker thread, so a slow database or a password check
+    # never holds up other people's streams.
     async def body(request: Request) -> dict:
         try:
             data = await request.json()
@@ -66,6 +70,9 @@ def make_router(cfg: Config, guard: LoginGuard, video_scanner=None, metadata=Non
         if not isinstance(data, dict):
             raise AuthError(400, "bad_request", "The request body must be a JSON object.")
         return data
+
+    async def optional_body(request: Request) -> dict:
+        return await body(request) if await request.body() else {}
 
     def check_blocked(request: Request) -> str:
         ip = client_ip(request)
@@ -100,8 +107,7 @@ def make_router(cfg: Config, guard: LoginGuard, video_scanner=None, metadata=Non
         return {"profiles": [{**auth.public_profile(r), "needs": auth.needs(r)} for r in rows]}
 
     @router.post("/login", dependencies=[Depends(csrf)])
-    async def login(request: Request, conn=Depends(get_conn)):
-        data = await body(request)
+    def login(request: Request, data: dict = Depends(body), conn=Depends(get_conn)):
         ip = check_blocked(request)
         row = conn.execute("SELECT * FROM profiles WHERE id = ?", (str(data.get("profile", "")),)).fetchone()
         if row is None:
@@ -122,11 +128,10 @@ def make_router(cfg: Config, guard: LoginGuard, video_scanner=None, metadata=Non
                             samesite="lax", secure=is_https(request), path="/")
         return response
 
-    async def _leave(request: Request, conn) -> Response:
+    def _leave(request: Request, conn, data: dict) -> Response:
         token = request.cookies.get(auth.SESSION_COOKIE)
         row = auth.session_profile(conn, token)
         if row is not None and row["kind"] == "kids":
-            data = await body(request) if (await request.body()) else {}
             check_household_pin(request, conn, data.get("pin"))
         auth.end_session(conn, token)
         response = no_content()
@@ -135,20 +140,20 @@ def make_router(cfg: Config, guard: LoginGuard, video_scanner=None, metadata=Non
         return response
 
     @router.post("/logout", dependencies=[Depends(csrf)])
-    async def logout(request: Request, conn=Depends(get_conn)):
-        return await _leave(request, conn)
+    def logout(request: Request, data: dict = Depends(optional_body), conn=Depends(get_conn)):
+        return _leave(request, conn, data)
 
     @router.post("/switch-profile", dependencies=[Depends(csrf)])
-    async def switch_profile(request: Request, conn=Depends(get_conn)):
-        return await _leave(request, conn)
+    def switch_profile(request: Request, data: dict = Depends(optional_body), conn=Depends(get_conn)):
+        return _leave(request, conn, data)
 
     @router.get("/me")
     def me(profile=Depends(current)):
         return me_body(profile)
 
     @router.patch("/me/settings")
-    async def patch_settings(request: Request, profile=Depends(current), conn=Depends(get_conn)):
-        changes = auth.clean_settings(await body(request))
+    def patch_settings(data: dict = Depends(body), profile=Depends(current), conn=Depends(get_conn)):
+        changes = auth.clean_settings(data)
         settings = {**auth.settings_of(profile), **changes}
         conn.execute("UPDATE profiles SET settings = ? WHERE id = ?", (json.dumps(settings), profile["id"]))
         conn.commit()
@@ -244,7 +249,8 @@ def make_router(cfg: Config, guard: LoginGuard, video_scanner=None, metadata=Non
                          (profile["id"], video_id)).fetchone()
         start = int(r["seconds"]) if r and not r["watched"] else 0
         return {"url": f"/api/stream/{video_id}", "type": VIDEO_TYPES.get(video["container"], "video/mp4"),
-                "start_at": start, "captions": [], "next": lib.next_episode(video_id)}
+                "start_at": start, "captions": [], "next": lib.next_episode(video_id),
+                "ticket": auth.make_ticket(conn, profile["id"], video_id)}
 
     @router.api_route("/stream/{video_id}", methods=["GET", "HEAD"])
     def stream(video_id: str, profile=Depends(current), conn=Depends(get_conn)):
@@ -256,8 +262,7 @@ def make_router(cfg: Config, guard: LoginGuard, video_scanner=None, metadata=Non
                             headers={"Cache-Control": "private, no-transform"})
 
     @router.post("/progress")
-    async def progress(request: Request, profile=Depends(current), conn=Depends(get_conn)):
-        data = await body(request)
+    def progress(data: dict = Depends(body), profile=Depends(current), conn=Depends(get_conn)):
         vid = data.get("id")
         seconds, duration = data.get("seconds"), data.get("duration")
         if not isinstance(seconds, (int, float)) or seconds < 0 or \
@@ -267,6 +272,10 @@ def make_router(cfg: Config, guard: LoginGuard, video_scanner=None, metadata=Non
         video = lib.video(str(vid))
         if video is None:
             raise AuthError(404, "not_found", "That video isn't in the library.")
+        if not auth.ticket_ok(conn, data.get("ticket"), profile["id"], str(vid)):
+            raise AuthError(409, "profile_changed",
+                            "This video was started on another profile (or long ago). Nothing was saved; "
+                            "start it again to keep track of where you are.")
         duration = duration or video["duration"]
         watched = bool(duration and seconds >= WATCHED_AT * duration)
         conn.execute(
@@ -275,7 +284,8 @@ def make_router(cfg: Config, guard: LoginGuard, video_scanner=None, metadata=Non
             "duration = excluded.duration, watched = excluded.watched, hidden = 0, updated = excluded.updated",
             (profile["id"], vid, 0 if watched else float(seconds), duration, int(watched), time.time()))
         conn.commit()
-        return {"watched": watched}
+        # A fresh ticket, so a long session (pausing for hours) keeps working.
+        return {"watched": watched, "ticket": auth.make_ticket(conn, profile["id"], str(vid))}
 
     # ------------------------------------------------------------ artwork
     @router.get("/art/{item_id}/{kind}")
@@ -309,8 +319,7 @@ def make_router(cfg: Config, guard: LoginGuard, video_scanner=None, metadata=Non
         return admin_list(conn)
 
     @router.post("/admin/profiles")
-    async def admin_create(request: Request, _=Depends(admin), conn=Depends(get_conn)):
-        data = await body(request)
+    def admin_create(data: dict = Depends(body), _=Depends(admin), conn=Depends(get_conn)):
         pid = auth.create_profile(conn, data.get("name", ""), data.get("kind", "member"),
                                   password=data.get("password") or None, pin=data.get("pin") or None,
                                   color=data.get("color"))
@@ -318,8 +327,7 @@ def make_router(cfg: Config, guard: LoginGuard, video_scanner=None, metadata=Non
         return JSONResponse({**auth.public_profile(row), "needs": auth.needs(row)}, status_code=201)
 
     @router.patch("/admin/profiles/{pid}")
-    async def admin_update(pid: str, request: Request, _=Depends(admin), conn=Depends(get_conn)):
-        data = await body(request)
+    def admin_update(pid: str, data: dict = Depends(body), _=Depends(admin), conn=Depends(get_conn)):
         allowed = {"name", "color", "kind", "password", "pin"}
         if set(data) - allowed:
             raise AuthError(400, "bad_request", f"Only {', '.join(sorted(allowed))} can be changed.")
@@ -335,9 +343,34 @@ def make_router(cfg: Config, guard: LoginGuard, video_scanner=None, metadata=Non
         return no_content()
 
     @router.put("/admin/household-pin")
-    async def admin_household_pin(request: Request, _=Depends(admin), conn=Depends(get_conn)):
-        auth.set_household_pin(conn, (await body(request)).get("pin"))
+    def admin_household_pin(data: dict = Depends(body), _=Depends(admin), conn=Depends(get_conn)):
+        auth.set_household_pin(conn, data.get("pin"))
         return no_content()
+
+    @router.put("/admin/titles/{item_id}/rating")
+    def admin_set_rating(item_id: str, data: dict = Depends(body), me=Depends(admin), conn=Depends(get_conn)):
+        if "rating" not in data or data["rating"] not in (*RATINGS, None):
+            raise AuthError(400, "bad_request", "rating must be family, teen, adult or null.")
+        lib = Library(conn, me)
+        if lib.title(item_id) is None:
+            if lib.episode(item_id) is not None:
+                raise AuthError(400, "bad_request", "Set the rating on the show, not a single episode.")
+            raise AuthError(404, "not_found", "That title isn't in the library.")
+        conn.execute("INSERT INTO rating_overrides (item_id, rating, set_at) VALUES (?,?,?) "
+                     "ON CONFLICT(item_id) DO UPDATE SET rating = excluded.rating, set_at = excluded.set_at",
+                     (item_id, data["rating"], time.time()))
+        conn.commit()
+        t = Library(conn, me).title(item_id)
+        return {"id": item_id, "rating": t["rating"], "rating_source": t["rating_source"]}
+
+    @router.delete("/admin/titles/{item_id}/rating")
+    def admin_clear_rating(item_id: str, me=Depends(admin), conn=Depends(get_conn)):
+        conn.execute("DELETE FROM rating_overrides WHERE item_id = ?", (item_id,))
+        conn.commit()
+        t = Library(conn, me).title(item_id)
+        if t is None:
+            raise AuthError(404, "not_found", "That title isn't in the library.")
+        return {"id": item_id, "rating": t["rating"], "rating_source": t["rating_source"]}
 
     @router.post("/admin/scan")
     def admin_scan(_=Depends(admin)):

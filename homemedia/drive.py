@@ -9,6 +9,9 @@ the system's python3 before anything else is installed:
     python3 -m homemedia.drive fstab <uuid> <format> <mount point> <uid> <gid> [tag]
         The /etc/fstab line that mounts the drive at the same place on every boot.
         The tag (default homemedia-drive) marks the line as homemedia's.
+    python3 -m homemedia.drive owners-ok <folder>
+        Exit code 0 if the drive holding <folder> keeps Linux owners and permissions
+        (ext4 etc.), 1 if it doesn't (exFAT, NTFS, FAT: set when mounting instead).
     python3 -m homemedia.drive set-config <config.toml> <key> <value>
         Set a text setting in the settings file, keeping everything else as it is.
         A value of "-" is read from standard input instead (for secrets such as
@@ -106,6 +109,32 @@ def fstab_line(uuid: str, fstype: str, mountpoint: str, uid: int, gid: int, tag:
     return f"UUID={uuid} {mountpoint} {kind} {','.join(opts)} 0 2  # {tag}"
 
 
+NO_OWNERS = {"exfat", "vfat", "msdos", "ntfs", "ntfs3", "fuseblk"}
+
+
+def _unescape(field: str) -> str:
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
+
+
+def fs_type(path: str, mountinfo: str) -> str:
+    """The filesystem type holding `path`, from the text of /proc/self/mountinfo."""
+    best, kind = "", ""
+    for line in mountinfo.splitlines():
+        left, _, right = line.partition(" - ")
+        fields = left.split()
+        if len(fields) < 5 or not right:
+            continue
+        mount = _unescape(fields[4])
+        prefix = mount.rstrip("/") + "/"
+        if (path == mount or path.startswith(prefix) or mount == "/") and len(mount) >= len(best):
+            best, kind = mount, right.split()[0]
+    return kind
+
+
+def owners_supported(path: str, mountinfo: str) -> bool:
+    return fs_type(path, mountinfo) not in NO_OWNERS
+
+
 def set_config(text: str, key: str, value: str) -> str:
     if not re.fullmatch(r"[a-z_]+", key):
         raise ValueError("Bad key.")
@@ -124,6 +153,10 @@ def main(argv: list[str]) -> int:
                 print(list_line(c))
         elif cmd == "fstab" and len(argv) in (6, 7):
             print(fstab_line(argv[1], argv[2], argv[3], int(argv[4]), int(argv[5]), *argv[6:]))
+        elif cmd == "owners-ok" and len(argv) == 2:
+            import os
+            with open("/proc/self/mountinfo") as f:
+                return 0 if owners_supported(os.path.realpath(argv[1]), f.read()) else 1
         elif cmd == "usable" and len(argv) == 2:
             return 0 if usable(argv[1]) else 1
         elif cmd == "set-config" and len(argv) == 4:

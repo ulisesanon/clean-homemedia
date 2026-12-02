@@ -51,6 +51,31 @@ Tips:
   recognise" it lists each problem file with a suggested fix. Rename the
   file, then click **Scan for new music & videos**.
 
+### Kids profiles and your own videos
+
+Kids profiles in the homemedia app only show family-friendly titles. Movies
+and shows get their rating from TMDB automatically, but your own videos (home
+movies, courses, concert recordings) have none, so they're hidden from kids
+until you say otherwise. Two ways to do that:
+
+- **Put them in a folder named `Family`**, anywhere in the videos folder.
+  Everything inside it counts as family-friendly:
+
+  ```
+  videos/
+    Family/
+      Home Videos/
+        Beach Trip (2024).mp4
+      Kids Courses/
+        Drawing Basics/
+          Season 01/
+            Drawing Basics - S01E01.mp4
+  ```
+
+- **Or set the rating in the app** (admin only), on the title's page. That
+  overrides everything, including the Family folder, so you can also hide a
+  single video that's in it.
+
 ## 3. Connect Infuse
 
 1. Install **Infuse** from the App Store.

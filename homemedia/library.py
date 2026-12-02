@@ -4,8 +4,13 @@ A "title" is either a movie (one video file, ID `vi…`) or a show (all
 episodes with the same show name, ID `sh…`). Files whose names couldn't be
 recognised are listed as movies under the name taken from the file.
 
-Kids profiles only ever see titles TMDB rates as family-friendly (G, PG,
-TV-Y, TV-Y7, TV-G, TV-PG). Titles with no known rating are hidden from them.
+Kids profiles only ever see family-rated titles. A title's rating comes from,
+in order:
+  1. the admin, if they set one (PUT /api/admin/titles/{id}/rating),
+  2. a folder named "Family" anywhere above the file (a show counts when all
+     its episodes are in one): family,
+  3. TMDB: family for G, PG, TV-Y, TV-Y7, TV-G, TV-PG.
+Titles with no known rating are hidden from kids.
 """
 
 from __future__ import annotations
@@ -17,6 +22,12 @@ from .scanner import sort_name
 from .videos import show_id
 
 NEW_DAYS = 14
+RATINGS = ("family", "teen", "adult")
+
+
+def in_family_folder(relpath: str) -> bool:
+    """True if any folder above the file is called "Family" (any capitalisation)."""
+    return any(part.lower() == "family" for part in relpath.split("/")[:-1])
 WATCHED_AT = 0.95
 
 
@@ -53,6 +64,7 @@ class Library:
             return
         meta = {r["item_id"]: r for r in self.conn.execute("SELECT * FROM metadata")}
         epmeta = {r["video_id"]: r for r in self.conn.execute("SELECT * FROM episode_meta")}
+        overrides = {r["item_id"]: r["rating"] for r in self.conn.execute("SELECT * FROM rating_overrides")}
         titles: dict[str, dict] = {}
         episodes: dict[str, dict] = {}
         for v in self.conn.execute("SELECT * FROM videos ORDER BY path"):
@@ -83,6 +95,14 @@ class Library:
         for t in titles.values():
             if t["kind"] == "show":
                 t["episodes"].sort(key=lambda e: (e["season"] or 0, e["number"] or 0))
+                family = all(in_family_folder(e["video"]["path"]) for e in t["episodes"])
+            else:
+                family = in_family_folder(t["video"]["path"])
+            t["rating_source"] = "tmdb" if t["rating"] else None
+            if t["id"] in overrides:
+                t["rating"], t["rating_source"] = overrides[t["id"]], "admin"
+            elif family:
+                t["rating"], t["rating_source"] = "family", "folder"
         if self.kids:
             titles = {k: t for k, t in titles.items() if t["rating"] == "family"}
             episodes = {k: e for k, e in episodes.items() if e["show"] in titles}
@@ -190,6 +210,9 @@ class Library:
             "in_my_list": t["id"] in set(self.my_list()),
             "imdb_id": t["imdb_id"], "tmdb_id": t["tmdb_id"],
         }
+        if self.profile["kind"] == "admin":
+            # Where the rating came from: admin | folder | tmdb | null (unknown).
+            out["rating_source"] = t["rating_source"]
         if t["kind"] == "movie":
             r = rows.get(t["id"])
             out["watched"] = bool(r and r["watched"])

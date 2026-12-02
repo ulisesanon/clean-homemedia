@@ -28,6 +28,11 @@ endpoint's shape in code without updating this file in the same pull request.
 - **Kids profiles:** the server filters everything (lists, search, details) to
   Family-rated titles. The UI doesn't need to filter, but should show the
   KIDS badge from `/api/me`. Titles with no known rating are hidden from kids.
+  A title's rating comes from (first match wins): the admin
+  (`PUT /api/admin/titles/{id}/rating`), then a folder named **Family**
+  anywhere above the file (family; a show counts when all its episodes are in
+  one), then TMDB. On title pages, admins also get `rating_source`: `admin`,
+  `folder`, `tmdb` or `null`.
 - `PATCH /api/me/settings` returns `{"settings": {…all settings…}}`.
 - **Alerts are in-app only.** The `request_alerts` setting turns on
   notifications inside the app (a list with a badge) about requests. There is
@@ -36,8 +41,8 @@ endpoint's shape in code without updating this file in the same pull request.
   (PG-13, TV-14), `adult` (R, NC-17, TV-MA) or `null` (unknown).
 - **Error codes** used so far: `not_logged_in` (401), `wrong_password` /
   `wrong_pin` (401 at login, 403 when leaving a kids profile), `csrf`,
-  `admin_only` (403), `not_found`, `missing_file` (404), `needs_preparing`
-  (409), `too_many_attempts` (429), `bad_request`, `weak_password`, `bad_pin`,
+  `admin_only` (403), `not_found`, `missing_file` (404), `needs_preparing`,
+  `profile_changed` (409), `too_many_attempts` (429), `bad_request`, `weak_password`, `bad_pin`,
   `last_admin`, `cant_delete_self` (400).
 
 ## Stage 1 endpoints
@@ -156,7 +161,8 @@ episode). All return `204`.
 ```json
 {"url": "/api/stream/vi1a2b", "type": "video/mp4", "start_at": 1022,
  "captions": [{"label": "English", "lang": "en", "url": "/api/captions/vi1a2b/en.vtt"}],
- "next": {"id": "vi…", "title": "S1 E4 · Picnic"}}
+ "next": {"id": "vi…", "title": "S1 E4 · Picnic"},
+ "ticket": "1764700000.3f9c…"}
 ```
 
 Stage 1 plays files the iPhone can play directly (MP4/M4V/MOV with H.264 or
@@ -168,10 +174,18 @@ seeking (HTTP Range). If a file can't be played yet: `409` with
 last episodes. Stage 2 adds HLS URLs
 (`type: application/vnd.apple.mpegurl`) and intro/credits markers.
 
-`POST /api/progress` with `{"id": "vi1a2b", "seconds": 1100, "duration": 9180}`
+`POST /api/progress` with `{"id": "vi1a2b", "seconds": 1100, "duration": 9180, "ticket": "…"}`
 every ~10 seconds while playing and on pause/close. 95%+ counts as watched.
-Returns `{"watched": true|false}`. Posting progress puts a title back in
-Continue watching if it was removed.
+Returns `{"watched": true|false, "ticket": "…"}`. Posting progress puts a
+title back in Continue watching if it was removed.
+
+**Playback ticket.** `GET /api/play/{id}` also returns `"ticket": "…"`, tied to
+the profile and the video and valid for 6 hours. Every progress save must
+send it; each save returns a fresh one (use the newest, so pausing for hours
+keeps working). If the ticket is missing, expired, for another video, or the
+session is now a different profile (someone switched profile while the player
+was still open), the answer is `409` with code `profile_changed` and **nothing
+is saved**. The app should stop saving progress for that player.
 
 ### Artwork
 
@@ -201,6 +215,14 @@ PIN or kind logs that profile out everywhere.
 you're using, can't be deleted.
 
 `PUT /api/admin/household-pin` with `{"pin": "1234"}`: `204`.
+
+`PUT /api/admin/titles/{id}/rating` with `{"rating": "family"}` (`"teen"`,
+`"adult"`, or `null` for "not rated", which hides it from kids even in a
+Family folder): sets a movie's or show's rating by hand, for your own videos
+that TMDB doesn't know. Returns `{"id": "…", "rating": "family",
+"rating_source": "admin"}`. Episodes take their show's rating (`400` if you
+try one). `DELETE /api/admin/titles/{id}/rating` goes back to automatic
+(Family folder, then TMDB) and returns the same shape.
 
 `POST /api/admin/scan`: look for new videos now (and fetch their details);
 `202`.

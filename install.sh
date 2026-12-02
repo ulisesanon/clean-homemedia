@@ -75,6 +75,11 @@ apt-get install -y -qq "${PKGS[@]}" >/dev/null
 # ---------------------------------------------------------------- user + folders
 say "Creating folders…"
 id homemedia &>/dev/null || useradd --system --home "$DATA_DIR" --shell /usr/sbin/nologin homemedia
+# One shared "media" group for everything that works on the media files: the
+# server, you, and (with the add-on) Radarr and Sonarr.
+getent group media >/dev/null || groupadd --system media
+usermod -aG media homemedia
+[[ -n "$LOGIN_USER" ]] && usermod -aG media "$LOGIN_USER"
 mkdir -p "$DATA_DIR" "$CONF_DIR"
 chown -R homemedia:homemedia "$DATA_DIR"
 chmod 750 "$DATA_DIR"
@@ -172,7 +177,8 @@ if ! drive_configured && { [[ $ASK_DRIVE -eq 1 ]] || [[ ! -f $CONF_DIR/no-drive 
         # Desktop Ubuntu may have opened it somewhere else already.
         umount "$d_path" 2>/dev/null || true
         mkdir -p "$DRIVE_MOUNT"
-        DRIVE_GID="$(getent group homemedia | cut -d: -f3)"
+        # Windows/Mac-formatted drives have no owners; files get the shared media group.
+        DRIVE_GID="$(getent group media | cut -d: -f3)"
         DRIVE_UID="$(id -u "${LOGIN_USER:-root}")"
         if LINE="$(PYTHONPATH="$SRC_DIR" python3 -m homemedia.drive fstab "$d_uuid" "$d_fs" "$DRIVE_MOUNT" "$DRIVE_UID" "$DRIVE_GID")"; then
           cp /etc/fstab /etc/fstab.before-homemedia
@@ -233,6 +239,15 @@ if ! drive_configured && { [[ $ASK_DRIVE -eq 1 ]] || [[ ! -f $CONF_DIR/no-drive 
       echo "Skipped. To set up a drive later:  sudo ./install.sh --drive"
     fi
   fi
+fi
+# Drives set up by an earlier version gave files to the homemedia group only, so
+# Radarr/Sonarr couldn't use them. Switch them to the shared media group.
+OLD_GID="$(getent group homemedia | cut -d: -f3)"
+NEW_GID="$(getent group media | cut -d: -f3)"
+if drive_configured && grep -E "# homemedia-drive$" /etc/fstab | grep -q "gid=$OLD_GID,"; then
+  sed -i -E "/# homemedia-drive$/ s/gid=$OLD_GID,/gid=$NEW_GID,/" /etc/fstab
+  systemctl daemon-reload
+  warn "Updated the external drive's settings. Restart the laptop (sudo reboot) to apply them."
 fi
 if drive_configured; then
   mount -a 2>/dev/null || warn "The external drive isn't connected right now."

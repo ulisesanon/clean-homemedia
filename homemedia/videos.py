@@ -62,13 +62,23 @@ def show_id(show: str) -> str:
 DIRECT_CONTAINERS = {"mp4", "m4v", "mov"}
 DIRECT_VIDEO = {"h264", "hevc"}
 DIRECT_AUDIO = {"aac", "mp3", "ac3", "eac3", "alac"}
+# Colour formats iPhones decode: 8-bit 4:2:0 H.264 only (High 10, 4:2:2 and
+# 4:4:4 H.264 don't play), and 8- or 10-bit 4:2:0 HEVC.
+DIRECT_PIX_FMTS = {
+    "h264": {"yuv420p", "yuvj420p"},
+    "hevc": {"yuv420p", "yuvj420p", "yuv420p10le"},
+}
+# ffprobe/ffmpeg may only open local files: a booby-trapped "video" (really a
+# playlist) can't make them fetch addresses on the network.
+PROTOCOLS = ["-protocol_whitelist", "file,pipe"]
 
 
 def probe(path: Path) -> dict:
     """Read a file's format with ffprobe. Returns {} if ffprobe can't read it."""
     try:
         out = subprocess.run(
-            ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
+            ["ffprobe", "-v", "error", *PROTOCOLS, "-print_format", "json", "-show_format", "-show_streams",
+             str(path)],
             capture_output=True, timeout=60, check=True, stdin=subprocess.DEVNULL,
         ).stdout
         return json.loads(out)
@@ -94,6 +104,7 @@ def media_info(path: Path) -> dict:
         ext in DIRECT_CONTAINERS
         and "mp4" in (info.get("format") or {}).get("format_name", "")
         and vcodec in DIRECT_VIDEO
+        and video.get("pix_fmt") in DIRECT_PIX_FMTS[vcodec]
         # Safari only plays HEVC tagged "hvc1"; "hev1" files need repackaging (stage 2).
         and (vcodec != "hevc" or video.get("codec_tag_string") == "hvc1")
         and (audio is None or acodec in DIRECT_AUDIO)
@@ -238,8 +249,13 @@ class VideoScanner:
                         for n in names
                     )
                     if known.get(rel) == st.st_mtime:
-                        conn.execute("UPDATE videos SET has_subs = ? WHERE path = ?", (int(has_subs), rel))
+                        conn.execute("UPDATE videos SET has_subs = ? WHERE path = ? AND has_subs != ?",
+                                     (int(has_subs), rel, int(has_subs)))
                         continue
+                    # Save what's done so far before the slow part: ffprobe can take
+                    # seconds per file, and holding the database lock that long would
+                    # make the app wait (or fail) to save watch progress.
+                    conn.commit()
                     info = parse(rel)
                     info.update(media_info(path))
                     conn.execute(
@@ -262,6 +278,8 @@ class VideoScanner:
                         {"id": video_id(rel), "path": rel, "mtime": st.st_mtime, "size": st.st_size,
                          "has_subs": int(has_subs), "created": created, **info},
                     )
+                    conn.commit()
+            conn.commit()
             if not seen and known:
                 log.warning("No videos found in %s, but the library has %d. Is the drive "
                             "connected? Keeping the library as it is.", self.videos_dir, len(known))

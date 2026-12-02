@@ -217,3 +217,4 @@ def login(c, who="admin", **secret):
     assert r.status_code == 200, r.text
     assert c.cookies.get(SESSION_COOKIE)
     return r
+AUTH_PAIR = (USER, PASSWORD)
