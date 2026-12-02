@@ -15,6 +15,18 @@ know how to code. Every command is copy and paste.
 > ⚠️ **Installing Ubuntu erases everything on the laptop**, Windows included.
 > Copy off anything you want to keep first.
 
+**Quick checks before you start** (on the laptop, still in Windows):
+- **It needs a 64-bit processor.** Press the Windows key, type *About your PC*,
+  and look at *System type*. It should say "64-bit". Nearly every laptop from
+  2010 or later is. If it says 32-bit, stop and tell me, because Ubuntu won't
+  install.
+- **Mind the battery.** An old laptop plugged in 24/7 keeps its battery at
+  100%, and old batteries can swell over time. If the battery comes out
+  easily, take it out and run on the charger alone. If it doesn't, look in
+  the laptop's BIOS or setup screen for a *battery charge limit* (often
+  80%) and turn it on. Either way, glance at the laptop now and then: if the
+  case starts bulging, unplug it and replace the battery.
+
 ---
 
 ## Part 1: Make the install USB (on your Mac)

@@ -36,6 +36,9 @@ homemedia/
 install.sh      one-shot installer for Ubuntu/Debian (systemd service, Samba share)
 ```
 
+- Albums are grouped by album name within a folder. Compilations with a
+  different artist on every track and no "album artist" tag become one
+  "Various Artists" album, and CD1/CD2 subfolders join into one album.
 - IDs are derived from file paths and tag names, so they **stay the same across
   rescans**. Phone apps rely on this for offline downloads and playlists.
 - Streaming serves the original file, with seeking support. When an app asks for

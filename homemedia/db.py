@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS songs (
     title        TEXT NOT NULL,
     album_id     TEXT NOT NULL,
     album_name   TEXT NOT NULL,
+    album_artist_tag TEXT,               -- "album artist" tag as found in the file
+    folder       TEXT,                   -- album folder (relative), used to spot compilations
     artist_id    TEXT NOT NULL,
     artist_name  TEXT NOT NULL,
     track        INTEGER,
@@ -100,8 +102,21 @@ def connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
+# Columns added after the first release: (table, column, type). Adding one forces a
+# full music rescan so the new column gets filled in.
+MIGRATIONS = [
+    ("songs", "album_artist_tag", "TEXT"),
+    ("songs", "folder", "TEXT"),
+]
+
+
 def init(path: Path) -> None:
     conn = connect(path)
     conn.executescript(SCHEMA)
+    for table, column, ctype in MIGRATIONS:
+        cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ctype}")
+            conn.execute("UPDATE songs SET mtime = 0")
     conn.commit()
     conn.close()

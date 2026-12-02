@@ -188,7 +188,9 @@ class Ctx:
             "discNumber": r["disc"],
             "year": r["year"],
             "genre": r["genre"],
-            "coverArt": r["album_id"],
+            # Only advertise art that exists, so apps show their own placeholder
+            # instead of making requests that fail.
+            "coverArt": r["id"] if r["has_art"] else (r["album_id"] if r["album_has_art"] else None),
             "size": r["size"],
             "contentType": r["content_type"],
             "suffix": r["suffix"],
@@ -213,7 +215,7 @@ class Ctx:
             "album": r["name"],
             "artist": r["artist_name"],
             "artistId": r["artist_id"],
-            "coverArt": r["id"],
+            "coverArt": r["id"] if (r["cover_file"] or r["cover_song"]) else None,
             "songCount": r["song_count"],
             "duration": r["duration"] or 0,
             "created": r["created"],
@@ -230,14 +232,17 @@ class Ctx:
             "id": r["id"],
             "name": r["name"],
             "albumCount": r["album_count"],
-            "coverArt": r["id"],
+            "coverArt": r["id"] if r["has_art"] else None,
             "starred": self.stars.get(r["id"]),
         }
 
 
 SONG_SQL = """
-    SELECT s.*, p.count AS play_count FROM songs s
+    SELECT s.*, p.count AS play_count,
+           (al.cover_file IS NOT NULL OR al.cover_song IS NOT NULL) AS album_has_art
+    FROM songs s
     LEFT JOIN plays p ON p.song_id = s.id
+    LEFT JOIN albums al ON al.id = s.album_id
 """
 SONG_ORDER = " ORDER BY s.disc, s.track, s.title"
 
@@ -250,7 +255,9 @@ ALBUM_SQL = """
 """
 
 ARTIST_SQL = """
-    SELECT ar.*, (SELECT COUNT(*) FROM albums al WHERE al.artist_id = ar.id) AS album_count
+    SELECT ar.*, (SELECT COUNT(*) FROM albums al WHERE al.artist_id = ar.id) AS album_count,
+           EXISTS (SELECT 1 FROM albums al WHERE al.artist_id = ar.id
+                   AND (al.cover_file IS NOT NULL OR al.cover_song IS NOT NULL)) AS has_art
     FROM artists ar
 """
 
@@ -736,7 +743,8 @@ def delete_playlist(ctx, p):
 
 # --- media: cover art, streaming ---
 
-def _cover_bytes(ctx, cid: str) -> bytes | None:
+def _cover_source(ctx, cid: str) -> tuple[Path, bool] | None:
+    """Find where an item's cover lives: (file path, is_embedded_in_audio_file)."""
     album = None
     if cid.startswith("al"):
         album = ctx.one("SELECT * FROM albums WHERE id = ?", (cid,))
@@ -745,7 +753,7 @@ def _cover_bytes(ctx, cid: str) -> bytes | None:
         if s is None:
             return None
         if s["has_art"]:
-            return extract_embedded_art(ctx.cfg.music_dir / s["path"])
+            return ctx.cfg.music_dir / s["path"], True
         album = ctx.one("SELECT * FROM albums WHERE id = ?", (s["album_id"],))
     elif cid.startswith("ar"):
         album = ctx.one(
@@ -756,11 +764,11 @@ def _cover_bytes(ctx, cid: str) -> bytes | None:
     if album is None:
         return None
     if album["cover_file"] and Path(album["cover_file"]).is_file():
-        return Path(album["cover_file"]).read_bytes()
+        return Path(album["cover_file"]), False
     if album["cover_song"]:
         s = ctx.one("SELECT path FROM songs WHERE id = ?", (album["cover_song"],))
         if s:
-            return extract_embedded_art(ctx.cfg.music_dir / s["path"])
+            return ctx.cfg.music_dir / s["path"], True
     return None
 
 
@@ -778,11 +786,22 @@ def get_cover_art(ctx, p):
     size = p.int("size")
     if size is not None:
         size = max(16, min(size, 2000))
-    cache = ctx.cfg.cache_dir / f"cover-{cid}-{size or 'orig'}.jpg"
+    source = _cover_source(ctx, cid)
+    if source is None:
+        raise ApiError(70, "Cover art not found")
+    path, embedded = source
+    try:
+        st = path.stat()
+    except OSError:
+        raise ApiError(70, "Cover art not found")
+    # The cache name includes the source file's identity and change time, so
+    # replacing cover.jpg (or re-tagging a song) shows the new art.
+    key = hashlib.sha1(f"{path}|{st.st_mtime}|{st.st_size}".encode()).hexdigest()[:16]
+    cache = ctx.cfg.cache_dir / f"cover-{key}-{size or 'orig'}.jpg"
     if cache.is_file():
         return FileResponse(cache, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
 
-    data = _cover_bytes(ctx, cid)
+    data = extract_embedded_art(path) if embedded else path.read_bytes()
     if not data:
         raise ApiError(70, "Cover art not found")
 
@@ -954,7 +973,7 @@ def _check_auth(cfg: Config, p: Params) -> None:
 def make_router(cfg: Config, scanner: Scanner) -> APIRouter:
     router = APIRouter()
 
-    @router.api_route("/rest/{method}", methods=["GET", "POST"])
+    @router.api_route("/rest/{method}", methods=["GET", "POST", "HEAD"])
     async def handle(method: str, request: Request):
         items = list(request.query_params.multi_items())
         if request.method == "POST":

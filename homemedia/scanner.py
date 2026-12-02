@@ -8,6 +8,8 @@ ID for offline downloads and playlists.
 from __future__ import annotations
 
 import hashlib
+import re
+from collections import Counter
 import logging
 import os
 import threading
@@ -39,6 +41,8 @@ COVER_NAMES = ("cover", "folder", "front", "album", "albumart")
 COVER_EXTS = (".jpg", ".jpeg", ".png", ".webp")
 
 UNKNOWN_ARTIST = "Unknown Artist"
+VARIOUS_ARTISTS = "Various Artists"
+DISC_DIR_RE = re.compile(r"^(cd|disc|disk)[ ._-]*\d+$", re.I)
 
 
 def make_id(prefix: str, *parts: str) -> str:
@@ -50,8 +54,20 @@ def artist_id(name: str) -> str:
     return make_id("ar", name)
 
 
-def album_id(album_artist: str, album: str) -> str:
+def album_id(album_artist: str, album: str, folder: str = "") -> str:
+    # `folder` is only passed for auto-detected compilations, so two different
+    # "Greatest Hits" compilations in different folders don't merge.
+    if folder:
+        return make_id("al", album_artist, album, folder)
     return make_id("al", album_artist, album)
+
+
+def album_folder(relpath: str) -> str:
+    """The folder that holds an album: the file's folder, or its parent for CD1/Disc 2 folders."""
+    parent = Path(relpath).parent
+    if DISC_DIR_RE.match(parent.name) and parent.parent != parent:
+        parent = parent.parent
+    return parent.as_posix()
 
 
 def song_id(relpath: str) -> str:
@@ -173,7 +189,7 @@ def read_song(music_dir: Path, path: Path) -> dict | None:
     info = getattr(easy, "info", None)
 
     artist = _first(tags, "artist") or UNKNOWN_ARTIST
-    album_artist = _first(tags, "albumartist") or artist
+    album_artist_tag = _first(tags, "albumartist")
     album = _first(tags, "album") or path.parent.name or "Unknown Album"
     title = _first(tags, "title") or path.stem
     st = path.stat()
@@ -185,9 +201,12 @@ def read_song(music_dir: Path, path: Path) -> dict | None:
         "mtime": st.st_mtime,
         "size": st.st_size,
         "title": title,
-        "album_id": album_id(album_artist, album),
+        # Final album grouping happens after the scan (see _assign_albums), because
+        # compilations can only be detected by looking at all songs in a folder.
+        "album_id": album_id(album_artist_tag or artist, album),
         "album_name": album,
-        "album_artist": album_artist,
+        "album_artist_tag": album_artist_tag,
+        "folder": album_folder(rel),
         "artist_id": artist_id(artist),
         "artist_name": artist,
         "track": _int_prefix(_first(tags, "tracknumber")),
@@ -235,7 +254,6 @@ class Scanner:
         try:
             known = {r["path"]: r["mtime"] for r in conn.execute("SELECT path, mtime FROM songs")}
             seen: set[str] = set()
-            album_artists: dict[str, str] = {}  # album_id -> album artist name
             created = now_iso()
 
             if not self.music_dir.is_dir():
@@ -263,18 +281,19 @@ class Scanner:
                     song = read_song(self.music_dir, path)
                     if song is None:
                         continue
-                    album_artists[song["album_id"]] = song.pop("album_artist")
                     conn.execute(
                         """
                         INSERT INTO songs (id, path, mtime, size, title, album_id, album_name,
-                            artist_id, artist_name, track, disc, year, genre, duration, bitrate,
-                            suffix, content_type, has_art, created)
+                            album_artist_tag, folder, artist_id, artist_name, track, disc, year,
+                            genre, duration, bitrate, suffix, content_type, has_art, created)
                         VALUES (:id, :path, :mtime, :size, :title, :album_id, :album_name,
-                            :artist_id, :artist_name, :track, :disc, :year, :genre, :duration,
-                            :bitrate, :suffix, :content_type, :has_art, :created)
+                            :album_artist_tag, :folder, :artist_id, :artist_name, :track, :disc,
+                            :year, :genre, :duration, :bitrate, :suffix, :content_type, :has_art,
+                            :created)
                         ON CONFLICT(id) DO UPDATE SET
                             mtime=excluded.mtime, size=excluded.size, title=excluded.title,
                             album_id=excluded.album_id, album_name=excluded.album_name,
+                            album_artist_tag=excluded.album_artist_tag, folder=excluded.folder,
                             artist_id=excluded.artist_id, artist_name=excluded.artist_name,
                             track=excluded.track, disc=excluded.disc, year=excluded.year,
                             genre=excluded.genre, duration=excluded.duration,
@@ -293,19 +312,58 @@ class Scanner:
                     f"DELETE FROM songs WHERE path IN ({','.join('?' * len(chunk))})", chunk
                 )
 
+            album_artists = self._assign_albums(conn)
             self._rebuild_albums_and_artists(conn, album_artists, created)
             conn.commit()
         finally:
             conn.close()
 
+    def _assign_albums(self, conn) -> dict[str, str]:
+        """Group songs into albums and return {album_id: album artist name}.
+
+        Songs are grouped by album name within a folder. Inside a group:
+          - songs with an "album artist" tag use it, and untagged songs borrow
+            the group's most common tag;
+          - if nothing is tagged and the songs have different artists, it's a
+            compilation and the album artist becomes "Various Artists";
+          - otherwise the (single) track artist is the album artist.
+        """
+        rows = conn.execute(
+            "SELECT id, album_id, album_name, album_artist_tag, artist_name, folder FROM songs"
+        ).fetchall()
+        groups: dict[tuple, list] = {}
+        for r in rows:
+            groups.setdefault((r["folder"] or "", r["album_name"].lower()), []).append(r)
+
+        album_artists: dict[str, str] = {}
+        updates = []
+        for (folder, _), songs in groups.items():
+            tags = Counter(s["album_artist_tag"] for s in songs if s["album_artist_tag"])
+            common_tag = tags.most_common(1)[0][0] if tags else None
+            artists = {s["artist_name"].lower() for s in songs}
+            for s in songs:
+                folder_key = ""
+                if s["album_artist_tag"]:
+                    aa = s["album_artist_tag"]
+                elif common_tag:
+                    aa = common_tag
+                elif len(artists) > 1:
+                    aa, folder_key = VARIOUS_ARTISTS, folder
+                else:
+                    aa = s["artist_name"]
+                aid = album_id(aa, s["album_name"], folder_key)
+                album_artists[aid] = aa
+                if aid != s["album_id"]:
+                    updates.append((aid, s["id"]))
+        conn.executemany("UPDATE songs SET album_id = ? WHERE id = ?", updates)
+        return album_artists
+
     def _rebuild_albums_and_artists(self, conn, album_artists: dict[str, str], created: str) -> None:
-        existing = {
-            r["id"]: r for r in conn.execute("SELECT id, artist_name, created FROM albums")
-        }
+        existing = {r["id"]: r["created"] for r in conn.execute("SELECT id, created FROM albums")}
         rows = conn.execute(
             """
             SELECT album_id, album_name, MAX(year) AS year, MAX(genre) AS genre,
-                   MIN(path) AS first_path,
+                   MIN(path) AS first_path, MIN(folder) AS folder,
                    (SELECT s2.id FROM songs s2 WHERE s2.album_id = s.album_id AND s2.has_art = 1
                     ORDER BY s2.disc, s2.track LIMIT 1) AS cover_song
             FROM songs s GROUP BY album_id
@@ -317,14 +375,12 @@ class Scanner:
         for r in rows:
             aid = r["album_id"]
             live_albums.add(aid)
-            if aid in album_artists:
-                aa_name = album_artists[aid]
-            elif aid in existing:
-                aa_name = existing[aid]["artist_name"]
-            else:
-                aa_name = UNKNOWN_ARTIST
+            aa_name = album_artists.get(aid, UNKNOWN_ARTIST)
             artist_names.add(aa_name)
-            cover_file = find_cover_file((self.music_dir / r["first_path"]).parent)
+            # Cover next to the songs first, then in the album folder (above CD1/CD2).
+            cover_file = find_cover_file((self.music_dir / r["first_path"]).parent) or (
+                find_cover_file(self.music_dir / r["folder"]) if r["folder"] else None
+            )
             conn.execute(
                 """
                 INSERT INTO albums (id, name, artist_id, artist_name, year, genre,
@@ -338,7 +394,7 @@ class Scanner:
                 (
                     aid, r["album_name"], artist_id(aa_name), aa_name, r["year"], r["genre"],
                     r["cover_song"], cover_file,
-                    existing[aid]["created"] if aid in existing else created,
+                    existing.get(aid, created),
                 ),
             )
         for aid in existing:
