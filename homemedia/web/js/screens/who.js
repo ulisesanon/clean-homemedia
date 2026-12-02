@@ -38,6 +38,11 @@ export function WhoScreen() {
       setAsking(null);
       go('/', { replace: true });
     } catch (err) {
+      if (profile.needs === 'nothing') { // no sheet is open, so say it on screen
+        if (err.offline) setError(err);
+        else toast(err.status === 429 ? tooManyTries(err) : `Couldn’t open ${profile.name}. ${err.message} Try again.`, 'error');
+        return;
+      }
       if (err.status === 429) setAskError(tooManyTries(err));
       else if (err.status === 401 || err.status === 403) setAskError(profile.needs === 'pin' ? 'That PIN didn’t match. Try again.' : 'That password didn’t match. Try again.');
       else if (err.offline) { setAsking(null); setError(err); }

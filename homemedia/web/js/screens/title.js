@@ -69,6 +69,7 @@ function TitleView({ t, setData }) {
     const started = next.episode.progress && next.episode.progress.seconds > 0 && !next.episode.watched;
     playLabel = `${started ? 'Resume' : 'Play'} ${epCode(next.season, next.episode)}`;
     playId = next.episode.id;
+    restart = !!next.episode.watched; // already watched: start from the beginning, not near the end
     subtitle = `${epCode(next.season, next.episode)} · ${next.episode.title}`;
   } else if (!isShow) {
     if (t.watched) { playLabel = 'Play again'; restart = true; }

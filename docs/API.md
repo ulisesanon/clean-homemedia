@@ -28,6 +28,9 @@ endpoint's shape in code without updating this file in the same pull request.
 - **Kids profiles:** the server filters everything (lists, search, details) to
   Family-rated titles. The UI doesn't need to filter, but should show the
   KIDS badge from `/api/me`.
+- **Ratings** (`rating`): `family` (G, PG, TV-Y, TV-Y7, TV-G, TV-PG), `teen`
+  (PG-13, TV-14), `adult` (R, NC-17, TV-MA) or `null` (unknown). On title
+  pages, admins also get `rating_source`: `admin`, `folder`, `tmdb` or `null`.
 
 ## Stage 1 endpoints
 
@@ -134,7 +137,8 @@ Missing artwork: art fields are `null`. The UI shows a coloured block using
 ```json
 {"url": "/api/stream/vi1a2b", "type": "video/mp4", "start_at": 1022,
  "captions": [{"label": "English", "lang": "en", "url": "/api/captions/vi1a2b/en.vtt"}],
- "next": {"id": "vi…", "title": "S1 E4 · Picnic"}}
+ "next": {"id": "vi…", "title": "S1 E4 · Picnic"},
+ "ticket": "1764700000.3f9c…"}
 ```
 
 Stage 1 plays files the iPhone can play directly; `url` supports seeking
@@ -142,8 +146,28 @@ Stage 1 plays files the iPhone can play directly; `url` supports seeking
 `{"error": {"code": "needs_preparing", "message": "…"}}`. Stage 2 adds HLS URLs
 (`type: application/vnd.apple.mpegurl`) and intro/credits markers.
 
-`POST /api/progress` with `{"id": "vi1a2b", "seconds": 1100, "duration": 9180}`
+`POST /api/progress` with `{"id": "vi1a2b", "seconds": 1100, "duration": 9180, "ticket": "…"}`
 every ~10 seconds while playing and on pause/close. 95%+ counts as watched.
+Returns `{"watched": true|false, "ticket": "…"}`. Posting progress puts a
+title back in Continue watching if it was removed.
+
+**Playback ticket.** `GET /api/play/{id}` also returns `"ticket": "…"`, tied to
+the profile and the video and valid for 6 hours. Every progress save must
+send it; each save returns a fresh one (use the newest, so pausing for hours
+keeps working). If the ticket is missing, expired, for another video, or the
+session is now a different profile (someone switched profile while the player
+was still open), the answer is `409` with code `profile_changed` and **nothing
+is saved**. The app should stop saving progress for that player.
+
+### Admin: title ratings (admin profiles only; others get `403 admin_only`)
+
+`PUT /api/admin/titles/{id}/rating` with `{"rating": "family"}` (`"teen"`,
+`"adult"`, or `null` for "not rated", which hides it from kids even in a
+Family folder): sets a movie's or show's rating by hand, for your own videos
+that TMDB doesn't know. Returns `{"id": "…", "rating": "family",
+"rating_source": "admin"}`. Episodes take their show's rating (`400` if you
+try one). `DELETE /api/admin/titles/{id}/rating` goes back to automatic
+(Family folder, then TMDB) and returns the same shape.
 
 ### Artwork
 

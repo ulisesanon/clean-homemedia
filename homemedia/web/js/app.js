@@ -2,7 +2,7 @@
 // address (e.g. #/title/vi1a2b) and keeps the tab bar in sync.
 import { html, render, useEffect, useState } from '../vendor/preact-htm.js';
 import { api, demo } from './api.js';
-import { applySettings, back, canGoBack, go, profileStillFresh, rememberProfile, setSession, useStore } from './store.js';
+import { applySettings, back, canGoBack, go, profileStillFresh, rememberProfile, setSession, useStore, state } from './store.js';
 import { Icon, Offline, Toasts, SkeletonHome } from './ui.js';
 import { WhoScreen } from './screens/who.js';
 import { HomeScreen } from './screens/home.js';
@@ -15,7 +15,11 @@ function parseRoute() {
   const raw = location.hash.replace(/^#/, '') || '/';
   const [path, qs = ''] = raw.split('?');
   const parts = path.split('/').filter(Boolean);
-  return { name: parts[0] || 'home', id: parts[1] ? decodeURIComponent(parts[1]) : null, query: new URLSearchParams(qs), key: raw };
+  let id = null;
+  if (parts[1]) {
+    try { id = decodeURIComponent(parts[1]); } catch { id = null; } // broken link (bad % code): treat as no id → Home
+  }
+  return { name: parts[0] || 'home', id, query: new URLSearchParams(qs), key: raw };
 }
 
 const FULL_SCREEN = new Set(['title', 'play', 'who']); // no tab bar on these
@@ -99,6 +103,20 @@ const root = document.getElementById('app');
 root.textContent = ''; // remove the placeholder shown while loading
 render(html`<${App} />`, root);
 render(html`<${Toasts} />`, document.getElementById('toasts'));
+
+// ---- Backstop for profile changes made in another tab: when this tab comes
+// back into view, ask the server who is logged in; if it's someone else (or
+// nobody), start over so the previous profile's rows never stay on screen.
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'visible' || !state.me) return;
+  const mine = state.me.profile.id;
+  try {
+    const now = await api.me();
+    if (now.profile.id !== mine) location.reload();
+  } catch (err) {
+    if (err.status === 401) location.reload();
+  }
+});
 
 // ---- Swipe from the left edge to go back (added when installed on the Home
 // Screen, where iPhone doesn't provide it; Safari already does it in a tab).

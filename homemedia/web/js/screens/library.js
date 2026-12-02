@@ -2,7 +2,7 @@
 // size), sort, and a poster grid that loads 60 at a time as you scroll.
 import { html, useEffect, useLayoutEffect, useRef, useState } from '../../vendor/preact-htm.js';
 import { api, cached } from '../api.js';
-import { useLoad, useScrollMemory } from '../hooks.js';
+import { signedOut, useLoad, useScrollMemory } from '../hooks.js';
 import { go } from '../store.js';
 import { count } from '../format.js';
 import { Icon, LargeTitle, Poster, Problem, Segmented, SkeletonGrid } from '../ui.js';
@@ -70,7 +70,8 @@ function LibraryResults({ cacheKey, params }) {
       if (activeKey.current !== cacheKey) return;
       setData((current) => ({ total: more.total, items: [...current.items, ...more.items] }));
       setPageStatus('idle');
-    } catch {
+    } catch (err) {
+      if (err.status === 401) { signedOut(); return; } // login expired: back to "Who's watching?"
       if (activeKey.current === cacheKey) setPageStatus('error');
     } finally {
       pending.current = false;

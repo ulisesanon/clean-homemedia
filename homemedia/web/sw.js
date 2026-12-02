@@ -3,7 +3,7 @@
 // Always tries the network first, so updates show up straight away.
 // Never stores anything from /api (your library, videos, logins).
 const PREFIX = 'homemedia-shell-';
-const CACHE = PREFIX + 'v7';
+const CACHE = PREFIX + 'v8';
 const SHELL = [
   './', 'index.html', 'theme.css', 'app.css', 'manifest.webmanifest',
   'vendor/preact-htm.js',
@@ -24,6 +24,12 @@ const APP_MARKER = '<script type="module" src="js/app.js">';
 async function isAppFile(url, res) {
   if (!url.pathname.endsWith('/') && !url.pathname.endsWith('/index.html')) return true;
   try { return (await res.text()).includes(APP_MARKER); } catch { return false; }
+}
+
+async function retire() {
+  const keys = await caches.keys();
+  await Promise.all(keys.filter((k) => k.startsWith(PREFIX)).map((k) => caches.delete(k)));
+  await self.registration.unregister();
 }
 
 self.addEventListener('install', (e) => {
@@ -50,9 +56,15 @@ self.addEventListener('fetch', (e) => {
   e.respondWith(
     fetch(e.request)
       .then(async (res) => {
-        if (res.ok && await isAppFile(url, res.clone())) {
+        if (!res.ok) return res;
+        if (await isAppFile(url, res.clone())) {
+          // Keep the worker alive until the copy is written; a failed write never breaks the page.
           const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(e.request, copy));
+          e.waitUntil(caches.open(CACHE).then((c) => c.put(e.request, copy)).catch(() => {}));
+        } else {
+          // The server no longer serves the app at this address (e.g. it was rolled back):
+          // remove homemedia's offline copy and this worker so they can't come back offline.
+          e.waitUntil(retire());
         }
         return res;
       })

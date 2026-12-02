@@ -32,7 +32,7 @@ const SYNC_MAX = 10;
 function shiftCues(video, offset) {
   for (const track of video.textTracks) {
     if (!track.cues) continue;
-    for (const cue of track.cues) {
+    for (const cue of [...track.cues]) { // copy: the live list re-sorts as times change
       if (cue.hmStart === undefined) { cue.hmStart = cue.startTime; cue.hmEnd = cue.endTime; }
       cue.startTime = Math.max(0, cue.hmStart + offset);
       cue.endTime = Math.max(cue.startTime + 0.1, cue.hmEnd + offset);
