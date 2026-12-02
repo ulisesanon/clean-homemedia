@@ -96,9 +96,20 @@ Order, top to bottom:
 8. **Shows & collections**.
 
 ### Library (stage 1)
-Title, All/Movies/Shows switch, genre chips (single choice), count
-("128 titles"), 3-column poster grid on phone. Sort: Recently added / A–Z /
-Year. Empty state: "Nothing here yet. Try another genre or type."
+Title and count ("2,414 titles", tabular numbers). A **filter bar that sticks
+to the top** while you scroll: All/Movies/Shows switch, then one row of
+compact controls (sideways-scrolling on phone): **Unwatched** (checkbox
+button), **Genre**, **Year** (decades), **Quality** (4K / 1080p / 720p / SD),
+**Sort** (Recently added / A–Z / Year), and **Clear (n)** when filters are on.
+Each dropdown shows its name and choice ("GENRE Comedy") and opens the
+phone's own picker; a control that's set gets an accent border. Unwatched,
+Year and Quality appear only when the server sends `facets` (proposed, see
+API.md "Proposed"). Filters are kept in the address
+(`#/library?genre=Comedy&unwatched=1&decade=1950&res=4k`). 3-column poster
+grid on phone, more columns on wider screens; 60 posters load at a time as
+you scroll, off-screen posters aren't drawn (`content-visibility`), images load
+lazily. Empty: "Nothing here yet. Try another genre or type." With filters:
+"Nothing matches these filters." + **Clear filters**.
 
 ### Title page (stage 1)
 Laid out like a cinema "title card" (owner's reference, Dec 2026):

@@ -88,9 +88,13 @@ export const api = {
   home: () => get('/home'),
   removeContinue: (id) => request('DELETE', `/continue/${enc(id)}`),
 
-  libraryPath: ({ type = 'all', genre = '', sort = 'added', offset = 0, limit = 60 }) => {
+  // unwatched / decade / resolution are proposed filters (docs/API.md "Proposed").
+  libraryPath: ({ type = 'all', genre = '', sort = 'added', unwatched = false, decade = '', resolution = '', offset = 0, limit = 60 }) => {
     const q = new URLSearchParams({ type, sort, offset, limit });
     if (genre) q.set('genre', genre);
+    if (unwatched) q.set('unwatched', 'true');
+    if (decade) q.set('decade', decade);
+    if (resolution) q.set('resolution', resolution);
     return `/library?${q}`;
   },
   library: (params) => get(api.libraryPath(params)),

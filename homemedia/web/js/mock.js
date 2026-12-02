@@ -112,6 +112,31 @@ const TECH = {
   sh5b4a: { resolution: '1080p', hdr: null, video_codec: 'H.264', audio_codec: 'AC-3', audio_channels: '5.1', container: 'MKV', size: 7800000000 },
 };
 for (const t of TITLES) if (TECH[t.id]) t.tech = TECH[t.id];
+// A big archive of made-up films so the Library can be tried with thousands of
+// titles (no artwork: colour blocks). Deterministic, so reloads look the same.
+const ARCHIVE_SIZE = 2400;
+(function addArchive() {
+  const A = ['Silent', 'Northern', 'Last', 'Glass', 'Paper', 'Iron', 'Hidden', 'Golden', 'Winter', 'Distant', 'Velvet', 'Broken', 'Midnight', 'Painted', 'Lonely', 'Crimson'];
+  const B = ['Harbor', 'Express', 'Garden', 'Signal', 'Avenue', 'Lantern', 'Circus', 'Frontier', 'Orchard', 'Station', 'Island', 'Letter', 'Mirror', 'Canyon', 'Ballroom', 'Bridge'];
+  const C = ['', '', '', ' II', ' Returns', ' at Dawn', ' in Spring', ' of Mars'];
+  const GEN = ['Comedy', 'Drama', 'Thriller', 'Romance', 'Horror', 'Sci-fi', 'Action', 'Family', 'Music', 'Documentary'];
+  const COL = [['#C9A227', '#1B1608', '#2A2617'], ['#B84A62', '#FBEFF2', '#2A1419'], ['#2F4A6D', '#E9EEF5', '#141C27'], ['#5F7F6B', '#F1F5EF', '#18201B'],
+    ['#8C3B2E', '#F6E7D8', '#24130F'], ['#46505E', '#ECEFF3', '#191C21'], ['#D7C49E', '#2B2416', '#221E15'], ['#1F6F78', '#E6F6F7', '#11272A']];
+  const RES = ['2160p', '1080p', '1080p', '1080p', '720p', '480p'];
+  const RAT = ['family', 'teen', 'teen', 'mature'];
+  let seed = 7;
+  const rnd = (n) => { seed = (seed * 16807) % 2147483647; return seed % n; };
+  for (let i = 0; i < ARCHIVE_SIZE; i++) {
+    const title = A[rnd(A.length)] + ' ' + B[rnd(B.length)] + C[rnd(C.length)];
+    const year = 1915 + rnd(106);
+    const g1 = GEN[rnd(GEN.length)], g2 = GEN[rnd(GEN.length)];
+    const [bg, fg, tint] = COL[rnd(COL.length)];
+    const t = T(`vg${i.toString(36)}`, 'movie', title, year, 70 + rnd(80), RAT[rnd(RAT.length)], g1 === g2 ? [g1] : [g1, g2], bg, fg, tint,
+      'A film from the family archive. The real server fills this in from TMDB.', { added: 20 + i });
+    t.tech = { resolution: RES[rnd(RES.length)], hdr: null, video_codec: 'H.264', audio_codec: 'AAC', audio_channels: '2.0', container: 'MP4', size: (8 + rnd(40)) * 100000000 };
+    TITLES.push(t);
+  }
+})();
 const byId = new Map(TITLES.map((t) => [t.id, t]));
 function findVideo(id) {
   if (byId.has(id)) return { title: byId.get(id) };
@@ -161,6 +186,11 @@ function nextUp(t) {
   const eps = t.seasons.flatMap((s) => s.episodes);
   const started = eps.find((e) => prog()[e.id] && !isWatched(e.id));
   return (started || eps.find((e) => !isWatched(e.id)) || eps[0]).id;
+}
+function resBucket(t) {
+  const n = parseInt((t.tech || {}).resolution, 10);
+  if (!n) return null;
+  return n >= 2000 ? '4k' : n >= 1000 ? '1080p' : n >= 700 ? '720p' : 'sd';
 }
 function posterItem(t) {
   return { id: t.id, kind: t.kind, title: t.title, year: t.year, badge: t.badge || null,
@@ -240,14 +270,26 @@ export async function handle(method, fullPath, body, mode) {
   if (method === 'GET' && path === '/library') {
     if (mode === 'empty') return json(200, { total: 0, items: [] });
     const type = q.get('type') || 'all', genre = q.get('genre'), sort = q.get('sort') || 'added';
-    let items = TITLES.filter(visible)
+    // Proposed filters (docs/API.md "Proposed"): unwatched, decade, resolution.
+    const unwatched = q.get('unwatched') === 'true', decade = Number(q.get('decade')) || 0, res = q.get('resolution');
+    const all = TITLES.filter(visible);
+    let items = all
       .filter((t) => type === 'all' || t.kind === type)
-      .filter((t) => !genre || t.genres.includes(genre));
+      .filter((t) => !genre || t.genres.includes(genre))
+      .filter((t) => !unwatched || !(isWatched(t.id) || (t.seasons && t.seasons.every((s) => s.episodes.every((e) => isWatched(e.id))))))
+      .filter((t) => !decade || (t.year >= decade && t.year < decade + 10))
+      .filter((t) => !res || resBucket(t) === res);
     items.sort(sort === 'title' ? (a, b) => a.title.localeCompare(b.title)
       : sort === 'year' ? (a, b) => (b.year || 9999) - (a.year || 9999)
       : (a, b) => a.added - b.added);
     const offset = Number(q.get('offset') || 0), limit = Number(q.get('limit') || 60);
-    return json(200, { total: items.length, items: items.slice(offset, offset + limit).map(posterItem) });
+    const facets = {
+      genres: [...new Set(all.flatMap((t) => t.genres))].sort(),
+      decades: [...new Set(all.filter((t) => t.year).map((t) => Math.floor(t.year / 10) * 10))].sort((a, b) => b - a),
+      resolutions: ['4k', '1080p', '720p', 'sd'].filter((r) => all.some((t) => resBucket(t) === r)),
+      unwatched: true,
+    };
+    return json(200, { total: items.length, items: items.slice(offset, offset + limit).map(posterItem), facets });
   }
 
   if (method === 'GET' && parts[0] === 'titles') {

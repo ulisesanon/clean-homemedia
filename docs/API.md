@@ -177,6 +177,30 @@ common values across its episodes).
 - Any key may be missing or `null`. Without `tech` the title page shows no
   specs and no Technical block.
 
+### P2. Library filters and facets
+
+`GET /api/library` takes three more optional parameters, combined with the
+existing `type`, `genre`, `sort`, `offset`, `limit`:
+
+| Parameter | Values | Meaning |
+|---|---|---|
+| `unwatched` | `true` | Only titles this profile hasn't finished (for shows: any episode unwatched) |
+| `decade` | `1950` | Year from 1950 to 1959 |
+| `resolution` | `4k`, `1080p`, `720p`, `sd` | Picture size bucket (same rule as P1) |
+
+The response adds `facets`: the choices worth offering for this profile's
+whole library (not narrowed by the current filters), so the UI never offers a
+filter that can only return nothing.
+
+```json
+{"total": 2414, "items": ["…"],
+ "facets": {"genres": ["Comedy", "Drama"], "decades": [2020, 2010, 1950],
+            "resolutions": ["4k", "1080p", "720p", "sd"], "unwatched": true}}
+```
+
+Without `facets` the app shows only Type, Genre (from `/api/home`) and Sort,
+exactly as in stage 1, and never sends the new parameters.
+
 ## Later stages (shape to be filled in when built)
 
 | Stage | Endpoints |
