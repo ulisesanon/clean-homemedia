@@ -51,6 +51,8 @@ homemedia/
   web/          the web app (built separately)
 install.sh      one-shot installer for Ubuntu/Debian (service, shared folder, firewall,
                 automatic updates, nightly backup)
+install-arr.sh  optional add-on: Radarr/Sonarr as library managers for media you own
+                (no indexers or download clients). See docs/ARR.md
 ```
 
 - Albums are grouped by album name within a folder. Compilations with a

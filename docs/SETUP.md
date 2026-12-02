@@ -287,6 +287,9 @@ Movies and TV shows go in the **videos** folder of the same shared folder.
 Follow **[VIDEOS.md](VIDEOS.md)** to name them so posters show up and to
 connect Infuse.
 
+**Optional:** to have your rips renamed and organised automatically, add
+Radarr (movies) and Sonarr (TV) as library managers: see **[ARR.md](ARR.md)**.
+
 ## Part 8: Security
 
 The installer already turns on a firewall, a limit on password guessing,

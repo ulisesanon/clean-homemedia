@@ -104,8 +104,22 @@ def media_info(path: Path) -> dict:
 
 def _clean(text: str) -> str:
     text = text.replace(".", " ").replace("_", " ")
-    text = re.sub(r"\s+", " ", text)
-    return text.strip(" -[]()")
+    text = re.sub(r"\s+", " ", text).strip(" -")
+    # Drop brackets left dangling at either end ("Show (" or "[1080p"), but keep
+    # balanced ones that are part of the name, like "The Office (US)".
+    while text and text[-1] in "([" :
+        text = text[:-1].strip(" -")
+    while text and text[0] in ")]":
+        text = text[1:].strip(" -")
+    while text.endswith(")") and text.count(")") > text.count("("):
+        text = text[:-1].strip(" -")
+    while text.endswith("]") and text.count("]") > text.count("["):
+        text = text[:-1].strip(" -")
+    while text.startswith("(") and text.count("(") > text.count(")"):
+        text = text[1:].strip(" -")
+    while text.startswith("[") and text.count("[") > text.count("]"):
+        text = text[1:].strip(" -")
+    return text
 
 
 def parse(relpath: str) -> dict:
