@@ -456,10 +456,11 @@ button.avatar:active { opacity: 0.7; }
   .hero-back { top: var(--space-5); left: var(--space-5); }
   .hero-content { margin: 0; padding: 120px var(--space-7) var(--space-7); max-width: 720px; gap: var(--space-4); }
   .hero-title-text { font-size: clamp(3rem, 5vw, 4.25rem); }
-  .hero-actions { flex-direction: row; align-items: stretch; margin-top: var(--space-3); }
+  .hero-actions { flex-direction: row; flex-wrap: wrap; align-items: stretch; margin-top: var(--space-3); }
   .btn-play { width: auto; padding: 0 var(--space-6); }
-  .hero-small-actions { display: flex; }
-  .action { flex-direction: row; min-height: var(--play-h); padding: 0 var(--space-4); font-size: var(--fs-md); gap: var(--space-2); }
+  .hero-small-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  /* Labels stay on one line; the row wraps as a whole if it runs out of room */
+  .action { flex-direction: row; flex: 0 0 auto; white-space: nowrap; min-height: var(--play-h); padding: 0 var(--space-4); font-size: var(--fs-md); gap: var(--space-2); }
   .title-page[aria-busy] .hero-content { margin-top: 0; width: 100%; }
   .sk-play { width: 200px; }
   .sk-actions { height: var(--play-h); width: 380px; }
