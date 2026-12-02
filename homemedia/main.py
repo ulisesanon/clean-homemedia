@@ -16,6 +16,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from . import __version__, config, db, webdav
+from .security import SECURITY_HEADERS, LoginGuard, client_ip, minutes
 from .scanner import Scanner
 from .subsonic import make_router
 from .videos import VideoScanner
@@ -49,19 +50,38 @@ def create_app(cfg: config.Config) -> FastAPI:
     app = FastAPI(title="homemedia", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.scanner = scanner
     app.state.video_scanner = video_scanner
-    app.include_router(make_router(cfg, scanner))
-    app.include_router(webdav.make_router(cfg))
+    guard = LoginGuard()
+    app.state.login_guard = guard
+    app.include_router(make_router(cfg, scanner, guard))
+    app.include_router(webdav.make_router(cfg, guard))
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        for k, v in SECURITY_HEADERS.items():
+            response.headers.setdefault(k, v)
+        return response
 
     security = HTTPBasic()
 
-    def require_login(creds: HTTPBasicCredentials = Depends(security)):
+    def require_login(request: Request, creds: HTTPBasicCredentials = Depends(security)):
+        ip = client_ip(request)
+        wait = guard.blocked_for(ip)
+        if wait:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Too many wrong passwords. Try again in {minutes(wait)}.",
+                headers={"Retry-After": str(wait)},
+            )
         ok_user = secrets.compare_digest(creds.username.encode(), cfg.username.encode())
         ok_pass = secrets.compare_digest(creds.password.encode(), cfg.password.encode())
         if not (ok_user and ok_pass):
+            guard.failure(ip)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 headers={"WWW-Authenticate": "Basic"},
             )
+        guard.success(ip)
 
     @app.get("/", response_class=HTMLResponse, dependencies=[Depends(require_login)])
     def home(request: Request):
@@ -161,4 +181,6 @@ def run() -> None:
     cfg = config.load()
     app = create_app(cfg)
     log.info("homemedia %s starting on port %d, music folder %s", __version__, cfg.port, cfg.music_dir)
-    uvicorn.run(app, host=cfg.host, port=cfg.port, log_level="warning")
+    # proxy_headers (the default) trusts X-Forwarded-For only from this machine,
+    # e.g. `tailscale serve`, so login limits still count each device separately.
+    uvicorn.run(app, host=cfg.host, port=cfg.port, log_level="warning", server_header=False)

@@ -22,6 +22,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, Response
 
 from .config import Config
+from .security import LoginGuard, client_ip
 
 PREFIX = "/dav"
 DAV_HEADERS = {"DAV": "1", "MS-Author-Via": "DAV", "Allow": "OPTIONS, PROPFIND, GET, HEAD"}
@@ -94,8 +95,9 @@ def _entry(root: Path, path: Path) -> str:
     )
 
 
-def make_router(cfg: Config) -> APIRouter:
+def make_router(cfg: Config, guard: LoginGuard | None = None) -> APIRouter:
     router = APIRouter()
+    guard = guard or LoginGuard()
     root = cfg.videos_dir
 
     @router.api_route(PREFIX, methods=["OPTIONS", "PROPFIND", "GET", "HEAD", "PUT", "DELETE", "MKCOL", "MOVE", "COPY", "PROPPATCH", "LOCK", "UNLOCK"])
@@ -103,8 +105,16 @@ def make_router(cfg: Config) -> APIRouter:
     async def dav(request: Request, subpath: str = ""):
         if request.method == "OPTIONS":
             return Response(status_code=200, headers=DAV_HEADERS)
+        ip = client_ip(request)
+        wait = guard.blocked_for(ip)
+        if wait:
+            return Response("Too many wrong passwords. Try again later.", status_code=429, headers={"Retry-After": str(wait)})
         if not _authorized(cfg, request):
+            # The first request without credentials is a normal challenge, not a failed login.
+            if request.headers.get("authorization"):
+                guard.failure(ip)
             return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="homemedia"'})
+        guard.success(ip)
         if request.method not in ("PROPFIND", "GET", "HEAD"):
             return Response("This share is read-only.", status_code=403, headers=DAV_HEADERS)
 

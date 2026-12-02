@@ -26,6 +26,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from . import __version__, db
 from .config import Config
 from .scanner import Scanner, extract_embedded_art, now_iso
+from .security import LoginGuard, client_ip, minutes
 
 log = logging.getLogger("homemedia.subsonic")
 
@@ -970,8 +971,9 @@ def _check_auth(cfg: Config, p: Params) -> None:
     raise ApiError(40, "Wrong username or password")
 
 
-def make_router(cfg: Config, scanner: Scanner) -> APIRouter:
+def make_router(cfg: Config, scanner: Scanner, guard: LoginGuard | None = None) -> APIRouter:
     router = APIRouter()
+    guard = guard or LoginGuard()
 
     @router.api_route("/rest/{method}", methods=["GET", "POST", "HEAD"])
     async def handle(method: str, request: Request):
@@ -986,14 +988,20 @@ def make_router(cfg: Config, scanner: Scanner) -> APIRouter:
         params = Params(items)
 
         handler = HANDLERS.get(name)
+        ip = client_ip(request)
+        wait = guard.blocked_for(ip)
+        if wait:
+            return render(params, error=ApiError(40, f"Too many wrong passwords. Try again in {minutes(wait)}."))
         try:
             _check_auth(cfg, params)
-            if handler is None:
-                raise ApiError(0, f"'{name}' is not supported yet")
         except ApiError as e:
             if e.code == 40:
-                log.warning("Failed login for user %r from %s", params.get("u"), request.client.host if request.client else "?")
+                guard.failure(ip)
+                log.warning("Failed login for user %r from %s", params.get("u"), ip)
             return render(params, error=e)
+        guard.success(ip)
+        if handler is None:
+            return render(params, error=ApiError(0, f"'{name}' is not supported yet"))
 
         from starlette.concurrency import run_in_threadpool
 

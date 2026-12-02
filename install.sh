@@ -53,7 +53,7 @@ fi
 say "Installing system packages (this can take a few minutes)…"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-PKGS=(python3 python3-venv python3-pip ffmpeg avahi-daemon git)
+PKGS=(python3 python3-venv python3-pip ffmpeg avahi-daemon git ufw unattended-upgrades)
 [[ "${SETUP_SHARE:-n}" =~ ^[Yy] ]] && PKGS+=(samba)
 apt-get install -y -qq "${PKGS[@]}" >/dev/null
 
@@ -62,6 +62,7 @@ say "Creating folders…"
 id homemedia &>/dev/null || useradd --system --home "$DATA_DIR" --shell /usr/sbin/nologin homemedia
 mkdir -p "$DATA_DIR" "$CONF_DIR" "$MEDIA_DIR/music" "$MEDIA_DIR/videos"
 chown -R homemedia:homemedia "$DATA_DIR"
+chmod 750 "$DATA_DIR"
 if [[ -n "$LOGIN_USER" ]]; then
   chown "$LOGIN_USER":"$LOGIN_USER" "$MEDIA_DIR" "$MEDIA_DIR/music" "$MEDIA_DIR/videos"
 fi
@@ -98,6 +99,29 @@ chmod 640 "$CONF"
 
 # ---------------------------------------------------------------- service
 say "Setting it to start automatically…"
+# Restrictions on what homemedia may do. If a bug (or a malicious media file
+# exploiting ffmpeg) ever took over the process, it could only write to its own
+# data folder and couldn't gain extra rights. Media folders stay readable.
+HARDEN="NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=$DATA_DIR
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0027"
 cat > /etc/systemd/system/homemedia.service <<EOF
 [Unit]
 Description=homemedia music server
@@ -112,13 +136,55 @@ WorkingDirectory=$APP_DIR
 ExecStart=$APP_DIR/venv/bin/python -m homemedia
 Restart=on-failure
 RestartSec=5
+$HARDEN
 
 [Install]
 WantedBy=multi-user.target
 EOF
+
+# Nightly backup of homemedia's data (playlists, favourites, profiles), last 14 kept.
+cat > /etc/systemd/system/homemedia-backup.service <<EOF
+[Unit]
+Description=Back up homemedia's data
+
+[Service]
+Type=oneshot
+User=homemedia
+Group=homemedia
+Environment=HOMEMEDIA_CONFIG=$CONF
+WorkingDirectory=$APP_DIR
+ExecStart=$APP_DIR/venv/bin/python -m homemedia.backup
+$HARDEN
+EOF
+cat > /etc/systemd/system/homemedia-backup.timer <<EOF
+[Unit]
+Description=Back up homemedia's data every night
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+
 systemctl daemon-reload
 systemctl enable homemedia >/dev/null 2>&1
 systemctl restart homemedia
+systemctl enable --now homemedia-backup.timer >/dev/null 2>&1 || true
+
+# ---------------------------------------------------------------- automatic security updates
+say "Turning on automatic security updates…"
+cat > /etc/apt/apt.conf.d/20auto-upgrades <<EOF
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+EOF
+cat > /etc/apt/apt.conf.d/52homemedia-unattended <<EOF
+// Some security fixes need a restart. Do it at 4:30 am, when nobody's watching.
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-Time "04:30";
+EOF
 
 # ---------------------------------------------------------------- laptop: ignore lid
 mkdir -p /etc/systemd/logind.conf.d
@@ -140,6 +206,7 @@ if [[ "${SETUP_SHARE:-n}" =~ ^[Yy] ]]; then
    comment = homemedia music and videos
    path = $MEDIA_DIR
    valid users = $LOGIN_USER
+   hosts allow = 127.0.0.1 10. 172.16.0.0/12 192.168. 100.64.0.0/10 fe80::/10 fc00::/7
    read only = no
    create mask = 0644
    directory mask = 0755
@@ -151,10 +218,57 @@ EOF
   systemctl restart smbd
 fi
 
-# ---------------------------------------------------------------- firewall (only if on)
-if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
-  ufw allow $PORT/tcp >/dev/null
-  ufw allow Samba >/dev/null 2>&1 || true
+# Shared folders set up by older versions: only answer home-network and Tailscale devices.
+if [[ -f /etc/samba/smb.conf ]] && grep -q '^\[media\]' /etc/samba/smb.conf && \
+   ! sed -n '/^\[media\]/,/^\[/p' /etc/samba/smb.conf | grep -q "hosts allow"; then
+  sed -i '/^\[media\]/a\   hosts allow = 127.0.0.1 10. 172.16.0.0/12 192.168. 100.64.0.0/10 fe80::/10 fc00::/7' /etc/samba/smb.conf
+  systemctl restart smbd 2>/dev/null || true
+fi
+
+# ---------------------------------------------------------------- firewall
+# Only devices on the home network or on Tailscale can reach the server.
+# Everything else coming in is blocked. Outgoing traffic is unaffected.
+say "Turning on the firewall…"
+LAN_RANGES=(10.0.0.0/8 172.16.0.0/12 192.168.0.0/16)
+# IPv6 home-network ranges, only if the firewall has IPv6 turned on.
+if grep -qi '^IPV6=yes' /etc/default/ufw 2>/dev/null; then
+  LAN_RANGES+=(fe80::/10 fc00::/7)
+fi
+FW_OK=1
+# IPv4 and Tailscale rules must all succeed; IPv6 rules are a bonus (some
+# systems can't do IPv6 firewalling), so their failure doesn't count.
+fw() {
+  local a
+  if ufw "$@" >/dev/null 2>&1; then return 0; fi
+  for a in "$@"; do [[ "$a" == *:* && "$a" == */* ]] && return 0; done
+  FW_OK=0
+}
+allow_port() {  # port protocol label
+  local src
+  for src in "${LAN_RANGES[@]}"; do
+    fw allow from "$src" to any port "$1" proto "$2" comment "homemedia: $3"
+  done
+  fw allow in on tailscale0 to any port "$1" proto "$2" comment "homemedia: $3 (Tailscale)"
+}
+fw default deny incoming
+fw default allow outgoing
+allow_port 22 tcp "remote login (SSH)"
+allow_port "$PORT" tcp "music, videos and status page"
+for src in "${LAN_RANGES[@]}"; do
+  fw allow from "$src" to any port 5353 proto udp comment "homemedia: homemedia.local names"
+done
+if [[ -f /etc/samba/smb.conf ]] && grep -q '^\[media\]' /etc/samba/smb.conf; then
+  allow_port 445 tcp "shared folder"
+  allow_port 139 tcp "shared folder"
+  allow_port 137 udp "shared folder"
+  allow_port 138 udp "shared folder"
+fi
+# Only switch the firewall on if every rule went in, so SSH can't get locked out.
+if [[ $FW_OK -eq 1 ]] && ufw --force enable >/dev/null 2>&1; then
+  :
+else
+  warn "Couldn't set up the firewall completely, so it was left off. Everything else is set up."
+  warn "See which rules were added with:  sudo ufw show added"
 fi
 
 # ---------------------------------------------------------------- done

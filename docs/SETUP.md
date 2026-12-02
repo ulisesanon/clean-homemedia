@@ -255,6 +255,12 @@ the internet.
 - To check your upload speed, run a test at <https://speedtest.net> on any
   device at home, ideally in the evening, and note the **Upload** number.
 
+## Security
+
+The installer already turns on a firewall, a limit on password guessing,
+automatic security updates and nightly backups. Four short steps need you,
+including HTTPS and logging in with a key: see **[SECURITY.md](SECURITY.md)**.
+
 ## Part 7: Videos (Infuse)
 
 Movies and TV shows go in the **videos** folder of the same shared folder.
