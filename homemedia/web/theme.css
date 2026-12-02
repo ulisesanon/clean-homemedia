@@ -1,0 +1,82 @@
+/*
+ * homemedia theme: every colour, font, size and corner radius lives here.
+ * Change a value below and the whole app follows. (Spec: docs/UI.md, "Design tokens".)
+ */
+
+@font-face { font-family: "Inter"; font-weight: 400; font-style: normal; font-display: swap; src: url("fonts/inter-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Inter"; font-weight: 500; font-style: normal; font-display: swap; src: url("fonts/inter-latin-500-normal.woff2") format("woff2"); }
+@font-face { font-family: "Inter"; font-weight: 600; font-style: normal; font-display: swap; src: url("fonts/inter-latin-600-normal.woff2") format("woff2"); }
+@font-face { font-family: "Space Grotesk"; font-weight: 700; font-style: normal; font-display: swap; src: url("fonts/space-grotesk-latin-700-normal.woff2") format("woff2"); }
+
+:root {
+  color-scheme: dark;
+
+  /* Colours */
+  --bg: #0E0F12;          /* page background */
+  --surface: #16181D;     /* cards, rows */
+  --surface-2: #1C1E24;   /* buttons, chips, inputs */
+  --surface-3: #23262D;   /* loading placeholders, toasts */
+  --border: #2A2D35;      /* chip and input borders */
+  --border-strong: #4A4E58; /* outlined buttons */
+  --text: #F3F1EC;        /* main text */
+  --text-soft: #D9D6CF;   /* text on dark bands and tinted pages */
+  --muted: #A3A6AE;       /* secondary text (4.5:1 on --bg) */
+  --disabled: #8A8E97;    /* greyed-out buttons */
+  --accent: #F2A541;      /* primary buttons, active tab, progress */
+  --accent-hover: #FFC777;
+  --on-accent: #1A1206;   /* text on accent */
+  --ok: #6EDBA8;          /* added / success */
+  --info: #7FB2FF;        /* approved */
+  --danger: #FF8A7A;      /* errors */
+  --on-avatar: #14151A;   /* initial on a profile colour */
+  --kids-badge: #FF8A7A;
+  --on-kids-badge: #2A0F0B;
+  --scrim: rgba(10, 10, 12, 0.78);        /* dark band over artwork */
+  --glass: rgba(243, 241, 236, 0.10);     /* chips/buttons on tinted pages */
+  --glass-strong: rgba(243, 241, 236, 0.16);
+  --tabbar-bg: rgba(14, 15, 18, 0.94);
+
+  /* Fonts */
+  --font-heading: "Space Grotesk", system-ui, sans-serif;
+  --font-text: "Inter", system-ui, -apple-system, sans-serif;
+  --text-base: 16px;      /* grows with "Larger text" */
+
+  /* Corner radius */
+  --radius-poster: 12px;
+  --radius-card: 18px;
+  --radius-banner: 20px;
+  --radius-button: 14px;
+  --radius-chip: 999px;
+
+  /* Sizes */
+  --tap: 44px;            /* smallest touch target */
+  --gutter: 16px;         /* side padding on phone */
+  --poster-w: 112px;      /* poster width in rows on phone */
+  --tile-w: 232px;        /* Continue watching tile width on phone */
+  --episode-w: 240px;     /* episode card width on the title page */
+  --banner-h: 340px;      /* featured banner height on phone */
+  --tabbar-h: 64px;
+  --play-big: 76px;       /* player play/pause button */
+
+  /* Motion */
+  --ease: cubic-bezier(.2, .7, .2, 1);
+  --speed: 180ms;
+}
+
+/* Wider screens: iPad, desktop browsers */
+@media (min-width: 700px) {
+  :root {
+    --gutter: clamp(24px, 4vw, 48px);
+    --poster-w: 150px;
+    --tile-w: 300px;
+    --episode-w: 280px;
+    --banner-h: 440px;
+  }
+}
+
+/* Profile setting "Larger text" */
+:root.larger-text { --text-base: 19px; }
+
+/* Profile setting "Reduce motion" (and the iPhone's own setting) */
+:root.reduce-motion { --speed: 0ms; }
+@media (prefers-reduced-motion: reduce) { :root { --speed: 0ms; } }

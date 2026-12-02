@@ -61,7 +61,9 @@ leaving a kids profile requires the household PIN; returns `204`.
               "request_alerts": true}}
 ```
 
-`PATCH /api/me/settings` with any subset of `settings`.
+`PATCH /api/me/settings` with any subset of `settings`. Allowed values:
+`caption_style` is `default`, `large` or `high_contrast`; `cellular_quality`
+is `saver`, `auto` or `best`; the rest are `true`/`false`.
 
 ### Home
 

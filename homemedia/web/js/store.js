@@ -1,0 +1,72 @@
+// Shared app state: who is logged in, their settings, toasts, and navigation.
+import { useEffect, useState } from '../vendor/preact-htm.js';
+
+const listeners = new Set();
+export const state = {
+  me: null,          // body of GET /api/me, or null when not logged in
+  toasts: [],        // [{id, text, tone}]
+};
+function emit() { for (const fn of listeners) fn(); }
+export function setState(patch) { Object.assign(state, patch); emit(); }
+
+/** Re-render a component whenever shared state changes. */
+export function useStore() {
+  const [, force] = useState(0);
+  useEffect(() => {
+    const fn = () => force((n) => n + 1);
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+  }, []);
+  return state;
+}
+
+// ---- Toasts (shown at the top, disappear on their own) ----------------------
+let toastId = 0;
+export function toast(text, tone = 'ok') {
+  const id = ++toastId;
+  setState({ toasts: [...state.toasts, { id, text, tone }].slice(-3) });
+  setTimeout(() => setState({ toasts: state.toasts.filter((t) => t.id !== id) }), 3200);
+}
+
+// ---- Settings: apply the ones that change the whole page --------------------
+export function applySettings(settings = {}) {
+  const root = document.documentElement;
+  root.classList.toggle('larger-text', !!settings.larger_text);
+  root.classList.toggle('reduce-motion', !!settings.reduce_motion);
+}
+
+// ---- Remember the last profile on this device -------------------------------
+const LAST_KEY = 'hm-last-profile';
+const LONG_AWAY_MS = 14 * 24 * 60 * 60 * 1000; // show the picker again after 2 weeks away
+export function rememberProfile(id) {
+  try { localStorage.setItem(LAST_KEY, JSON.stringify({ id, at: Date.now() })); } catch { /* private mode */ }
+}
+export function forgetProfile() {
+  try { localStorage.removeItem(LAST_KEY); } catch { /* ignore */ }
+}
+export function profileStillFresh(id) {
+  try {
+    const last = JSON.parse(localStorage.getItem(LAST_KEY) || 'null');
+    return !!last && last.id === id && Date.now() - last.at < LONG_AWAY_MS;
+  } catch { return false; }
+}
+
+// ---- Navigation (address looks like  /#/library?genre=Comedy) ---------------
+export function go(path, { replace = false } = {}) {
+  const hash = '#' + path;
+  if (replace) location.replace(hash);
+  else location.hash = hash;
+}
+// A rough record of the screens visited in this tab, so Back knows whether
+// there is an app screen to return to.
+const visited = [location.hash];
+window.addEventListener('hashchange', () => {
+  if (visited.length > 1 && visited[visited.length - 2] === location.hash) visited.pop();
+  else visited.push(location.hash);
+});
+export function canGoBack() { return visited.length > 1; }
+/** Go back if there is somewhere in the app to go back to, else to `fallback`. */
+export function back(fallback = '/') {
+  if (canGoBack()) history.back();
+  else go(fallback, { replace: true });
+}

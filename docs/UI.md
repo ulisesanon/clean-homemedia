@@ -82,14 +82,25 @@ Title, All/Movies/Shows switch, genre chips (single choice), count
 Year. Empty state: "Nothing here yet. Try another genre or type."
 
 ### Title page (stage 1)
-- Tinted page background from `colors.tint`; backdrop or colour block at top
-  with the title logo; back button.
-- Meta line + rating badge; genre chips (→ Library); **Play/Resume/Play
-  again** (accent, full width); a row of three: **My list** (toggles, toast),
-  **Mark watched**, **Download in app** (shown greyed out; offline needs the
-  future native app).
-- Overview; "Directed by" and "Starring" name chips (→ person page, stage 3).
-- Shows: season picker and episode list (still, progress bar, "Watched"/"New").
+Laid out like a cinema "title card" (owner's reference, Dec 2026):
+- **Title card** at the top: backdrop (or colour block) filling the card, with
+  the details on top of it: small "Movie" / "Show · 6 episodes" label, title
+  logo (or the title in Space Grotesk), meta line + rating badge, genre chips
+  (→ Library), overview (3 lines, "More" to expand), then **Play/Resume/Play
+  again** (accent) and **My list** (toggles, toast), **Mark watched**,
+  **Download in app** (greyed out; offline needs the future native app).
+  Back button in the top-left corner. Page background tinted from
+  `colors.tint`.
+  - Phone: artwork across the top, details below it fading out of the
+    artwork; Play full width, the other three in a row.
+  - iPad/desktop: rounded card with the details on the left over a dark
+    shade, buttons in one row.
+- Shows: **Seasons selector right under the title card** (Season 1 / Season 2
+  chips), then **Episodes as a sideways-scrolling row** of 16:9 thumbnails,
+  each with a progress bar under it, "E3 Beach Day" and "11 min · Watched /
+  New / 8 min left". The episode that's up next is outlined and scrolled into
+  view.
+- "Directed by" and "Starring" name chips below (→ person page, stage 3).
 
 ### Player (stage 1 basic, stage 2 and 5 extras)
 - Native `<video>` (so AirPlay and Picture in Picture work), custom controls
