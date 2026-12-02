@@ -187,11 +187,6 @@ session is now a different profile (someone switched profile while the player
 was still open), the answer is `409` with code `profile_changed` and **nothing
 is saved**. The app should stop saving progress for that player.
 
-### Artwork
-
-`GET /api/art/{id}/{poster|backdrop|logo|still}?w=342`: images cached on the
-server, resized to the requested width.
-
 ### Admin (admin profiles only; others get `403 admin_only`)
 
 `GET /api/admin/profiles`
@@ -226,6 +221,11 @@ try one). `DELETE /api/admin/titles/{id}/rating` goes back to automatic
 
 `POST /api/admin/scan`: look for new videos now (and fetch their details);
 `202`.
+
+### Artwork
+
+`GET /api/art/{id}/{poster|backdrop|logo|still}?w=342`: images cached on the
+server, resized to the requested width.
 
 ## Later stages (shape to be filled in when built)
 
