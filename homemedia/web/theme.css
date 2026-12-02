@@ -1,0 +1,153 @@
+/*
+ * homemedia theme: every colour, font, size, space and corner radius lives here.
+ * Change a value below and the whole app follows. (Spec: docs/UI.md, "Design tokens".)
+ *
+ * Style: Apple-native feel (Human Interface Guidelines) in a warm gray palette
+ * with one amber accent. Text uses the device's own system font (SF Pro on
+ * iPhone, iPad and Mac): no font files are shipped, and Apple's SF fonts and
+ * SF Symbols are never bundled (their licence doesn't allow it in web apps).
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* ---- Surfaces: page → raised → control → highest ---------------------- */
+  --bg: #131211;          /* page background */
+  --surface: #1B1A18;     /* cards, rows, notices */
+  --surface-2: #24221F;   /* buttons, chips, inputs */
+  --surface-3: #2E2B28;   /* loading placeholders, toasts, pressed */
+  --surface-4: #45413C;   /* selected segment (iOS segmented control thumb) */
+
+  /* ---- Lines (always 1px: --line) --------------------------------------- */
+  --line: 1px;
+  --hairline: 1px;        /* separators: 1px, thinner on Retina screens (below) */
+  --border: #36332F;        /* hairlines, chip and input borders */
+  --border-strong: #55504A; /* hover, outlined buttons */
+
+  /* ---- Text ---------------------------------------------------------------- */
+  --text: #ECE8E1;        /* main text (15:1 on --bg) */
+  --text-soft: #D4CFC7;   /* text on artwork and tinted pages */
+  --muted: #A8A39A;       /* secondary text (7:1 on --bg, 6:1 on tints) */
+  --disabled: #7D786F;    /* greyed-out controls (not for reading text) */
+
+  /* ---- Accent and status ---------------------------------------------------- */
+  --accent: #F2A541;      /* primary buttons, active tab, progress, focus */
+  --accent-hover: #FFBE66;
+  --accent-press: #D98D2B;
+  --on-accent: #1A1206;   /* text on accent (9:1) */
+  --ok: #6EDBA8;          /* added / success */
+  --on-ok: #0E2A1E;
+  --info: #7FB2FF;        /* approved */
+  --on-info: #0B1A33;
+  --danger: #FF8A7A;      /* errors */
+  --on-danger: #2A0F0B;
+  --on-avatar: #14130F;   /* initial on a profile colour */
+  --kids-badge: #FF8A7A;
+  --on-kids-badge: #2A0F0B;
+
+  /* ---- Layers over artwork and video -------------------------------------- */
+  --black: #000;
+  --white: #FFF;
+  --overlay: rgba(19, 18, 17, 0.72);       /* buttons sitting on artwork */
+  --overlay-strong: rgba(12, 11, 10, 0.88); /* left shade of the desktop title card */
+  --scrim: rgba(12, 11, 10, 0.78);         /* dark band over artwork, sheet backdrop */
+  --glass: rgba(236, 232, 225, 0.06);      /* control fill on tinted pages */
+  --glass-strong: rgba(236, 232, 225, 0.12);
+  --line-on-art: rgba(236, 232, 225, 0.22); /* 1px borders over artwork / tints */
+  --line-on-art-strong: rgba(236, 232, 225, 0.45);
+  --track: rgba(236, 232, 225, 0.16);      /* empty part of progress bars */
+  --tabbar-bg: rgba(19, 18, 17, 0.94);
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.40); /* toasts, sheets, menus */
+  --shadow-thumb: 0 3px 8px rgba(0, 0, 0, 0.12), 0 3px 1px rgba(0, 0, 0, 0.04); /* segmented thumb, switch knob */
+  --material: rgba(30, 28, 26, 0.82);      /* translucent bars and cards over video */
+  --glyph-shadow: 0 1px 6px rgba(0, 0, 0, 0.4); /* white glyphs and text over video */
+
+  /* Caption styles (Profile → Caption style) */
+  --cap-bg: rgba(0, 0, 0, 0.6);
+  --cap-text: #FFF;
+  --cap-contrast-bg: #000;
+  --cap-contrast-text: #FFE45C;
+  --cap-preview-a: #5F7F6B;
+  --cap-preview-b: #2F4A6D;
+
+  /* ---- Type ------------------------------------------------------------------ */
+  --font-text: -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --font-heading: var(--font-text); /* SF Pro Display on Apple devices: same family, bold */
+  --font-rounded: ui-rounded, -apple-system, BlinkMacSystemFont, system-ui, sans-serif; /* profile initials */
+  --text-base: 16px;      /* grows with "Larger text" */
+  /* iOS text styles (Dynamic Type "Large" sizes) */
+  --fs-label: 0.6875rem;  /* 11  caption 2: small uppercase labels */
+  --fs-xs: 0.75rem;       /* 12  caption 1 */
+  --fs-sm: 0.8125rem;     /* 13  footnote: secondary lines */
+  --fs-md: 0.9375rem;     /* 15  subheadline */
+  --fs-body: 1.0625rem;   /* 17  body, headline, list rows */
+  --fs-lg: 1.375rem;      /* 22  title 2: section headings */
+  --fs-xl: 2.125rem;      /* 34  large title */
+  --fs-display: clamp(2.125rem, 9vw, 4.25rem); /* title-page title */
+  --track-label: 0.06em;  /* letter spacing for uppercase labels */
+  --track-large: 0.01em;  /* large titles */
+  --lh-tight: 1.05;
+  --lh-text: 1.5;
+
+  /* ---- Space (4px steps) ----------------------------------------------------- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
+
+  /* ---- Corner radius (iOS-like rounded rectangles) ------------------------------ */
+  --radius-poster: 8px;
+  --radius-card: 12px;    /* grouped lists, cards, notices */
+  --radius-banner: 14px;
+  --radius-button: 12px;
+  --radius-chip: 8px;
+  --radius-sheet: 14px;
+  --radius-seg: 9px;      /* segmented control track */
+  --radius-seg-thumb: 7px;
+  --radius-small: 6px;    /* small labels, thumbnails */
+
+  /* ---- Sizes ------------------------------------------------------------------ */
+  --tap: 44px;            /* smallest touch target */
+  --control-h: 44px;      /* standard button height */
+  --play-h: 50px;         /* large filled button (Play) */
+  --navbar-h: 44px;       /* compact navigation bar */
+  --seg-h: 32px;          /* segmented control (iOS) */
+  --gutter: 16px;         /* side padding on phone */
+  --poster-w: 112px;      /* poster width in rows on phone */
+  --tile-w: 232px;        /* Continue watching tile width on phone */
+  --episode-w: 248px;     /* episode card width on the title page */
+  --banner-h: 340px;      /* featured banner height on phone */
+  --tabbar-h: 56px;
+  --play-big: 76px;       /* player play/pause button */
+  --page-max: 1440px;
+
+  /* ---- Motion ---------------------------------------------------------------- */
+  --ease: cubic-bezier(.2, .7, .2, 1);
+  --speed: 160ms;
+}
+
+/* Wider screens: iPad, desktop browsers */
+@media (min-width: 700px) {
+  :root {
+    --gutter: clamp(24px, 4vw, 48px);
+    --poster-w: 150px;
+    --tile-w: 300px;
+    --episode-w: 288px;
+    --banner-h: 440px;
+    --fs-md: 1rem;
+  }
+}
+
+/* Retina screens: iOS-thin separators (one device pixel) */
+@media (min-resolution: 2dppx) { :root { --hairline: 0.5px; } }
+
+/* Profile setting "Larger text" */
+:root.larger-text { --text-base: 19px; }
+
+/* Profile setting "Reduce motion" (and the iPhone's own setting) */
+:root.reduce-motion { --speed: 0ms; }
+@media (prefers-reduced-motion: reduce) { :root { --speed: 0ms; } }
