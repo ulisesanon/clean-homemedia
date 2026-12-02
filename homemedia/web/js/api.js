@@ -13,16 +13,19 @@ export class ApiError extends Error {
 }
 
 // ---- Demo mode -------------------------------------------------------------
+// Lasts only for this visit (this browser tab), so a browser that once tried
+// the demo never shows sample data in place of the real library.
 const DEMO_KEY = 'hm-demo';
 function readDemoFlag() {
+  try { localStorage.removeItem(DEMO_KEY); } catch { /* older builds kept it here */ }
   try {
     const p = new URLSearchParams(location.search);
     if (p.has('demo')) {
       const v = p.get('demo');
-      if (v === 'off' || v === '0') localStorage.removeItem(DEMO_KEY);
-      else localStorage.setItem(DEMO_KEY, v || 'on');
+      if (v === 'off' || v === '0') sessionStorage.removeItem(DEMO_KEY);
+      else sessionStorage.setItem(DEMO_KEY, v || 'on');
     }
-    return localStorage.getItem(DEMO_KEY);
+    return sessionStorage.getItem(DEMO_KEY);
   } catch { return null; }
 }
 export const demo = readDemoFlag(); // null, 'on', 'empty' or 'offline'

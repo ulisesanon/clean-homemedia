@@ -4,7 +4,7 @@ import { html, useEffect, useRef, useState } from '../../vendor/preact-htm.js';
 import { api, forget } from '../api.js';
 import { useLoad } from '../hooks.js';
 import { back, toast } from '../store.js';
-import { bytes, percent, plural, rating, resolutionLabel, runtime } from '../format.js';
+import { bytes, left, percent, plural, rating, resolutionLabel, runtime } from '../format.js';
 import { Art, BackButton, Chip, Icon, PosterArt, Problem, genreHref } from '../ui.js';
 import { playTitle } from './player.js';
 
@@ -209,7 +209,7 @@ function Episodes({ t, nextId, onPlay }) {
     <div class="hscroll episode-row" ref=${rowRef}>
       ${season.episodes.map((e) => {
         const pct = e.watched ? 100 : percent(e.progress);
-        const status = e.watched ? 'Watched' : e.new ? 'New' : pct > 0 ? `${runtime(e.progress.duration - e.progress.seconds) || '1 min'} left` : '';
+        const status = e.watched ? 'Watched' : e.new ? 'New' : pct > 0 ? left(e.progress) : '';
         const isNext = e.id === nextId;
         return html`<button class="episode" key=${e.id} data-next=${isNext ? 'true' : 'false'} onClick=${() => onPlay(season, e)}
             aria-label=${`Episode ${e.number}, ${e.title}${isNext ? ', up next' : ''}${status ? ', ' + status : ''}`}>

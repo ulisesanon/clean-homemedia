@@ -17,12 +17,13 @@ export function clock(seconds) {
   return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
 }
 
-/** Time left, e.g. "34 min left" */
+/** Time left, e.g. "34 min left"; under a minute: "Less than a minute left" */
 export function left(progress) {
   if (!progress || !progress.duration) return '';
   if (progress.label) return progress.label;
   const rest = Math.max(0, progress.duration - progress.seconds);
-  return `${runtime(rest) || '1 min'} left`;
+  if (rest < 60) return 'Less than a minute left';
+  return `${runtime(rest)} left`;
 }
 
 export function percent(progress) {

@@ -16,8 +16,10 @@ Then open <http://localhost:8765/?demo> in a browser. It uses built-in sample
 movies and shows (`js/mock.js`) instead of the server.
 
 - Logins: any password works except `wrong`; Alex's PIN and the Kids PIN are `1234`.
+- Demo mode lasts only for that browser tab: open a new tab without `?demo`
+  and you're back on the real server (or add `?demo=off`).
 - `?demo=empty` shows the empty library, `?demo=offline` shows "Can't reach
-  homemedia", and `?demo=off` goes back to the real server.
+  homemedia".
 - Nosferatu shows the "Getting this one ready" message the player gives for
   files that still need converting.
 
