@@ -21,6 +21,20 @@ AUTH = (USER, PASSWORD)
     ("Doctor.Who.2005.S01E01.Rose.720p.HDTV.mkv",
      dict(kind="episode", show="Doctor Who", year=2005, season=1, episode=1, title="Rose")),
     ("Shows/Friends/Friends 3x07.avi", dict(kind="episode", show="Friends", season=3, episode=7)),
+    # Radarr / Sonarr naming (TRaSH scheme with IMDb IDs and quality tags)
+    ("Movies/Heat (1995) {imdb-tt0113277}/Heat (1995) {imdb-tt0113277} - [Bluray-1080p].mkv",
+     dict(kind="movie", title="Heat", year=1995)),
+    # Radarr's Standard Movie Format from docs/ARR.md, with an edition
+    ("Movies/Heat (1995) {imdb-tt0113277}/Heat (1995) {imdb-tt0113277} {edition-Director's Cut}.mkv",
+     dict(kind="movie", title="Heat", year=1995)),
+    ("Heat (1995) {imdb-tt0113277} {edition-Director's Cut}.mkv", dict(kind="movie", title="Heat", year=1995)),
+    ("Movies/Blade Runner 2049 (2017) {imdb-tt1856101}/Blade Runner 2049 (2017) {imdb-tt1856101}.mkv",
+     dict(kind="movie", title="Blade Runner 2049", year=2017)),
+    ("TV Shows/Doctor Who (2005) {imdb-tt0436992}/Season 01/Doctor Who (2005) - S01E01 - Rose [HDTV-720p].mkv",
+     dict(kind="episode", show="Doctor Who", year=2005, season=1, episode=1, title="Rose")),
+    ("TV Shows/The Office (US) {imdb-tt0386676}/Season 02/The Office (US) - S02E05 - Halloween.mkv",
+     dict(kind="episode", show="The Office (US)", season=2, episode=5, title="Halloween")),
+    ("Movies/Some.Movie.(2001).mkv", dict(kind="movie", title="Some Movie", year=2001)),
 ])
 def test_parse(path, expect):
     got = parse(path)
@@ -88,11 +102,11 @@ def test_webdav_get_range_and_escape(client, videos):
 
 
 def test_video_library_and_status_page(client, videos):
-    page = client.get("/", auth=AUTH).text
+    page = client.get("/status", auth=AUTH).text
     assert '1</div><div class="l">movies' in page
     assert '1</div><div class="l">TV shows' in page
     assert "mystery.mp4" in page  # flagged: no year
     (videos / "Movies" / "mystery.mp4").rename(videos / "Movies" / "Mystery (1999).mp4")
     client.app.state.video_scanner.scan()
-    page = client.get("/", auth=AUTH).text
+    page = client.get("/status", auth=AUTH).text
     assert "mystery.mp4" not in page and '2</div><div class="l">movies' in page

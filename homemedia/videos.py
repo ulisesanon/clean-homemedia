@@ -15,9 +15,11 @@ Recognised layouts (the same ones Infuse, Plex and Jellyfin use):
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
+import subprocess
 import threading
 from pathlib import Path
 
@@ -51,10 +53,152 @@ def video_id(relpath: str) -> str:
     return "vi" + hashlib.sha1(relpath.encode()).hexdigest()[:12]
 
 
+def show_id(show: str) -> str:
+    """Episodes of the same show (by name, ignoring case) share one show ID."""
+    return "sh" + hashlib.sha1(show.strip().lower().encode()).hexdigest()[:12]
+
+
+# What an iPhone (Safari's video player) can play directly, with no conversion.
+DIRECT_CONTAINERS = {"mp4", "m4v", "mov"}
+DIRECT_VIDEO = {"h264", "hevc"}
+DIRECT_AUDIO = {"aac", "mp3", "ac3", "eac3", "alac"}
+# Colour formats iPhones decode: 8-bit 4:2:0 H.264 only (High 10, 4:2:2 and
+# 4:4:4 H.264 don't play), and 8- or 10-bit 4:2:0 HEVC.
+DIRECT_PIX_FMTS = {
+    "h264": {"yuv420p", "yuvj420p"},
+    "hevc": {"yuv420p", "yuvj420p", "yuv420p10le"},
+}
+# ffprobe/ffmpeg may only open local files: a booby-trapped "video" (really a
+# playlist) can't make them fetch addresses on the network.
+PROTOCOLS = ["-protocol_whitelist", "file,pipe"]
+
+
+def probe(path: Path) -> dict:
+    """Read a file's format with ffprobe. Returns {} if ffprobe can't read it."""
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", *PROTOCOLS, "-print_format", "json", "-show_format", "-show_streams",
+             str(path)],
+            capture_output=True, timeout=60, check=True, stdin=subprocess.DEVNULL,
+        ).stdout
+        return json.loads(out)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+
+
+VIDEO_NAMES = {"h264": "H.264", "hevc": "HEVC", "av1": "AV1", "vp9": "VP9", "mpeg2video": "MPEG-2",
+               "mpeg4": "MPEG-4", "vc1": "VC-1"}
+AUDIO_NAMES = {"aac": "AAC", "ac3": "AC-3", "eac3": "E-AC-3", "dts": "DTS", "truehd": "TrueHD", "flac": "FLAC",
+               "opus": "Opus", "mp3": "MP3", "alac": "ALAC", "vorbis": "Vorbis", "pcm_s16le": "PCM",
+               "pcm_s24le": "PCM"}
+LANGS = {"eng": ("en", "English"), "spa": ("es", "Spanish"), "fra": ("fr", "French"), "fre": ("fr", "French"),
+         "deu": ("de", "German"), "ger": ("de", "German"), "ita": ("it", "Italian"), "por": ("pt", "Portuguese"),
+         "jpn": ("ja", "Japanese"), "kor": ("ko", "Korean"), "zho": ("zh", "Chinese"), "chi": ("zh", "Chinese"),
+         "rus": ("ru", "Russian"), "nld": ("nl", "Dutch"), "dut": ("nl", "Dutch"), "swe": ("sv", "Swedish"),
+         "hin": ("hi", "Hindi"), "ara": ("ar", "Arabic"), "pol": ("pl", "Polish"), "tur": ("tr", "Turkish")}
+
+
+GENERIC_HANDLERS = {"SoundHandler", "Core Media Audio", "GPAC ISO Audio Handler", "Mainconcept MP4 Sound Media Handler",
+                    "ISO Media file produced by Google Inc.", ""}
+
+
+def _channels(stream: dict) -> str | None:
+    n = stream.get("channels")
+    if not n:
+        return None
+    return {1: "1.0", 2: "2.0", 3: "2.1", 6: "5.1", 7: "6.1", 8: "7.1"}.get(n, f"{n}ch")
+
+
+def _audio_label(stream: dict) -> str:
+    name = AUDIO_NAMES.get(stream.get("codec_name"), (stream.get("codec_name") or "").upper())
+    profile = stream.get("profile") or ""
+    if stream.get("codec_name") == "dts" and profile.startswith("DTS-HD"):
+        name = profile  # "DTS-HD MA", "DTS-HD HRA"
+    return name
+
+
+def _hdr(video: dict) -> str | None:
+    if any("DOVI" in (d.get("side_data_type") or "") for d in video.get("side_data_list") or []):
+        return "Dolby Vision"
+    return {"smpte2084": "HDR10", "arib-std-b67": "HLG"}.get(video.get("color_transfer"))
+
+
+def _audio_tracks(streams: list) -> list[dict]:
+    tracks = []
+    for n, s in enumerate((s for s in streams if s.get("codec_type") == "audio"), 1):
+        tags = s.get("tags") or {}
+        code = (tags.get("language") or "").lower()
+        lang, language = LANGS.get(code, (code if len(code) == 2 else None, None))
+        # MKV keeps a track name in "title"; MP4 in "handler_name" (often a
+        # generic placeholder, which isn't a real name).
+        title = tags.get("title") or tags.get("handler_name")
+        if title in GENERIC_HANDLERS:
+            title = None
+        label = " · ".join(x for x in (language, title) if x) or f"Track {n}"
+        detail = " ".join(x for x in (_audio_label(s), _channels(s)) if x)
+        track = {"id": f"a{n}", "label": label, "lang": lang, "detail": detail}
+        if (s.get("disposition") or {}).get("default"):
+            track["default"] = True
+        tracks.append(track)
+    return tracks
+
+
+def media_info(path: Path) -> dict:
+    """Duration, codecs and whether the iPhone can play the file as it is."""
+    info = probe(path)
+    if not info:
+        # ffprobe failed (timeout, file still copying, drive hiccup): unknown, not
+        # "unplayable", so the next scan tries again.
+        return {"duration": None, "container": path.suffix.lower().lstrip("."), "vcodec": None,
+                "acodec": None, "playable": None, "width": None, "height": None, "hdr": None,
+                "audio_label": None, "audio_channels": None, "audio_tracks": None}
+    streams = info.get("streams") or []
+    video = next((s for s in streams if s.get("codec_type") == "video"
+                  and not (s.get("disposition") or {}).get("attached_pic")), None)
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    try:
+        duration = float((info.get("format") or {}).get("duration") or 0) or None
+    except ValueError:
+        duration = None
+    ext = path.suffix.lower().lstrip(".")
+    vcodec = video.get("codec_name") if video else None
+    acodec = audio.get("codec_name") if audio else None
+    playable = (
+        ext in DIRECT_CONTAINERS
+        and "mp4" in (info.get("format") or {}).get("format_name", "")
+        and vcodec in DIRECT_VIDEO
+        and video.get("pix_fmt") in DIRECT_PIX_FMTS[vcodec]
+        # Safari only plays HEVC tagged "hvc1"; "hev1" files need repackaging (stage 2).
+        and (vcodec != "hevc" or video.get("codec_tag_string") == "hvc1")
+        and (audio is None or acodec in DIRECT_AUDIO)
+    )
+    return {"duration": duration, "container": ext, "vcodec": vcodec, "acodec": acodec,
+            "playable": int(playable),
+            "width": video.get("width") if video else None, "height": video.get("height") if video else None,
+            "hdr": _hdr(video) if video else None,
+            "audio_label": _audio_label(audio) if audio else None,
+            "audio_channels": _channels(audio) if audio else None,
+            "audio_tracks": json.dumps(_audio_tracks(streams))}
+
+
 def _clean(text: str) -> str:
     text = text.replace(".", " ").replace("_", " ")
-    text = re.sub(r"\s+", " ", text)
-    return text.strip(" -[]()")
+    text = re.sub(r"\s+", " ", text).strip(" -")
+    # Drop brackets left dangling at either end ("Show (" or "[1080p"), but keep
+    # balanced ones that are part of the name, like "The Office (US)".
+    while text and text[-1] in "([" :
+        text = text[:-1].strip(" -")
+    while text and text[0] in ")]":
+        text = text[1:].strip(" -")
+    while text.endswith(")") and text.count(")") > text.count("("):
+        text = text[:-1].strip(" -")
+    while text.endswith("]") and text.count("]") > text.count("["):
+        text = text[:-1].strip(" -")
+    while text.startswith("(") and text.count("(") > text.count(")"):
+        text = text[1:].strip(" -")
+    while text.startswith("[") and text.count("[") > text.count("]"):
+        text = text[1:].strip(" -")
+    return text
 
 
 def parse(relpath: str) -> dict:
@@ -124,6 +268,7 @@ class VideoScanner:
         self.db_path = db_path
         self.lock = threading.Lock()
         self.scanning = False
+        self.after_scan = []  # callbacks run after each scan (e.g. fetch TMDB details)
 
     def scan(self) -> None:
         if not self.lock.acquire(blocking=False):
@@ -136,6 +281,11 @@ class VideoScanner:
         finally:
             self.scanning = False
             self.lock.release()
+        for callback in self.after_scan:
+            try:
+                callback()
+            except Exception:
+                log.exception("After-scan step failed")
 
     def _scan(self) -> None:
         if not self.videos_dir.is_dir():
@@ -144,6 +294,8 @@ class VideoScanner:
         conn = db.connect(self.db_path)
         try:
             known = {r["path"]: r["mtime"] for r in conn.execute("SELECT path, mtime FROM videos")}
+            # Files whose last check failed are checked again even if unchanged.
+            retry = {r["path"] for r in conn.execute("SELECT path FROM videos WHERE playable IS NULL")}
             seen: set[str] = set()
             created = now_iso()
             for root, dirs, files in os.walk(self.videos_dir):
@@ -166,25 +318,42 @@ class VideoScanner:
                         n.startswith(stem) and os.path.splitext(n)[1].lower().lstrip(".") in SUBTITLE_EXTS
                         for n in names
                     )
-                    if known.get(rel) == st.st_mtime:
-                        conn.execute("UPDATE videos SET has_subs = ? WHERE path = ?", (int(has_subs), rel))
+                    if known.get(rel) == st.st_mtime and rel not in retry:
+                        conn.execute("UPDATE videos SET has_subs = ? WHERE path = ? AND has_subs != ?",
+                                     (int(has_subs), rel, int(has_subs)))
                         continue
+                    # Save what's done so far before the slow part: ffprobe can take
+                    # seconds per file, and holding the database lock that long would
+                    # make the app wait (or fail) to save watch progress.
+                    conn.commit()
                     info = parse(rel)
+                    info.update(media_info(path))
                     conn.execute(
                         """
                         INSERT INTO videos (id, path, mtime, size, kind, title, year, show, season,
-                                            episode, problem, has_subs, created)
+                                            episode, problem, has_subs, created, duration,
+                                            container, vcodec, acodec, playable, width, height, hdr,
+                                            audio_label, audio_channels, audio_tracks)
                         VALUES (:id, :path, :mtime, :size, :kind, :title, :year, :show, :season,
-                                :episode, :problem, :has_subs, :created)
+                                :episode, :problem, :has_subs, :created, :duration,
+                                :container, :vcodec, :acodec, :playable, :width, :height, :hdr,
+                                :audio_label, :audio_channels, :audio_tracks)
                         ON CONFLICT(id) DO UPDATE SET
                             mtime=excluded.mtime, size=excluded.size, kind=excluded.kind,
                             title=excluded.title, year=excluded.year, show=excluded.show,
                             season=excluded.season, episode=excluded.episode,
-                            problem=excluded.problem, has_subs=excluded.has_subs
+                            problem=excluded.problem, has_subs=excluded.has_subs,
+                            duration=excluded.duration, container=excluded.container,
+                            vcodec=excluded.vcodec, acodec=excluded.acodec,
+                            playable=excluded.playable, width=excluded.width, height=excluded.height,
+                            hdr=excluded.hdr, audio_label=excluded.audio_label,
+                            audio_channels=excluded.audio_channels, audio_tracks=excluded.audio_tracks
                         """,
                         {"id": video_id(rel), "path": rel, "mtime": st.st_mtime, "size": st.st_size,
                          "has_subs": int(has_subs), "created": created, **info},
                     )
+                    conn.commit()
+            conn.commit()
             if not seen and known:
                 log.warning("No videos found in %s, but the library has %d. Is the drive "
                             "connected? Keeping the library as it is.", self.videos_dir, len(known))

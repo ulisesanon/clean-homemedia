@@ -98,8 +98,8 @@ def test_ids_stable_across_rescan_and_removal(client):
 
 
 def test_status_page(client):
-    assert client.get("/").status_code == 401
-    r = client.get("/", auth=(USER, PASSWORD))
+    assert client.get("/status").status_code == 401
+    r = client.get("/status", auth=(USER, PASSWORD))
     assert r.status_code == 200 and "3</div><div class=\"l\">songs" in r.text
 
 

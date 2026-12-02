@@ -221,6 +221,27 @@ def read_song(music_dir: Path, path: Path) -> dict | None:
     }
 
 
+BATCH = 200
+SONG_UPSERT = """
+                        INSERT INTO songs (id, path, mtime, size, title, album_id, album_name,
+                            album_artist_tag, folder, artist_id, artist_name, track, disc, year,
+                            genre, duration, bitrate, suffix, content_type, has_art, created)
+                        VALUES (:id, :path, :mtime, :size, :title, :album_id, :album_name,
+                            :album_artist_tag, :folder, :artist_id, :artist_name, :track, :disc,
+                            :year, :genre, :duration, :bitrate, :suffix, :content_type, :has_art,
+                            :created)
+                        ON CONFLICT(id) DO UPDATE SET
+                            mtime=excluded.mtime, size=excluded.size, title=excluded.title,
+                            album_id=excluded.album_id, album_name=excluded.album_name,
+                            album_artist_tag=excluded.album_artist_tag, folder=excluded.folder,
+                            artist_id=excluded.artist_id, artist_name=excluded.artist_name,
+                            track=excluded.track, disc=excluded.disc, year=excluded.year,
+                            genre=excluded.genre, duration=excluded.duration,
+                            bitrate=excluded.bitrate, suffix=excluded.suffix,
+                            content_type=excluded.content_type, has_art=excluded.has_art
+                        """
+
+
 class Scanner:
     def __init__(self, music_dir: Path, db_path: Path):
         self.music_dir = music_dir
@@ -255,6 +276,7 @@ class Scanner:
             known = {r["path"]: r["mtime"] for r in conn.execute("SELECT path, mtime FROM songs")}
             seen: set[str] = set()
             created = now_iso()
+            batch: list[dict] = []
 
             if not self.music_dir.is_dir():
                 log.warning("Music folder %s does not exist", self.music_dir)
@@ -281,30 +303,13 @@ class Scanner:
                     song = read_song(self.music_dir, path)
                     if song is None:
                         continue
-                    conn.execute(
-                        """
-                        INSERT INTO songs (id, path, mtime, size, title, album_id, album_name,
-                            album_artist_tag, folder, artist_id, artist_name, track, disc, year,
-                            genre, duration, bitrate, suffix, content_type, has_art, created)
-                        VALUES (:id, :path, :mtime, :size, :title, :album_id, :album_name,
-                            :album_artist_tag, :folder, :artist_id, :artist_name, :track, :disc,
-                            :year, :genre, :duration, :bitrate, :suffix, :content_type, :has_art,
-                            :created)
-                        ON CONFLICT(id) DO UPDATE SET
-                            mtime=excluded.mtime, size=excluded.size, title=excluded.title,
-                            album_id=excluded.album_id, album_name=excluded.album_name,
-                            album_artist_tag=excluded.album_artist_tag, folder=excluded.folder,
-                            artist_id=excluded.artist_id, artist_name=excluded.artist_name,
-                            track=excluded.track, disc=excluded.disc, year=excluded.year,
-                            genre=excluded.genre, duration=excluded.duration,
-                            bitrate=excluded.bitrate, suffix=excluded.suffix,
-                            content_type=excluded.content_type, has_art=excluded.has_art
-                        """,
-                        {**song, "created": created},
-                    )
-                    if self.count % 500 == 0:
-                        conn.commit()
+                    # Tags are read with no database lock held; songs are saved in
+                    # quick batches, so the music apps never wait on a scan.
+                    batch.append({**song, "created": created})
+                    if len(batch) >= BATCH:
+                        self._save(conn, batch)
 
+            self._save(conn, batch)
             if not seen and known:
                 # A completely empty folder while the library has songs almost
                 # always means the drive isn't connected. Keep the library.
@@ -323,6 +328,13 @@ class Scanner:
             conn.commit()
         finally:
             conn.close()
+
+    @staticmethod
+    def _save(conn, batch: list[dict]) -> None:
+        if batch:
+            conn.executemany(SONG_UPSERT, batch)
+            conn.commit()
+            batch.clear()
 
     def _assign_albums(self, conn) -> dict[str, str]:
         """Group songs into albums and return {album_id: album artist name}.
