@@ -28,6 +28,7 @@ endpoint's shape in code without updating this file in the same pull request.
 - **Kids profiles:** the server filters everything (lists, search, details) to
   Family-rated titles. The UI doesn't need to filter, but should show the
   KIDS badge from `/api/me`. Titles with no known rating are hidden from kids.
+- `PATCH /api/me/settings` returns `{"settings": {…all settings…}}`.
 - **Ratings** (`rating`): `family` (G, PG, TV-Y, TV-Y7, TV-G, TV-PG), `teen`
   (PG-13, TV-14), `adult` (R, NC-17, TV-MA) or `null` (unknown).
 - **Error codes** used so far: `not_logged_in` (401), `wrong_password` /
@@ -74,8 +75,6 @@ If no household PIN has been set, no PIN is needed.
 `PATCH /api/me/settings` with any subset of `settings`. Allowed values:
 `caption_style` is `default`, `large` or `high_contrast`; `cellular_quality`
 is `saver`, `auto` or `best`; the rest are `true`/`false`.
-
-The response is `{"settings": {…all settings…}}`.
 
 ### Home
 
