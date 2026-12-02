@@ -2,7 +2,7 @@
 // Picture in Picture work) with homemedia's controls on top.
 import { html, useEffect, useRef, useState } from '../../vendor/preact-htm.js';
 import { api, forget } from '../api.js';
-import { back, go, useStore } from '../store.js';
+import { back, go, useStore, sessionChangedElsewhere } from '../store.js';
 import { clock } from '../format.js';
 import { Icon, Problem } from '../ui.js';
 
@@ -44,7 +44,7 @@ export function PlayerScreen({ id }) {
   // Save progress (every ~10 s while playing, on pause and when leaving).
   const save = (keepalive = false) => {
     const v = video.current;
-    if (!v || !v.duration || !isFinite(v.duration)) return;
+    if (!v || !v.duration || !isFinite(v.duration) || sessionChangedElsewhere) return;
     lastSaved.current = v.currentTime;
     api.progress(id, v.currentTime, v.duration, { keepalive }).then(() => forget('/home'), () => {});
   };

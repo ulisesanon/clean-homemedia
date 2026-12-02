@@ -3,7 +3,7 @@
 // Always tries the network first, so updates show up straight away.
 // Never stores anything from /api (your library, videos, logins).
 const PREFIX = 'homemedia-shell-';
-const CACHE = PREFIX + 'v4';
+const CACHE = PREFIX + 'v5';
 const SHELL = [
   './', 'index.html', 'theme.css', 'app.css', 'manifest.webmanifest',
   'vendor/preact-htm.js',
@@ -18,6 +18,15 @@ const SHELL = [
 // Only these exact files are ever stored or served from the copy: never
 // another page on the server (such as the logged-in status page).
 const SHELL_URLS = new Set(SHELL.map((p) => new URL(p, self.registration.scope).href));
+
+// The start page is stored only if it really is the app's page, so if the
+// server ever serves something else at this address (such as a logged-in
+// status page) it is never kept on the device.
+const APP_MARKER = '<script type="module" src="js/app.js">';
+async function isAppFile(url, res) {
+  if (!url.pathname.endsWith('/') && !url.pathname.endsWith('/index.html')) return true;
+  try { return (await res.text()).includes(APP_MARKER); } catch { return false; }
+}
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -36,8 +45,11 @@ self.addEventListener('fetch', (e) => {
   if (!SHELL_URLS.has(url.origin + url.pathname)) return; // not one of the app's own files: leave it alone
   e.respondWith(
     fetch(e.request)
-      .then((res) => {
-        if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
+      .then(async (res) => {
+        if (res.ok && await isAppFile(url, res.clone())) {
+          const copy = res.clone();
+          caches.open(CACHE).then((c) => c.put(e.request, copy));
+        }
         return res;
       })
       .catch(() => caches.match(e.request, { ignoreSearch: true })

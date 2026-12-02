@@ -43,6 +43,18 @@ export function applySettings(settings = {}) {
 
 // ---- Remember the last profile on this device -------------------------------
 const LAST_KEY = 'hm-last-profile';
+// Another tab on this device logged in as someone else (or logged out). The
+// login cookie is shared between tabs, so this tab must stop and start over.
+export let sessionChangedElsewhere = false;
+window.addEventListener('storage', (e) => {
+  if (e.key !== LAST_KEY && e.key !== null) return;
+  let id = null;
+  try { id = JSON.parse(e.newValue || 'null')?.id ?? null; } catch { /* ignore */ }
+  const mine = state.me && state.me.profile.id;
+  if (!mine || id === mine) return;
+  sessionChangedElsewhere = true; // stops this tab saving progress for the wrong profile
+  location.reload();              // start over as whoever is logged in now
+});
 const LONG_AWAY_MS = 14 * 24 * 60 * 60 * 1000; // show the picker again after 2 weeks away
 export function rememberProfile(id) {
   try { localStorage.setItem(LAST_KEY, JSON.stringify({ id, at: Date.now() })); } catch { /* private mode */ }
