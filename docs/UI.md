@@ -138,7 +138,7 @@ Results: three swipeable cards (Play, Info), **Shuffle again**.
 Avatar, name, **Switch** (kids → PIN pad). Sections: Playback (autoplay, auto
 skip intros, quality on cellular), Captions & accessibility (caption style
 with live preview, audio descriptions, larger text, reduce motion),
-Notifications (request alerts), Downloads note, **Admin dashboard** (admins),
+Notifications ("Request updates", sub-text "Shown in the app": alerts are in-app only, never phone push or email), Downloads note, **Admin dashboard** (admins),
 and the TMDB credit: "This product uses the TMDB API but is not endorsed or
 certified by TMDB."
 

@@ -85,7 +85,7 @@ export function ProfileScreen() {
 
     ${kids ? null : html`<h2 class="section-label">Notifications</h2>
     <div class="settings-group">
-      <${Toggle} label="Request alerts" sub="Tell me when something I asked for is added" checked=${settings.request_alerts} onChange=${(v) => set('request_alerts', v)} />
+      <${Toggle} label="Request updates" sub="Shown in the app" checked=${settings.request_alerts} onChange=${(v) => set('request_alerts', v)} />
     </div>`}
 
     <div class="settings-group note">
