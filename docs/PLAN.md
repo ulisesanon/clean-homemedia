@@ -73,6 +73,20 @@ on them are marked *(tune)*.
    folder at it, so a reboot never leaves the server looking at an empty
    folder. No reformatting without an explicit yes.
 
+## How the work is split
+
+Two separate sessions, each on its own branch, merged through pull requests:
+
+| Session | Owns | Branch |
+|---|---|---|
+| **Server build** | `homemedia/*.py`, `install.sh`, tests, database | `build/stage-N` |
+| **Web app UI** | `homemedia/web/` (HTML, CSS, JS, icons, fonts) | `ui/stage-N` |
+
+They meet at **[API.md](API.md)** (what data the server provides) and
+**[UI.md](UI.md)** (what the screens look like and do). Change those files to
+agree on a change; don't change an endpoint in code without updating API.md
+in the same pull request.
+
 ## Build stages
 
 Each stage ends with something usable. The look is kept in one settings file

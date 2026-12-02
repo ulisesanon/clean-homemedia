@@ -1,0 +1,147 @@
+# homemedia web app: design spec
+
+What the web app looks like and how it behaves. Built from the approved
+clickable mockup: <https://claude.ai/artifact/DGdzqYxef621qSVy5kMiwZ>
+(iPhone prototype, browser, TV, admin, loading/offline/empty states). If this
+file and the mockup disagree, **this file wins**: it includes fixes from the
+usability review.
+
+Data comes from the server through [API.md](API.md). The build order is in
+[PLAN.md](PLAN.md).
+
+## Technical approach
+
+- **No build tools.** Plain HTML, CSS and JavaScript modules in
+  `homemedia/web/`, served as-is by the server. Nothing to install or compile
+  on the laptop. A tiny framework loaded as a module file (e.g. Preact + htm,
+  vendored into the repo, not loaded from a CDN) is fine.
+- **Where it lives:** the web app is served at `/`. The current status page
+  moves to `/status` (server session).
+- **Installable:** a web app manifest and icons, so "Add to Home Screen" on
+  iPhone opens it full-screen with its own icon.
+- **Phone first**, then iPad and desktop browsers (fluid layout), then a TV
+  layout (large type, focus states) for AirPlay and later Apple TV.
+- **All design tokens in one file** (`web/theme.css`) so the look can be tuned
+  later with the real library.
+
+## Design tokens
+
+| Token | Value | Use |
+|---|---|---|
+| `--bg` | `#0E0F12` | Page background (dark theme) |
+| `--surface` | `#16181D` | Cards, rows |
+| `--surface-2` | `#1C1E24` | Buttons, chips, inputs |
+| `--border` | `#2A2D35` | Chip and input borders |
+| `--text` | `#F3F1EC` | Main text |
+| `--muted` | `#A3A6AE` | Secondary text (passes 4.5:1 on `--bg`) |
+| `--accent` | `#F2A541` | Primary buttons, active tab, progress |
+| `--on-accent` | `#1A1206` | Text on accent |
+| `--ok` / `--info` / `--danger` | `#6EDBA8` / `#7FB2FF` / `#FF8A7A` | Added / Approved / errors |
+| Fonts | **Space Grotesk** 700 for headings and title logos; **Inter** 400–600 for text | Self-hosted font files, not Google's servers |
+| Radius | posters 12, cards 16–20, buttons 14, chips fully round | |
+| Touch targets | **at least 44×44 px** | Everything tappable |
+
+Posters with no artwork: a block in the title's `colors.bg` with the title in
+Space Grotesk in `colors.fg`, the year above (as in the mockup).
+
+## Navigation
+
+- **Who's watching?** first, then remember the last profile on that device
+  (show the picker again only after switching or a long time away).
+- **Four tabs:** Home · Search · Library · Profile. Request lives inside
+  Search; Pick for me is a big button on Home.
+- Tab bar is hidden on full-screen views (title page, player, Pick for me results).
+- Swipe back from the left edge everywhere (standard iPhone behaviour).
+
+## Screens
+
+### Who's watching? (stage 1)
+2×2 grid of large rounded-square avatars (initial + profile colour), name,
+small tag (Admin / Family titles only). Password or PIN prompt when the
+profile needs one. "Manage profiles" (admin) at the bottom.
+
+### Home (stage 1)
+Order, top to bottom:
+1. Header: logo, KIDS badge on kids profiles, profile avatar (→ Profile).
+2. **Featured banner** (~340 px tall on phone): backdrop, the title logo
+   (or the title in Space Grotesk caps with thin rules above and below), a
+   dark band with year · runtime · genres, **Play/Resume** (accent) and
+   **More info**.
+3. **Continue watching**: 16:9 tiles with a progress bar and "34 min left".
+   A 44 px ✕ in the corner removes an item (toast: "Removed from Continue
+   watching").
+4. **Pick for me** card (accent) → Pick for me.
+5. **My list** (only if not empty).
+6. **Recently added**: posters; shows grouped with a badge ("3 new lessons").
+7. **Browse by genre**: 44 px chips → Library filtered by that genre.
+8. **Shows & collections**.
+
+### Library (stage 1)
+Title, All/Movies/Shows switch, genre chips (single choice), count
+("128 titles"), 3-column poster grid on phone. Sort: Recently added / A–Z /
+Year. Empty state: "Nothing here yet. Try another genre or type."
+
+### Title page (stage 1)
+- Tinted page background from `colors.tint`; backdrop or colour block at top
+  with the title logo; back button.
+- Meta line + rating badge; genre chips (→ Library); **Play/Resume/Play
+  again** (accent, full width); a row of three: **My list** (toggles, toast),
+  **Mark watched**, **Download in app** (shown greyed out; offline needs the
+  future native app).
+- Overview; "Directed by" and "Starring" name chips (→ person page, stage 3).
+- Shows: season picker and episode list (still, progress bar, "Watched"/"New").
+
+### Player (stage 1 basic, stage 2 and 5 extras)
+- Native `<video>` (so AirPlay and Picture in Picture work), custom controls
+  on top: close, title + episode, **AirPlay**, **captions** toggle; −10 s,
+  play/pause (accent, 76 px), +10 s; timeline with times.
+- Stage 2: resume, captions from the server, **Up next** card with an
+  8-second countdown at the credits (Play now / Cancel), autoplay setting.
+- Stage 5: **Skip intro** button (top-right of the video), scrubbing
+  preview image above the timeline.
+- Captions use the style chosen in settings (Default / Large / High contrast).
+
+### Search (stage 3) and requests (stage 4)
+- Search box; **Filters** button (shows a count when filters are on). Filters
+  stay hidden until you type or tap Filters: Everything/Title/Actor/Director
+  and decades.
+- Empty box: Recent searches (Clear), suggestions, **Your requests** with
+  status pills Requested / Approved / Added (hidden on kids profiles).
+- Results: "Showing results for **Keaton**" when a typo was corrected; person
+  cards; titles with **View** (in library) or **Request** (not yet), and a
+  "Starring …" / "Directed by …" line explaining the match; "Matched on IMDb".
+- Request sheet: poster, title, year, type, "Matched on IMDb ✓", seasons
+  choice for shows, optional note, **Send request** → toast.
+
+### Person page (stage 3)
+Avatar/photo, name, roles; "In your library" posters; "Not on homemedia yet"
+with Request buttons.
+
+### Pick for me (stage 3)
+Mood (Any / Something light / Edge of my seat / Big ideas); "Not watched yet"
+switch; **More filters** (collapsed, shows "2 set"): genres, type, length,
+rating (hidden on kids). Sticky bottom: "7 titles match" + **Show me three**.
+Results: three swipeable cards (Play, Info), **Shuffle again**.
+
+### Profile and settings (stage 1 basic)
+Avatar, name, **Switch** (kids → PIN pad). Sections: Playback (autoplay, auto
+skip intros, quality on cellular), Captions & accessibility (caption style
+with live preview, audio descriptions, larger text, reduce motion),
+Notifications (request alerts), Downloads note, **Admin dashboard** (admins),
+and the TMDB credit: "This product uses the TMDB API but is not endorsed or
+certified by TMDB."
+
+### Admin dashboard (stage 4–5, desktop layout)
+New requests (merged duplicates: "Sam and Alex want this"; Approve / Couldn't
+find it / Decline), Needs your check, Fix match, Preparing videos, Playback
+health, Server. See the mockup's admin artboard.
+
+### States (stage 1)
+Loading placeholders (grey blocks, no spinners), "Can't reach homemedia"
+(suggests Tailscale; Try again), empty library first run ("Nothing here yet …
+How to add videos"), toasts at the top for confirmations.
+
+## Accessibility (all stages)
+Real `<button>`/`<a>` elements; `aria-label` on icon-only buttons;
+`aria-pressed`/`role="switch"` on toggles; text contrast 4.5:1; respects
+reduce motion and larger text; captions on by default when available.

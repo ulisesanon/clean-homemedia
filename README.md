@@ -15,6 +15,7 @@ best existing iPhone apps instead of needing its own.
 🔒 **Security:** [docs/SECURITY.md](docs/SECURITY.md): what's protected and the few steps that need you.
 
 📋 **What's being built next:** [docs/PLAN.md](docs/PLAN.md), homemedia's own video app with profiles, requests and more.
+   Design spec: [docs/UI.md](docs/UI.md) · Server/app contract: [docs/API.md](docs/API.md)
 
 ## Status
 
