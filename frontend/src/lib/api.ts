@@ -56,9 +56,19 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { detail?: unknown } | null;
     const detail = typeof body?.detail === "string" ? body.detail : null;
-    throw new Error(detail ?? `The backend answered with HTTP ${res.status}`);
+    throw new ApiError(detail ?? `The backend answered with HTTP ${res.status}`, res.status);
   }
   return res.json() as Promise<T>;
+}
+
+// An error answer from the backend, with its HTTP status (e.g. 409).
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+  ) {
+    super(message);
+  }
 }
 
 export const getHealth = () => call<Health>("/health");

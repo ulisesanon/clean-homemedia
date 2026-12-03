@@ -19,7 +19,16 @@
 import type Hls from "hls.js";
 import { AlertTriangle, Info, Loader2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { directStreamUrl, playerClock, prepareHls, saveProgress, API_URL, type MediaItem, type Progress } from "@/lib/api";
+import {
+  ApiError,
+  directStreamUrl,
+  playerClock,
+  prepareHls,
+  saveProgress,
+  API_URL,
+  type MediaItem,
+  type Progress,
+} from "@/lib/api";
 import { cn, formatDuration } from "@/lib/utils";
 
 type Mode = "direct" | "hls";
@@ -189,7 +198,27 @@ export function Player({ item, onProgressSaved }: Props) {
       // HLS: ask the backend to prepare (convert) the video first.
       setBusy(true);
       setStatus("Preparing HLS… the first time, this converts the whole video and can take a while.");
-      const info = await prepareHls(mediaId).finally(() => !cancelled && setBusy(false));
+      let info;
+      try {
+        // If the video is already being converted (by an earlier click or
+        // another viewer), the backend answers 409 right away instead of
+        // making this request wait, so ask again every few seconds until
+        // it's ready. (The backend doesn't hold the request open: waiting
+        // requests used to tie up the server; found by a Greptile review.)
+        for (;;) {
+          try {
+            info = await prepareHls(mediaId);
+            break;
+          } catch (err) {
+            if (!(err instanceof ApiError && err.status === 409) || cancelled) throw err;
+            setStatus("Converting for HLS… (already in progress, checking again every few seconds)");
+            await new Promise((resolve) => setTimeout(resolve, 3000));
+            if (cancelled) return;
+          }
+        }
+      } finally {
+        if (!cancelled) setBusy(false);
+      }
       if (cancelled) return;
       setStatus(`HLS ready: ${info.segment_count} segments${info.cached ? " (from the cache)" : " (just converted)"}.`);
       const playlist = `${API_URL}${info.playlist_url}`;

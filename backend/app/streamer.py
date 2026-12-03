@@ -24,7 +24,9 @@ inside the media folder or the cache folder. So no request can ever read
 other files on the server.
 """
 
+import contextlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -42,6 +44,8 @@ import anyio
 from sqlalchemy.orm import Session
 
 from app.models import MediaItem
+
+logger = logging.getLogger("uvicorn.error")
 
 MEDIA_DIR = os.environ.get("MEDIA_DIR", "/media")
 # Where converted HLS files are kept. In Docker this is its own storage area
@@ -385,7 +389,12 @@ def _ffmpeg_command(source: Path, out_dir: Path) -> list[str]:
 HLS_VERSION_NAME = re.compile(r"^[0-9a-f]{16}$", re.ASCII)
 
 # How long a replaced conversion is kept for people still watching it.
+# Also: a video used this recently is never removed by the size limit.
 KEEP_OLD_VERSIONS_SECONDS = 6 * 60 * 60
+
+# Largest the whole transcode cache may get, in gigabytes (set
+# TRANSCODE_CACHE_MAX_GB to change it). See _enforce_cache_limit.
+TRANSCODE_CACHE_MAX_BYTES = int(float(os.environ.get("TRANSCODE_CACHE_MAX_GB", "50")) * 1e9)
 
 # Files of the older single-folder layout (before versions existed).
 _LEGACY_FILES = re.compile(r"^(index\.m3u8|seg_\d{3,6}\.ts|source\.json)$", re.ASCII)
@@ -452,6 +461,75 @@ def _clean_up(video_dir: Path) -> None:
             child.unlink(missing_ok=True)
 
 
+def _mark_used(video_dir: Path) -> None:
+    """Note that this video's conversion was just asked for (for the size limit)."""
+    # A failure here only affects which video the size limit removes first.
+    with contextlib.suppress(OSError):
+        (video_dir / "last_used").touch()
+
+
+def _folder_size(folder: Path) -> int:
+    total = 0
+    for path in folder.rglob("*"):
+        try:
+            if path.is_file():
+                total += path.stat().st_size
+        except OSError:
+            pass  # removed while we were counting
+    return total
+
+
+def _enforce_cache_limit(keep_media_id: int) -> None:
+    """Keep the whole transcode cache under TRANSCODE_CACHE_MAX_GB.
+
+    When it's over the limit, whole videos' conversions are removed, the
+    least recently used first (they're simply converted again if someone
+    asks for them later). Never removed: the video just converted, videos
+    used within KEEP_OLD_VERSIONS_SECONDS (someone may be watching), and
+    videos being converted right now. If only those remain, the cache may
+    stay over the limit for a while; a warning is logged.
+
+    Why (context for future changes; found by a Greptile review, and
+    CLAUDE.md asks for bounded transcode caches): without a limit, converting
+    a whole library would fill the host's disk with a second copy of it.
+    """
+    root = cache_root()
+    if not root.is_dir():
+        return
+    now = time.time()
+    videos = []
+    for child in root.iterdir():
+        if child.is_dir() and child.name.isdigit():
+            marker = child / "last_used"
+            last_used = marker.stat().st_mtime if marker.exists() else child.stat().st_mtime
+            videos.append((last_used, int(child.name), child, _folder_size(child)))
+    total = sum(size for *_, size in videos)
+    if total <= TRANSCODE_CACHE_MAX_BYTES:
+        return
+
+    for last_used, media_id, folder, size in sorted(videos):  # oldest first
+        if total <= TRANSCODE_CACHE_MAX_BYTES:
+            break
+        if media_id == keep_media_id or now - last_used < KEEP_OLD_VERSIONS_SECONDS:
+            continue
+        lock = _lock_for(media_id)
+        if not lock.acquire(blocking=False):
+            continue  # being converted right now
+        try:
+            shutil.rmtree(folder, ignore_errors=True)
+            total -= size
+            logger.info("Transcode cache over its limit: removed the conversion of video %d", media_id)
+        finally:
+            lock.release()
+
+    if total > TRANSCODE_CACHE_MAX_BYTES:
+        logger.warning(
+            "Transcode cache is %.2f GB, over its %.2f GB limit, but everything left was used recently",
+            total / 1e9,
+            TRANSCODE_CACHE_MAX_BYTES / 1e9,
+        )
+
+
 def _hls_info(media_id: int, version: str, cached: bool) -> dict:
     version_dir = resolve_inside(hls_dir(media_id), version)
     return {
@@ -483,11 +561,37 @@ def prepare_hls(db: Session, media_id: int) -> dict:
     db.close()
     video_dir = hls_dir(media_id)
     fingerprint = _source_fingerprint(source)
+    lock = _lock_for(media_id)
 
-    with _lock_for(media_id):
+    # 1) Already converted? Answer straight away, without waiting for
+    #    anything. (Reading current.json needs no lock: it's replaced in a
+    #    single step, see _set_current.)
+    current = _read_current(video_dir)
+    if current and current.get("source") == fingerprint:
+        _mark_used(video_dir)
+        if lock.acquire(blocking=False):  # tidy up only if nobody is converting
+            try:
+                _clean_up(video_dir)
+            finally:
+                lock.release()
+        return _hls_info(media_id, current["version"], cached=True)
+
+    # 2) Someone is already converting this video? Don't wait for it: say so,
+    #    and the player asks again in a few seconds.
+    #
+    #    Why (context for future changes; found by a Greptile review): waiting
+    #    here kept one of the server's ~40 worker threads busy for the whole
+    #    conversion (up to 2 hours). About 40 waiting requests froze the entire
+    #    backend: /health, the library and streaming stopped answering. That
+    #    was measured: with 45 requests waiting, /health gave no answer for 10 s.
+    if not lock.acquire(blocking=False):
+        raise StreamError(409, "This video is already being converted. It'll be ready soon.")
+    try:
+        # It may have been finished by someone else just now.
         _clean_up(video_dir)
         current = _read_current(video_dir)
         if current and current.get("source") == fingerprint:
+            _mark_used(video_dir)
             return _hls_info(media_id, current["version"], cached=True)
 
         if not _conversion_slots.acquire(blocking=False):
@@ -500,7 +604,7 @@ def prepare_hls(db: Session, media_id: int) -> dict:
             version = _convert(source, video_dir, fingerprint)
         except PermissionError as error:
             # Happens if the cache volume was created by an older version that
-            # ran as root (the backend now runs as the normal user "app").
+            # ran as another user (the backend now runs as user 1000, "app").
             raise StreamError(
                 500,
                 "The transcode cache folder isn't writable. Run `docker compose down`, then "
@@ -509,7 +613,11 @@ def prepare_hls(db: Session, media_id: int) -> dict:
         finally:
             _conversion_slots.release()
 
+        _mark_used(video_dir)
+        _enforce_cache_limit(keep_media_id=media_id)
         return _hls_info(media_id, version, cached=False)
+    finally:
+        lock.release()
 
 
 def _convert(source: Path, video_dir: Path, fingerprint: dict) -> str:

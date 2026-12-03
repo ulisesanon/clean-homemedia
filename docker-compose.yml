@@ -31,6 +31,9 @@ services:
       MEDIA_DIR: /media
       TRANSCODE_CACHE_DIR: /tmp/transcode-cache
       TRANSCODE_HW_ACCEL: ${TRANSCODE_HW_ACCEL:-none}
+      # Largest the HLS conversion cache may get (least recently used videos
+      # are removed first; they're converted again if needed).
+      TRANSCODE_CACHE_MAX_GB: ${TRANSCODE_CACHE_MAX_GB:-50}
     # ":ro" = read-only: the backend can read its code and your videos but
     # never change them (the code mount was writable before; tightened after a
     # Greptile security review).
