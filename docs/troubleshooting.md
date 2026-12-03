@@ -59,6 +59,13 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **Issue:** The backend sees `./test-media` as `/media` (read-only). If the folder is empty, there's nothing to index or play.
 - **What to Check If It Fails:** Put a short `.mp4` or `.mkv` in `test-media/`; `test-media/README.md` has an FFmpeg command that makes a 2-second test clip. To use a real library, start with `MEDIA_HOST_PATH=/path/to/videos docker compose up`.
 
+### Scan Skips a File or Finds Nothing
+- **How the scan works:** `POST /api/index/scan` (the **Scan Media** button) looks for `.mp4`, `.mkv`, `.avi`, `.mov`, `.m4v` and `.webm` files in the media folder, reads each with `ffprobe` (15-second limit per file), and saves one row per file in PostgreSQL. It ignores hidden files (names starting with `.`, such as macOS `._*` and `.DS_Store`) and shortcuts pointing outside the media folder.
+- **A file is "skipped":** the scan result lists it under `errors` with the reason, for example *ffprobe could not read this file* (damaged or not really a video), *no video track found*, or *ffprobe took longer than 15 seconds*. The rest of the scan still finishes.
+- **"files_found": 0:** the folder is empty, or the videos have another extension. Check `docker compose exec backend ls -la /media`.
+- **"A scan is already running":** only one scan runs at a time; wait for the first to finish.
+- **Database errors on scan:** run `docker compose logs backend db`. The catalog table is created automatically when the backend starts.
+
 ---
 
 ## 2. Quick Verification Checklist
@@ -66,5 +73,5 @@ Use this guide when something fails to build, start, or connect during Vertical 
 1. **Validate Compose Config:** `docker compose config`
 2. **Check Service Status & Logs:** `docker compose ps` and `docker compose logs -f`
 3. **Test Backend Health:** `curl -fsS http://localhost:8000/health` should print `{"status":"ok","transcode_hw_accel":"none","media_dir":"/media"}`
-4. **Open Web UI:** Visit `http://localhost:3000` and confirm it shows **Backend: Reachable (ok)**, the hardware transcoding setting, and the media folder, without console errors.
+4. **Open Web UI:** Visit `http://localhost:3000` and confirm it shows **Backend: Reachable (ok)**, the hardware transcoding setting, and the media folder, without console errors. Click **Scan Media** and confirm your test videos are listed; a second scan should report them as "updated", not "added".
 5. **Save Checkpoint When Green:** Once everything works, commit your changes to git before starting the next slice.

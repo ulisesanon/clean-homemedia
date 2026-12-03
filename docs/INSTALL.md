@@ -79,8 +79,12 @@ Terminal keeps showing messages while the server runs. It's ready when you see
 
 2. Open <http://localhost:3000>. You should see **Media Server** with
    **Backend: Reachable (ok)** in green.
+3. Click **Scan Media**. After a moment it says how many videos it found and
+   lists each one with its picture size, codecs and length. Scanning again
+   just refreshes the list; it never adds duplicates. If you added nothing to
+   `test-media`, it finds 0 videos.
 
-If either doesn't work, see [troubleshooting.md](troubleshooting.md).
+If any of these doesn't work, see [troubleshooting.md](troubleshooting.md).
 
 ## Everyday use
 

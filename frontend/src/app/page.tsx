@@ -1,49 +1,119 @@
 "use client";
 
-// The home page. For Slice 1 it only checks that the backend is reachable
-// and shows what it reports. The catalog and player come in later steps.
+// The home page. It shows whether the backend is reachable, has a
+// "Scan Media" button that tells the backend to look through the media
+// folder, and lists every video in the catalog.
 //
 // "use client" (above) means this code runs in your browser, so it calls the
 // backend at the same address you would type yourself: http://localhost:8000.
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 // Where the backend lives. Set in docker-compose.yml; defaults to port 8000.
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
-// The shape of the backend's /health answer.
+// The shapes of the backend's answers.
 type Health = {
   status: string;
   transcode_hw_accel: string;
   media_dir: string;
 };
 
+type MediaItem = {
+  id: number;
+  title: string;
+  file_path: string;
+  duration_seconds: number | null;
+  video_codec: string | null;
+  audio_codec: string | null;
+  width: number | null;
+  height: number | null;
+};
+
+type ScanSummary = {
+  files_found: number;
+  added: number;
+  updated: number;
+  skipped: number;
+  errors: { file: string; error: string }[];
+};
+
+// Turns 125.4 seconds into "2:05", or 3725 into "1:02:05".
+function formatDuration(seconds: number | null): string {
+  if (seconds === null) return "unknown length";
+  const total = Math.round(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = String(total % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+}
+
+// Calls the backend and returns its JSON answer, or throws a readable error.
+async function callApi<T>(path: string, method: "GET" | "POST" = "GET"): Promise<T> {
+  const res = await fetch(`${API_URL}${path}`, { method });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { detail?: string } | null;
+    throw new Error(body?.detail ?? `Backend answered with HTTP ${res.status}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 export default function HomePage() {
   const [health, setHealth] = useState<Health | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
+  const [media, setMedia] = useState<MediaItem[] | null>(null);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [scanResult, setScanResult] = useState<ScanSummary | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
 
-  // Ask the backend "are you alive?" once, when the page opens.
-  useEffect(() => {
-    fetch(`${API_URL}/health`)
-      .then((res) => {
-        if (!res.ok) throw new Error(`Backend answered with HTTP ${res.status}`);
-        return res.json() as Promise<Health>;
-      })
-      .then(setHealth)
-      .catch((err: unknown) =>
-        setError(err instanceof Error ? err.message : String(err)),
-      );
+  // Fetch the catalog list from the backend.
+  const loadMedia = useCallback(async () => {
+    try {
+      setMedia(await callApi<MediaItem[]>("/api/media"));
+      setMediaError(null);
+    } catch (err) {
+      setMediaError(errorText(err));
+    }
   }, []);
 
+  // When the page opens: check the backend is alive, then load the catalog.
+  useEffect(() => {
+    callApi<Health>("/health")
+      .then(setHealth)
+      .catch((err: unknown) => setHealthError(errorText(err)));
+    void loadMedia();
+  }, [loadMedia]);
+
+  // "Scan Media" button: ask the backend to scan, show the result, refresh the list.
+  async function handleScan() {
+    setScanning(true);
+    setScanError(null);
+    setScanResult(null);
+    try {
+      setScanResult(await callApi<ScanSummary>("/api/index/scan", "POST"));
+      await loadMedia();
+    } catch (err) {
+      setScanError(errorText(err));
+    } finally {
+      setScanning(false);
+    }
+  }
+
   return (
-    <main style={{ maxWidth: 640, margin: "0 auto", padding: "48px 16px" }}>
+    <main style={{ maxWidth: 760, margin: "0 auto", padding: "48px 16px" }}>
       <h1 style={{ marginTop: 0 }}>Media Server</h1>
 
-      {!health && !error && <p>Checking backend at {API_URL}…</p>}
+      {/* Backend status */}
+      {!health && !healthError && <p>Checking backend at {API_URL}…</p>}
 
-      {error && (
+      {healthError && (
         <p data-testid="backend-status" style={{ color: "#ff6b6b" }}>
-          Backend unreachable at {API_URL}: {error}
+          Backend unreachable at {API_URL}: {healthError}
         </p>
       )}
 
@@ -58,6 +128,81 @@ export default function HomePage() {
           <dt>Media folder</dt>
           <dd style={{ margin: 0 }}>{health.media_dir}</dd>
         </dl>
+      )}
+
+      {/* Scan button and its result */}
+      <h2 style={{ marginTop: 40 }}>Library</h2>
+      <button
+        type="button"
+        onClick={handleScan}
+        disabled={scanning}
+        style={{
+          padding: "10px 18px",
+          fontSize: 16,
+          borderRadius: 8,
+          border: "none",
+          background: scanning ? "#555" : "#4dabf7",
+          color: "#111",
+          cursor: scanning ? "wait" : "pointer",
+        }}
+      >
+        {scanning ? "Scanning…" : "Scan Media"}
+      </button>
+
+      {scanError && (
+        <p role="alert" style={{ color: "#ff6b6b" }}>
+          Scan failed: {scanError}
+        </p>
+      )}
+
+      {scanResult && (
+        <div role="status" style={{ marginTop: 12 }}>
+          <p style={{ margin: "0 0 4px" }}>
+            Scan finished: found {scanResult.files_found} video
+            {scanResult.files_found === 1 ? "" : "s"}, {scanResult.added} added,{" "}
+            {scanResult.updated} updated, {scanResult.skipped} skipped.
+          </p>
+          {scanResult.errors.length > 0 && (
+            <ul style={{ color: "#ffa94d", margin: 0 }}>
+              {scanResult.errors.map((e) => (
+                <li key={e.file}>
+                  {e.file}: {e.error}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {/* The catalog */}
+      {mediaError && (
+        <p style={{ color: "#ff6b6b" }}>Couldn&apos;t load the library: {mediaError}</p>
+      )}
+
+      {media && media.length === 0 && (
+        <p style={{ color: "#aaa" }}>
+          No videos yet. Put a video in the test-media folder, then click Scan Media.
+        </p>
+      )}
+
+      {media && media.length > 0 && (
+        <ul data-testid="media-list" style={{ listStyle: "none", padding: 0, marginTop: 20 }}>
+          {media.map((item) => (
+            <li
+              key={item.id}
+              style={{ padding: "12px 0", borderTop: "1px solid #333" }}
+            >
+              <div style={{ fontWeight: 600 }}>{item.title}</div>
+              <div style={{ color: "#aaa", fontSize: 14, marginTop: 4 }}>
+                {item.width && item.height ? `${item.width}×${item.height}` : "unknown size"}
+                {" · "}
+                {item.video_codec ?? "unknown video"} / {item.audio_codec ?? "no audio"}
+                {" · "}
+                {formatDuration(item.duration_seconds)}
+              </div>
+            </li>
+          ))}
+        </ul>
       )}
     </main>
   );
