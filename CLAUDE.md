@@ -22,3 +22,19 @@ Finish each slice and verify it works before starting the next:
 - Do not add unrequested features, abstractions, or later-slice code early.
 - Before finishing a coding task, run relevant tests, linters, or container/build checks and report pass/fail results.
 - Note: `CLAUDE.md` is advisory context; for rules that must never be bypassed, use Claude Code hooks or permission rules.
+
+# Working With Claude Code & Cursor
+
+## Tool Roles
+- **Claude Code:** Multi-file builds, Docker/OrbStack setup, database schemas/migrations, backend/indexer/streamer/WebSocket code, and running tests or build checks.
+- **Cursor:** Browsing files and folders, viewing the app in the browser, and making targeted visual or layout adjustments.
+
+## Daily Loop
+1. **One Slice at a Time:** Ask for one clear piece or vertical slice per task.
+2. **State What "Done" Looks Like:** Name the files or behavior to change and the check that proves it works (for example, a test command, API response, or UI state).
+3. **Reset Between Unrelated Tasks:** Use `/clear` when switching to an unrelated task or after repeated failed fixes so stale context does not carry over.
+4. **Report Exact Errors:** Paste full error messages or logs when something fails instead of saying it is broken.
+
+## Git Checkpoints
+- After each working slice or feature, ask Claude Code to stage and commit changes with a clear message.
+- If a later change breaks the app and is hard to fix cleanly, revert to the last working commit rather than stacking workarounds.
