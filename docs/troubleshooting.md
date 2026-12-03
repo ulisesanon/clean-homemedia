@@ -47,6 +47,15 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **Fix Applied:** `backend/app/__init__.py` and `backend/app/main.py` exist, with a fast `GET /health` that never touches the database or media files.
 - **What to Check If It Fails:** `docker compose logs backend` shows the Python error. `docker compose ps` shows the frontend stuck as "Created" while it waits.
 
+### "Invalid host header" (400) or "Requests from other websites aren't allowed" (403)
+- **Why:** the backend has no login yet, so it protects itself two ways: it only answers requests addressed to `localhost` or `127.0.0.1` (this blocks a trick called DNS rebinding, where a malicious website could read your library), and it refuses changes (scan, convert, save progress) coming from any website other than the media server's own page at `http://localhost:3000` or `http://127.0.0.1:3000`.
+- **What to Do:** open the web page at `http://localhost:3000` (not another address). If you later reach the backend by another name, add it to the `ALLOWED_HOSTS` environment variable (comma-separated, for example `localhost,127.0.0.1,mediaserver.local`). Plain `curl` commands keep working.
+
+### "The transcode cache folder isn't writable" / Permission Denied
+- **Why:** for safety, the backend runs as a normal user (`app`), not as root, and its code folder is mounted read-only. A transcode cache created by an older version (which ran as root) belongs to root, so HLS conversion can't write to it.
+- **What to Do:** run `docker compose down`, then `docker volume rm clean-homemedia_transcode_cache`, then `docker compose up --build`. Only converted HLS copies are deleted; your videos, catalog and watch progress are untouched.
+- **Videos not found on a Linux server:** the `app` user must be able to read your media files. They usually are (readable by everyone); if not, make them readable with `chmod -R a+rX /path/to/videos`.
+
 ### Port Already in Use (`5432`, `8000`, `3000`)
 - **Issue:** If something on your Mac already uses one of these ports (for example a PostgreSQL installed with Homebrew on `5432`), Docker fails with `port is already allocated` / `address already in use`.
 - **What to Check If It Fails:** Stop the other program (for example `brew services stop postgresql`), or change the middle number in `docker-compose.yml` (for example `"127.0.0.1:5433:5432"`).

@@ -93,6 +93,11 @@ def run_ffprobe(path: Path) -> dict:
     result = subprocess.run(
         [
             "ffprobe",
+            # Only read local files: a fake "video" (really a playlist of web
+            # links) can't make ffprobe fetch addresses on the internet or
+            # your network. FFmpeg already limits this by default; this makes
+            # it explicit and a bit stricter (from a Greptile security review).
+            "-protocol_whitelist", "file",
             "-v", "quiet",
             "-print_format", "json",
             "-show_format",

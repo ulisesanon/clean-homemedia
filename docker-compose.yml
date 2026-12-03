@@ -23,12 +23,19 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mediauser}:${POSTGRES_PASSWORD:-changeme_local_dev}@db:5432/${POSTGRES_DB:-mediaserver}
+      # The password is passed separately (PGPASSWORD, read automatically by
+      # the PostgreSQL driver) instead of inside DATABASE_URL, so passwords
+      # containing characters like @ / : # still work (found by a Greptile review).
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mediauser}@db:5432/${POSTGRES_DB:-mediaserver}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-changeme_local_dev}
       MEDIA_DIR: /media
       TRANSCODE_CACHE_DIR: /tmp/transcode-cache
       TRANSCODE_HW_ACCEL: ${TRANSCODE_HW_ACCEL:-none}
+    # ":ro" = read-only: the backend can read its code and your videos but
+    # never change them (the code mount was writable before; tightened after a
+    # Greptile security review).
     volumes:
-      - ./backend:/app
+      - ./backend:/app:ro
       - ${MEDIA_HOST_PATH:-./test-media}:/media:ro
       - transcode_cache:/tmp/transcode-cache
     ports:

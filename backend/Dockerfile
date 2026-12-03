@@ -18,7 +18,19 @@ RUN dnf -y --refresh upgrade \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# Run as a normal user ("app"), not root. ffprobe/FFmpeg read downloaded media
+# files, the most exposed input this server has; if a bad file ever exploited
+# a bug in them, the attacker would get only this user's limited rights.
+# (Found by a Greptile security review; keep it.)
+# The transcode cache folder is created here, owned by "app", so the Docker
+# volume mounted on it starts out writable for that user.
+RUN useradd --system --uid 10001 --home-dir /app --shell /sbin/nologin app \
+    && mkdir -p /tmp/transcode-cache \
+    && chown app:app /tmp/transcode-cache
+
 COPY . .
+
+USER app
 
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
