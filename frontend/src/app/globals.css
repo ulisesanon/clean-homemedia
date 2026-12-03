@@ -1,0 +1,25 @@
+/* Site-wide styles. Tailwind CSS provides the utility classes used in the
+   components (like "rounded-2xl" or "text-white/60"). */
+@import "tailwindcss";
+
+/* Colors in one place, tvOS-style: near-black background, soft white text,
+   and a blue accent. */
+@theme {
+  --color-canvas: #07080b;
+  --color-surface: rgb(255 255 255 / 0.06);
+  --color-surface-strong: rgb(255 255 255 / 0.12);
+  --color-accent: #4da3ff;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, sans-serif;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  background:
+    radial-gradient(1200px 600px at 15% -10%, rgb(77 163 255 / 0.14), transparent 60%),
+    radial-gradient(900px 500px at 100% 0%, rgb(160 90 255 / 0.10), transparent 55%),
+    var(--color-canvas);
+  background-attachment: fixed;
+}
