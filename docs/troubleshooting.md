@@ -91,6 +91,7 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **How it works:** while a video plays, the player saves your position every ~10 seconds, and also when you pause, reach the end, or switch videos (`PUT /api/progress/{id}`). It's stored in PostgreSQL, so it survives restarts. Reaching 95% marks a video **Watched**; watched videos start from the beginning.
 - **It doesn't resume:** positions in the first 5 seconds, or the last 5 seconds, aren't resumed. Check what's saved with `curl http://localhost:8000/api/progress/1` (use the video's id from `GET /api/media`).
 - **"Couldn't save your place":** the backend or database isn't reachable; check `docker compose ps`. Playback continues; the next save tries again.
+- **Two tabs or devices playing the same video:** the one opened (or reloaded) most recently "wins": saves from an older tab are ignored until that tab is reloaded. This is what stops a slow save from an old tab overwriting your newer position.
 - **Progress disappeared:** progress belongs to a catalog entry. If a video is removed from the catalog (its file was deleted or renamed), its progress goes too. Renaming a file counts as a new video. `docker compose down -v` erases all progress.
 - **Backend log says "Database not ready yet (try N of 10)":** normal on first start; the backend waits for PostgreSQL and tries again.
 

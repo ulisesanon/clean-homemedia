@@ -300,11 +300,15 @@ class ProgressIn(BaseModel):
     duration_seconds: float | None = Field(
         default=None, gt=0, description="The video's length as the player sees it (used if the catalog doesn't know)"
     )
-    client_time_ms: int | None = Field(
+    # Save ordering (see progress.save_progress): the player's session (one
+    # per page load) and a save number counting up within it.
+    session_id: str | None = Field(
         default=None,
-        ge=0,
-        le=2**53,
-        description="When the player captured this position (ms); a save older than the stored one is ignored",
+        pattern=r"^[A-Za-z0-9-]{1,64}$",
+        description="The player's playback session (random, one per page load)",
+    )
+    save_seq: int | None = Field(
+        default=None, ge=1, le=2**53, description="Save number within the session (1, 2, 3, ...)"
     )
 
 
@@ -333,11 +337,18 @@ def get_progress(media_id: MediaId, db: Session = Depends(get_db)) -> dict:
 def save_progress(media_id: MediaId, body: ProgressIn, db: Session = Depends(get_db)) -> dict:
     """Save where playback is now. Marks the video finished at 95% or more.
 
-    A save that's older than the one already stored (by client_time_ms) is
-    ignored, and the stored, newer progress is returned instead.
+    A save that arrives late (an older save number in the same session, or a
+    session that was already taken over) is ignored, and the stored, newer
+    progress is returned instead.
     """
     return _progress_or_404(
-        progress.save_progress, db, media_id, body.position_seconds, body.duration_seconds, body.client_time_ms
+        progress.save_progress,
+        db,
+        media_id,
+        body.position_seconds,
+        body.duration_seconds,
+        body.session_id,
+        body.save_seq,
     )
 
 

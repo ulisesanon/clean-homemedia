@@ -22,7 +22,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
   directStreamUrl,
-  playerClock,
+  nextSaveSeq,
   prepareHls,
   saveProgress,
   API_URL,
@@ -76,7 +76,7 @@ export function Player({ item, onProgressSaved }: Props) {
   // flight can't make one video's final position replace another's (found
   // by a Greptile review).
   const saving = useRef(false);
-  const saveQueue = useRef(new Map<number, { position: number; duration: number | null; capturedAt: number }>());
+  const saveQueue = useRef(new Map<number, { position: number; duration: number | null; saveSeq: number }>());
   const lastSaveAt = useRef(0);
   const onSavedRef = useRef(onProgressSaved);
   onSavedRef.current = onProgressSaved;
@@ -95,20 +95,20 @@ export function Player({ item, onProgressSaved }: Props) {
   }
 
   // Save a position. Safe to call often: never runs two saves at once.
-  // capturedAt is when the position was read (playerClock), so the server
-  // can tell newer saves from older ones that arrive late.
+  // saveSeq is the save's number (nextSaveSeq), taken when the position was
+  // read, so the server can tell newer saves from older ones that arrive late.
   const savePosition = useRef(
-    async (_id: number, _position: number, _duration: number | null, _capturedAt: number) => {},
+    async (_id: number, _position: number, _duration: number | null, _saveSeq: number) => {},
   );
-  savePosition.current = async (id, position, duration, capturedAt) => {
+  savePosition.current = async (id, position, duration, saveSeq) => {
     if (saving.current) {
-      saveQueue.current.set(id, { position, duration, capturedAt });
+      saveQueue.current.set(id, { position, duration, saveSeq });
       return;
     }
     saving.current = true;
     lastSaveAt.current = Date.now();
     try {
-      const saved = await saveProgress(id, position, duration, capturedAt);
+      const saved = await saveProgress(id, position, duration, saveSeq);
       // Only update the resume spot if this save is for the video that's
       // selected now. (A save sent for the previous video can finish after
       // you've picked another one; it must not move the new video's resume
@@ -125,7 +125,7 @@ export function Player({ item, onProgressSaved }: Props) {
       if (!next.done) {
         const [nextId, entry] = next.value;
         saveQueue.current.delete(nextId);
-        void savePosition.current(nextId, entry.position, entry.duration, entry.capturedAt);
+        void savePosition.current(nextId, entry.position, entry.duration, entry.saveSeq);
       }
     }
   };
@@ -133,7 +133,7 @@ export function Player({ item, onProgressSaved }: Props) {
   const saveNow = () => {
     const video = videoRef.current;
     if (!video || !loaded.current) return;
-    void savePosition.current(mediaId, video.currentTime, finiteOrNull(video.duration), playerClock());
+    void savePosition.current(mediaId, video.currentTime, finiteOrNull(video.duration), nextSaveSeq());
   };
 
   // Save when the page is hidden (tab switched, phone locked, app switched)
@@ -146,9 +146,9 @@ export function Player({ item, onProgressSaved }: Props) {
   // "unload"/"beforeunload" are unreliable and must not be used. The save is
   // sent straight away with keepalive (so it survives the page closing),
   // skipping the one-at-a-time queue, whose next turn might come too late.
-  // Skipping the queue is safe: like every save, it carries the time its
-  // position was read, and the server ignores any older save that arrives
-  // after it (found by a Greptile review).
+  // Skipping the queue is safe: like every save, it carries its save number,
+  // and the server ignores any older save that arrives after it (found by a
+  // Greptile review).
   //
   // Note: "pagehide" must always save. When a tab closes, the browser fires
   // "pagehide" while the page still counts as "visible" (the switch to
@@ -158,7 +158,7 @@ export function Player({ item, onProgressSaved }: Props) {
     const saveWithKeepalive = () => {
       const video = videoRef.current;
       if (!video || !loaded.current) return;
-      saveProgress(mediaId, video.currentTime, finiteOrNull(video.duration), playerClock(), { keepalive: true }).catch(() => {
+      saveProgress(mediaId, video.currentTime, finiteOrNull(video.duration), nextSaveSeq(), { keepalive: true }).catch(() => {
         // The page may be gone already; nothing more to do.
       });
     };
@@ -277,7 +277,7 @@ export function Player({ item, onProgressSaved }: Props) {
         // spot and jumped backward (found by a Greptile review). Not done
         // when switching to another video: that one has its own resume spot.
         if (currentId.current === mediaId) resumeAt.current = video.currentTime;
-        void savePosition.current(mediaId, video.currentTime, finiteOrNull(video.duration), playerClock());
+        void savePosition.current(mediaId, video.currentTime, finiteOrNull(video.duration), nextSaveSeq());
       }
       loaded.current = false;
       hls?.destroy();

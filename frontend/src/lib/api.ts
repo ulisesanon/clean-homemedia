@@ -77,22 +77,29 @@ export const scanMedia = () => call<ScanSummary>("/api/index/scan", { method: "P
 export const prepareHls = (id: number) => call<HlsInfo>(`/api/stream/${id}/hls`, { method: "POST" });
 export const getProgress = (id: number) => call<Progress>(`/api/progress/${id}`);
 
-// The time right now in milliseconds, for ordering progress saves. Unlike
-// Date.now(), it never goes backward while the page is open (even if the
-// computer's clock is adjusted), but it still counts from the same starting
-// point as the real clock, so a later page load gives later times.
-export const playerClock = () => Math.round(performance.timeOrigin + performance.now());
+// Save ordering: this page load is one "playback session", with a random id,
+// and it numbers its saves 1, 2, 3, ... The server ignores a save that
+// arrives late (a lower number than one it already has from this session, or
+// a session that a newer one took over), so a slow earlier save can't
+// overwrite a newer one. No clock is involved, so a computer clock that's
+// set back, or devices whose clocks differ, can't break saving.
+const SESSION_ID =
+  typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `s-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+let lastSaveSeq = 0;
 
-// Saves where playback is. capturedAtMs is when the position was read
-// (playerClock); the server ignores a save older than the one it has, so a
-// slow earlier save can't overwrite a newer one.
+// The next save number, taken at the moment a position is read.
+export const nextSaveSeq = () => ++lastSaveSeq;
+
+// Saves where playback is. saveSeq comes from nextSaveSeq().
 // keepalive: true lets the save finish even if the tab is closing. Used for
 // the last save when the page is hidden or closed (see Player.tsx).
 export const saveProgress = (
   id: number,
   positionSeconds: number,
   durationSeconds: number | null,
-  capturedAtMs: number,
+  saveSeq: number,
   options: { keepalive?: boolean } = {},
 ) =>
   call<Progress>(`/api/progress/${id}`, {
@@ -101,7 +108,8 @@ export const saveProgress = (
     body: JSON.stringify({
       position_seconds: positionSeconds,
       duration_seconds: durationSeconds,
-      client_time_ms: capturedAtMs,
+      session_id: SESSION_ID,
+      save_seq: saveSeq,
     }),
     keepalive: options.keepalive,
   });

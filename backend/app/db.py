@@ -86,7 +86,9 @@ def _add_missing_columns() -> None:
     """
     statements = [
         # Added for ordering progress saves (see progress.save_progress).
-        "ALTER TABLE watch_progress ADD COLUMN IF NOT EXISTS client_time_ms BIGINT",
+        "ALTER TABLE watch_progress ADD COLUMN IF NOT EXISTS session_id VARCHAR(64)",
+        "ALTER TABLE watch_progress ADD COLUMN IF NOT EXISTS session_seq BIGINT",
+        "ALTER TABLE watch_progress ADD COLUMN IF NOT EXISTS superseded_sessions VARCHAR(700)",
     ]
     with engine.begin() as connection:
         for statement in statements:
