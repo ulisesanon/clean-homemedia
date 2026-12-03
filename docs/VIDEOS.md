@@ -99,7 +99,7 @@ until you say otherwise. Two ways to do that:
    This helps with matching.
 
 **Away from home:** use the same Tailscale setup as for music
-([SETUP.md, Part 6](SETUP.md#part-6-listen-away-from-home-tailscale)) and
+(install Tailscale on the server and your iPhone) and
 set the address to `homemedia`.
 
 ## Good to know

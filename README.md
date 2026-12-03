@@ -10,7 +10,7 @@ best existing iPhone apps instead of needing its own.
   adds posters and plays almost any format. The server checks file names and
   flags the ones Infuse won't recognise. See [docs/VIDEOS.md](docs/VIDEOS.md).
 
-👉 **New here? Follow the [beginner setup guide](docs/SETUP.md).**
+👉 **New here? Follow the [installation guide](docs/INSTALL.md)** to run the server on your Mac.
 
 🔒 **Security:** [docs/SECURITY.md](docs/SECURITY.md): what's protected and the few steps that need you.
 

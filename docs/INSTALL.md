@@ -1,0 +1,131 @@
+# Installing the media server on your Mac
+
+This guide gets the media server running on your Mac: the database, the
+backend and the web page. You don't need to know how to code. Every command
+is copy and paste.
+
+**Time:** about 20 minutes, most of it waiting for downloads.
+
+**You need:**
+- A Mac with Apple silicon (M1 or newer) and about **10 GB of free disk space**.
+- An internet connection.
+- Your GitHub account (the repository is private).
+
+Right now (Slice 1) the web page only shows that the backend is running.
+Browsing and playing videos come in the next steps of the build.
+
+---
+
+## Step 1: Install OrbStack
+
+OrbStack runs the server's containers (small self-contained Linux systems) on
+your Mac. It's free for personal use and also installs the `docker` command.
+
+1. Download it from <https://orbstack.dev/download> and open the `.dmg`.
+2. Drag **OrbStack** into **Applications**, then open it.
+3. When it asks, choose **Docker** and let it finish setting up.
+4. Check it works. Open **Terminal** (press ⌘ Space, type *Terminal*, press
+   Return) and run:
+
+   ```bash
+   docker compose version
+   ```
+
+   You should see a line like `Docker Compose version v2.x.x`.
+
+OrbStack must be running (its icon in the menu bar) whenever you use the server.
+
+## Step 2: Get the code
+
+1. Download **GitHub Desktop** from <https://desktop.github.com> and sign in
+   with your GitHub account.
+2. Choose **File → Clone Repository**, pick **clean-homemedia**, and click
+   **Clone**. It goes into `Documents/GitHub/clean-homemedia` unless you
+   choose another folder.
+3. In Terminal, go into that folder:
+
+   ```bash
+   cd ~/Documents/GitHub/clean-homemedia
+   ```
+
+   Every command from here on is run from this folder.
+
+## Step 3: Add a test video (optional)
+
+Drag a short `.mp4` or `.mkv` file into the `test-media` folder. A clip of a
+few seconds is plenty. The server can only read this folder, never change it,
+and videos in it are never uploaded to GitHub. See `test-media/README.md` for
+a command that makes a 2-second test clip.
+
+## Step 4: Start the server
+
+```bash
+docker compose up --build
+```
+
+The **first time takes several minutes**: it downloads Fedora Linux, FFmpeg,
+PostgreSQL and the web page's parts. Later starts take seconds.
+
+Terminal keeps showing messages while the server runs. It's ready when you see
+`Ready in` from `frontend-1` and `GET /health ... 200 OK` lines from `backend-1`.
+
+## Step 5: Check it works
+
+1. Open <http://localhost:8000/health> in your browser. You should see:
+
+   ```
+   {"status":"ok","transcode_hw_accel":"none","media_dir":"/media"}
+   ```
+
+2. Open <http://localhost:3000>. You should see **Media Server** with
+   **Backend: Reachable (ok)** in green.
+
+If either doesn't work, see [troubleshooting.md](troubleshooting.md).
+
+## Everyday use
+
+**Stop the server:** press **Ctrl C** in the Terminal window that's running
+it. Or, from another Terminal window in the same folder:
+
+```bash
+docker compose down
+```
+
+**Start it again later** (OrbStack must be running):
+
+```bash
+docker compose up
+```
+
+**Run it in the background**, so you can close Terminal:
+
+```bash
+docker compose up -d
+```
+
+**Get the latest changes:** in GitHub Desktop click **Fetch origin**, then
+**Pull origin**. Then rebuild and start:
+
+```bash
+docker compose up --build
+```
+
+**Use your real video library** instead of `test-media` (replace the path
+with your own folder, for example an external drive):
+
+```bash
+MEDIA_HOST_PATH=/Volumes/Media docker compose up
+```
+
+## Good to know
+
+- **Your data survives restarts.** The database is kept in a Docker storage
+  area, so stopping and starting doesn't lose anything.
+- ⚠️ **`docker compose down -v` erases the database.** The `-v` deletes the
+  stored data too. Only use it if you want to start over from empty.
+- **The database password** is a placeholder (`changeme_local_dev`), fine
+  while the server only runs on your Mac. To set your own, create a file
+  named `.env` in this folder containing `POSTGRES_PASSWORD=your-password`
+  *before the first start*.
+- **Ports used:** 3000 (web page), 8000 (backend) and 5432 (database). If
+  another program already uses one, see [troubleshooting.md](troubleshooting.md).
