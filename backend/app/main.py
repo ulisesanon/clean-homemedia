@@ -3,7 +3,9 @@
 What it can do so far (Slice 1):
 - GET  /health                              "Are you alive?" Used by Docker and the web page.
 - POST /api/index/scan                      Look through the media folder and update the catalog.
-- GET  /api/media                           List everything in the catalog.
+- GET  /api/media                           List everything in the catalog (with watch progress).
+- GET  /api/progress/{id}                   Where playback stopped in a video.
+- PUT  /api/progress/{id}                   Save where playback is now.
 - GET  /api/stream/{id}/direct              Play a video file as it is (supports seeking).
 - POST /api/stream/{id}/hls                 Convert a video to HLS so any browser can play it.
 - GET  /api/stream/{id}/hls/index.m3u8      The HLS playlist (list of segments).
@@ -17,7 +19,9 @@ size, codecs). It saves one row per file in the PostgreSQL database
 How playback works: see streamer.py for direct streaming (HTTP 206 range
 requests) and HLS (FFmpeg-converted segments).
 
-Watch progress gets added in a later step.
+How resuming works: see progress.py. The player saves its position while
+you watch, and the catalog list includes it so the page can show a
+progress bar and resume where you left off.
 """
 
 import logging
@@ -29,16 +33,17 @@ from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app import streamer
+from app import progress, streamer
 from app.db import get_db, init_db
 from app.indexer import scan_media
-from app.models import MediaItem
+from app.models import MediaItem, WatchProgress
 
 # Settings come from environment variables set in docker-compose.yml.
 # If one is missing, we fall back to a safe default.
@@ -51,7 +56,7 @@ MEDIA_DIR = os.environ.get("MEDIA_DIR", "/media")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Runs once when the backend starts: make sure the catalog table exists."""
+    """Runs once when the backend starts: make sure the database tables exist."""
     init_db()
     yield
 
@@ -98,6 +103,21 @@ class CatchUnexpectedErrors:
             await response(scope, receive, send)
 
 
+@app.exception_handler(RequestValidationError)
+def invalid_request_handler(_request: Request, error: RequestValidationError) -> JSONResponse:
+    """Answer an invalid request (wrong or missing values) with HTTP 422.
+
+    Same as FastAPI's standard answer, except it doesn't repeat the bad value
+    back: some values (like "NaN", not a number) can't be written in a JSON
+    reply and would turn a simple "invalid" into a server error.
+    """
+    details = [
+        {"loc": list(problem.get("loc", ())), "msg": problem.get("msg", ""), "type": problem.get("type", "")}
+        for problem in error.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": details})
+
+
 # Added before CORS on purpose: the last one added runs first, so CORS wraps
 # this safety net and its error messages get the CORS permission too.
 app.add_middleware(CatchUnexpectedErrors)
@@ -109,7 +129,7 @@ app.add_middleware(CatchUnexpectedErrors)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PUT"],
     allow_headers=["*"],
 )
 
@@ -165,26 +185,94 @@ class MediaItemOut(BaseModel):
     height: int | None
     file_size_bytes: int
     last_scanned_at: datetime
+    # Watch progress (position 0 and not completed if never played).
+    position_seconds: float = 0.0
+    completed: bool = False
+    progress_updated_at: datetime | None = None
 
 
 @app.get("/api/media", response_model=list[MediaItemOut])
-def list_media(db: Session = Depends(get_db)) -> list[MediaItem]:
-    """List everything in the catalog, sorted A to Z by title (then by id for ties).
+def list_media(db: Session = Depends(get_db)) -> list[dict]:
+    """List everything in the catalog with its watch progress.
 
-    Capital and small letters are sorted together, so "apple" and "Banana"
-    come out in the order you'd expect.
+    Sorted A to Z by title (then by id for ties). Capital and small letters
+    are sorted together, so "apple" and "Banana" come out in the order you'd
+    expect.
     """
-    query = select(MediaItem).order_by(func.lower(MediaItem.title), MediaItem.id)
-    return list(db.scalars(query))
+    # "Outer join": include every video, with its progress row if it has one.
+    query = (
+        select(MediaItem, WatchProgress)
+        .outerjoin(WatchProgress, WatchProgress.media_id == MediaItem.id)
+        .order_by(func.lower(MediaItem.title), MediaItem.id)
+    )
+    results = []
+    for item, watch in db.execute(query):
+        entry = MediaItemOut.model_validate(item).model_dump()
+        if watch is not None:
+            entry.update(
+                position_seconds=watch.position_seconds,
+                completed=watch.completed,
+                progress_updated_at=watch.updated_at,
+            )
+        results.append(entry)
+    return results
+
+
+# A video's catalog number. Limited to what the database can store, so a
+# made-up huge number gets a clear "invalid" answer instead of an error.
+MediaId = Annotated[int, Path(ge=1, le=2_147_483_647, description="The video's catalog id")]
+
+
+# ---------------------------------------------------------------------------
+# Watch progress
+# ---------------------------------------------------------------------------
+
+
+class ProgressIn(BaseModel):
+    """What the player sends when it saves progress.
+
+    Field(ge=0) refuses negative numbers (HTTP 422), and allow_inf_nan=False
+    refuses "not a number" values.
+    """
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    position_seconds: float = Field(ge=0, description="How far in, in seconds")
+    duration_seconds: float | None = Field(
+        default=None, gt=0, description="The video's length as the player sees it (used if the catalog doesn't know)"
+    )
+
+
+class ProgressOut(BaseModel):
+    media_id: int
+    position_seconds: float
+    duration_seconds: float | None
+    completed: bool
+    updated_at: datetime | None
+
+
+def _progress_or_404(action, *args) -> dict:
+    try:
+        return action(*args)
+    except progress.MediaNotFound as error:
+        raise HTTPException(status_code=404, detail="No video with that id in the catalog.") from error
+
+
+@app.get("/api/progress/{media_id}", response_model=ProgressOut)
+def get_progress(media_id: MediaId, db: Session = Depends(get_db)) -> dict:
+    """Where playback stopped in a video (position 0 if it was never played)."""
+    return _progress_or_404(progress.get_progress, db, media_id)
+
+
+@app.put("/api/progress/{media_id}", response_model=ProgressOut)
+def save_progress(media_id: MediaId, body: ProgressIn, db: Session = Depends(get_db)) -> dict:
+    """Save where playback is now. Marks the video finished at 95% or more."""
+    return _progress_or_404(progress.save_progress, db, media_id, body.position_seconds, body.duration_seconds)
 
 
 # ---------------------------------------------------------------------------
 # Streaming
 # ---------------------------------------------------------------------------
-
-# A video's catalog number. Limited to what the database can store, so a
-# made-up huge number gets a clear "invalid" answer instead of an error.
-MediaId = Annotated[int, Path(ge=1, le=2_147_483_647, description="The video's catalog id")]
 
 
 @app.exception_handler(streamer.StreamError)

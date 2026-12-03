@@ -18,16 +18,17 @@ All three run together with `docker compose up --build`.
 
 ## Status
 
-**Slice 1, in progress.** Working now: the three services start, the backend
-answers its health check at <http://localhost:8000/health>, the web page's
-**Scan Media** button indexes the videos in the media folder (length, picture
-size, codecs) into the PostgreSQL catalog, and each video can be played in the
-browser, either directly (with seeking) or converted by FFmpeg to HLS. Still
-to build in Slice 1: watch progress.
+**Slice 1 built.** The three services start, the backend answers its health
+check at <http://localhost:8000/health>, the **Scan Media** button indexes the
+videos in the media folder (length, picture size, codecs) into the PostgreSQL
+catalog, and each video plays in a dark, tvOS-inspired web player, either
+directly (with seeking) or converted by FFmpeg to HLS. The player remembers
+where you stopped and resumes there. Next: Slice 2 (see [CLAUDE.md](CLAUDE.md)).
 
 The full build order is in [CLAUDE.md](CLAUDE.md).
 
 ## Docs
 
 - [Installation guide](docs/INSTALL.md)
+- [Workflow guide](docs/workflow-guide.md)
 - [Troubleshooting](docs/troubleshooting.md)

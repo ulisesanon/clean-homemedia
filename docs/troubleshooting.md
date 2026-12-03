@@ -78,6 +78,13 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **"A scan is already running":** only one scan runs at a time; wait for the first to finish.
 - **Database errors on scan:** run `docker compose logs backend db`. The catalog table is created automatically when the backend starts.
 
+### Watch Progress
+- **How it works:** while a video plays, the player saves your position every ~10 seconds, and also when you pause, reach the end, or switch videos (`PUT /api/progress/{id}`). It's stored in PostgreSQL, so it survives restarts. Reaching 95% marks a video **Watched**; watched videos start from the beginning.
+- **It doesn't resume:** positions in the first 5 seconds, or the last 5 seconds, aren't resumed. Check what's saved with `curl http://localhost:8000/api/progress/1` (use the video's id from `GET /api/media`).
+- **"Couldn't save your place":** the backend or database isn't reachable; check `docker compose ps`. Playback continues; the next save tries again.
+- **Progress disappeared:** progress belongs to a catalog entry. If a video is removed from the catalog (its file was deleted or renamed), its progress goes too. Renaming a file counts as a new video. `docker compose down -v` erases all progress.
+- **Backend log says "Database not ready yet (try N of 10)":** normal on first start; the backend waits for PostgreSQL and tries again.
+
 ### Playback Problems
 - **"The browser can't play this file's format":** Direct stream sends the original file, and browsers only understand some formats (MP4 with H.264 video plays almost everywhere; MKV, AVI and HEVC often don't). Switch to **HLS (converted)**.
 - **HLS takes a long time to start:** the first time, FFmpeg converts the whole video before playback starts, using the processor only on a Mac (`TRANSCODE_HW_ACCEL=none`). A long movie can take many minutes. The result is cached, so the next time is instant. Conversions longer than 2 hours are stopped.
@@ -97,4 +104,5 @@ Use this guide when something fails to build, start, or connect during Vertical 
 3. **Test Backend Health:** `curl -fsS http://localhost:8000/health` should print `{"status":"ok","transcode_hw_accel":"none","media_dir":"/media"}`
 4. **Open Web UI:** Visit `http://localhost:3000` and confirm it shows **Backend: Reachable (ok)**, the hardware transcoding setting, and the media folder, without console errors. Click **Scan Media** and confirm your test videos are listed; a second scan should report them as "updated", not "added".
 5. **Test Streaming:** `curl -sS -D - -o /dev/null -H 'Range: bytes=0-1023' http://localhost:8000/api/stream/1/direct` should show `206 Partial Content` and `Content-Range: bytes 0-1023/…` (use an id from `GET /api/media`). On the web page, click **Play**, then try **HLS (converted)**.
-6. **Save Checkpoint When Green:** Once everything works, commit your changes to git before starting the next slice.
+6. **Test Watch Progress:** play a video for a while, pause, reload the page: the card should say **Resume from …**. Or by hand: `curl -X PUT -H 'Content-Type: application/json' -d '{"position_seconds": 30}' http://localhost:8000/api/progress/1`, then `curl http://localhost:8000/api/progress/1`.
+7. **Save Checkpoint When Green:** Once everything works, commit your changes to git before starting the next slice.

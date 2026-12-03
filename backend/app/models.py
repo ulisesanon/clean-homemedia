@@ -1,13 +1,15 @@
 """What the media catalog looks like in the database.
 
-Each video file becomes one row in the "media_items" table. The scanner
-(indexer.py) fills these rows in; the web page reads them through
-GET /api/media.
+Two tables:
+- "media_items": one row per video file. The scanner (indexer.py) fills
+  these in; the web page reads them through GET /api/media.
+- "watch_progress": where you stopped in each video, so playback can
+  resume there. Saved by the player through PUT /api/progress/{id}.
 """
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, String
+from sqlalchemy import BigInteger, DateTime, ForeignKey, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -46,3 +48,30 @@ class MediaItem(Base):
 
     # When this file was last checked by the scanner.
     last_scanned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class WatchProgress(Base):
+    """Where playback stopped in one video (one row per video)."""
+
+    __tablename__ = "watch_progress"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    # Which video this is about. "unique" = at most one progress row per
+    # video. ondelete="CASCADE" = if the video is removed from the catalog,
+    # its progress row is deleted with it automatically.
+    media_id: Mapped[int] = mapped_column(
+        ForeignKey("media_items.id", ondelete="CASCADE"), unique=True, index=True
+    )
+
+    # How far in you got, in seconds.
+    position_seconds: Mapped[float]
+
+    # The video's length, if known (used to tell when you've finished).
+    duration_seconds: Mapped[float | None]
+
+    # True once you've watched to (or very near) the end.
+    completed: Mapped[bool] = mapped_column(default=False)
+
+    # When this was last saved.
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

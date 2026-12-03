@@ -31,10 +31,13 @@ import shutil
 import subprocess
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 
+# anyio comes with FastAPI/Starlette (no separate install). It reads files
+# without blocking the server, and can be stopped cleanly mid-transfer.
+import anyio
 from sqlalchemy.orm import Session
 
 from app.models import MediaItem
@@ -155,24 +158,42 @@ class RangeNotSatisfiable(Exception):
     """The browser asked for a piece of the file that doesn't exist (HTTP 416)."""
 
 
-RANGE_HEADER = re.compile(r"^bytes=(\d*)-(\d*)$")
+RANGE_HEADER = re.compile(r"^bytes=(\d*)-(\d*)$", re.ASCII)
 
 
 def parse_range(header: str | None, file_size: int) -> ByteRange | None:
     """Work out which bytes the browser asked for.
 
-    Returns None when there's no Range header (send the whole file), a
-    ByteRange for a valid request, or raises RangeNotSatisfiable when the
-    request is malformed or asks for bytes past the end of the file.
+    Returns None when the whole file should be sent (status 200), a
+    ByteRange for a valid request (206), or raises RangeNotSatisfiable (416)
+    when the request is malformed or asks for bytes past the end of the file.
 
-    Forms understood (only one range per request):
+    Forms understood (one range per request):
       bytes=500-999   bytes 500 to 999
       bytes=500-      byte 500 to the end of the file
       bytes=-500      the last 500 bytes
+
+    Why some requests are ignored instead of refused (RFC 9110 §14.2, the
+    HTTP standard; context for future changes):
+    - A unit other than "bytes" (e.g. "items=0-5") MUST be ignored, so the
+      whole file is sent. Refusing it with 416 would break the standard.
+    - Several ranges at once ("bytes=0-99,200-299") need a special
+      multi-part reply that video players never ask for. The standard lets a
+      server ignore them, so the whole file is sent.
+    - An empty file has no bytes to pick from; the standard lets a server
+      ignore the range, so the (empty) whole file is sent.
+    - A malformed "bytes=" value (e.g. "bytes=abc") is refused with 416.
+      The standard allows either ignoring or refusing; 416 was chosen in the
+      Slice 1 spec so mistakes are visible.
     """
     if header is None:
         return None
-    match = RANGE_HEADER.match(header.strip())
+    header = header.strip()
+    if not header.lower().startswith("bytes="):
+        return None  # unknown unit: ignore (RFC 9110 §14.2 "MUST ignore")
+    if "," in header or file_size == 0:
+        return None  # several ranges, or an empty file: ignore, send it all
+    match = RANGE_HEADER.match("bytes=" + header[len("bytes="):])
     if not match:
         raise RangeNotSatisfiable
     start_text, end_text = match.groups()
@@ -193,25 +214,35 @@ def parse_range(header: str | None, file_size: int) -> ByteRange | None:
     return ByteRange(start, end)
 
 
-def iter_file(path: Path, start: int, length: int) -> Iterator[bytes]:
+async def iter_file(path: Path, start: int, length: int) -> AsyncIterator[bytes]:
     """Read part of a file in small chunks, one at a time.
 
     If the viewer closes the tab or jumps elsewhere in the video, the
-    connection drops mid-send. That's normal: we just stop reading, and the
-    "with" block closes the file.
+    connection drops mid-send. That's normal and happens on every seek: the
+    server stops this function, and the "finally" block closes the file.
+
+    Why this is "async" (context for future changes; don't turn it back
+    into a plain "def"): Starlette (the web framework under FastAPI) can
+    only stop an async generator when a viewer disconnects. A plain
+    generator is left paused with its file still open, possibly forever
+    (Starlette discussion #3333). That was measured here: 5 interrupted
+    downloads left 5 files open. With this version they're closed at once.
     """
     remaining = length
+    file = await anyio.open_file(path, "rb")
     try:
-        with path.open("rb") as file:
-            file.seek(start)
-            while remaining > 0:
-                chunk = file.read(min(CHUNK_SIZE, remaining))
-                if not chunk:
-                    break  # the file got shorter while we were sending it
-                remaining -= len(chunk)
-                yield chunk
-    except (BrokenPipeError, ConnectionResetError):
-        return
+        await file.seek(start)
+        while remaining > 0:
+            chunk = await file.read(min(CHUNK_SIZE, remaining))
+            if not chunk:
+                break  # the file got shorter while we were sending it
+            remaining -= len(chunk)
+            yield chunk
+    finally:
+        # "shield" lets the file close properly even though the transfer is
+        # being cancelled (the same approach Starlette's own FileResponse uses).
+        with anyio.CancelScope(shield=True):
+            await file.aclose()
 
 
 # ---------------------------------------------------------------------------
@@ -249,9 +280,15 @@ def _video_options() -> tuple[list[str], list[str]]:
     if TRANSCODE_HW_ACCEL == "none":
         # Software encoding with the libx264 encoder. "veryfast" keeps the
         # conversion quick; crf 23 is a good balance of size and quality.
+        # "-sc_threshold 0" stops libx264 adding extra keyframes at scene
+        # changes; with it, the forced keyframes every 4 s (see
+        # _ffmpeg_command) are the only ones, so segments come out an even
+        # 4 s. Standard HLS practice; it also keeps segments aligned if more
+        # quality levels are added later.
         return [], [
             "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-sc_threshold", "0",
             "-pix_fmt", "yuv420p",
         ]
     if TRANSCODE_HW_ACCEL == "vaapi":

@@ -6,6 +6,7 @@
 
 ## Environment & Non-Obvious Constraints
 - **Current Dev Host:** MacBook Pro M5 (48 GB RAM) running containers via OrbStack / Docker CLI on `arm64` using `fedora:45` base images where Linux containers are built.
+- **Backend Image:** `fedora:45` + `rpmfusion-free-release-45`, then a single `dnf -y --refresh swap --allowerasing ffmpeg-free ffmpeg` for full FFmpeg. Media is mounted read-only at `/media:ro`.
 - **No GPU Passthrough on macOS:** Do not mount `/dev/dri` or rely on macOS VideoToolbox inside Linux containers on the Mac. Default `TRANSCODE_HW_ACCEL=none` locally; support `vaapi` and `nvenc` for Linux hosts.
 - **Future Deployment & Network:** Target is a self-hosted Linux container host over Starlink (CGNAT, variable upload bandwidth). Design streams with HLS/range support, bounded transcode caches, and clean process teardown.
 - **Local-First & Zero Subscriptions:** Prefer free, open-source, self-hosted tools. Cache fetched metadata and artwork locally in PostgreSQL and `/config`. Keep paid or third-party tools (such as Infuse on Apple devices) optional.
@@ -22,6 +23,14 @@ Finish each slice and verify it works before starting the next:
 - Do not add unrequested features, abstractions, or later-slice code early.
 - Before finishing a coding task, run relevant tests, linters, or container/build checks and report pass/fail results.
 - Note: `CLAUDE.md` is advisory context; for rules that must never be bypassed, use Claude Code hooks or permission rules.
+
+## Implementation Notes (non-obvious decisions; keep unless deliberately changing)
+- **Streaming generators must be `async`** (`backend/app/streamer.py: iter_file`). Starlette can't stop a plain `def` generator when a viewer disconnects, so every seek leaked an open file (measured: 5 cut-off downloads = 5 open files).
+- **Range handling follows RFC 9110 §14.2:** unknown units and multi-range requests are ignored (200, whole file), malformed `bytes=` values get 416, and empty files ignore Range.
+- **Scanner safety:** a scan that finds no videos, or can't open a folder, removes nothing from the catalog (an unplugged drive must not wipe it or the watch progress).
+- **HLS:** at most 2 conversions at once; libx264 uses `-sc_threshold 0` plus forced keyframes every 4 s for even segments; a conversion goes live only after FFmpeg succeeds (temp folder, then rename).
+- **Player:** hls.js is tried before native HLS; one `recoverMediaError()` per 5 s for fatal media errors. Progress saves every 10 s and on pause/ended/switch, plus a `keepalive` save on `visibilitychange` (hidden) and `pagehide`. Never use `unload`/`beforeunload`.
+- **Errors:** unexpected errors become a readable 500 with CORS headers (`CatchUnexpectedErrors` in `main.py`); 422 replies never echo the bad value (NaN can't be written as JSON).
 
 # Working With Claude Code & Cursor
 

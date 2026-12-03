@@ -5,11 +5,16 @@ This file only handles connecting to it; what a row looks like is in
 models.py.
 """
 
+import logging
 import os
+import time
 from collections.abc import Iterator
 
 from sqlalchemy import create_engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
+
+logger = logging.getLogger("uvicorn.error")
 
 # The database address, set in docker-compose.yml. It includes the user name,
 # password, host ("db", the database container) and database name.
@@ -42,13 +47,25 @@ def get_db() -> Iterator[Session]:
         session.close()
 
 
-def init_db() -> None:
+def init_db(attempts: int = 10, wait_seconds: float = 2.0) -> None:
     """Create the database tables on startup if they don't exist yet.
 
     Safe to run every time: tables that already exist (and their data) are
-    left untouched.
-    """
-    # Imported here so the table definitions are loaded before creating them.
-    from app.models import Base
+    left untouched; new tables (like watch_progress) are added.
 
-    Base.metadata.create_all(bind=engine)
+    On the very first start, PostgreSQL can take a few extra seconds to
+    accept connections, so this tries again a few times (2 seconds apart)
+    before giving up.
+    """
+    # Both table definitions must be loaded before creating the tables.
+    from app.models import Base, MediaItem, WatchProgress  # noqa: F401
+
+    for attempt in range(1, attempts + 1):
+        try:
+            Base.metadata.create_all(bind=engine)
+            return
+        except OperationalError:
+            if attempt == attempts:
+                raise
+            logger.warning("Database not ready yet (try %d of %d); retrying in %.0f s", attempt, attempts, wait_seconds)
+            time.sleep(wait_seconds)

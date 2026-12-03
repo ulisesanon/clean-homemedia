@@ -88,6 +88,14 @@ Terminal keeps showing messages while the server runs. It's ready when you see
    server converts the video into a format every browser plays. The first
    time takes a while (roughly a few minutes per hour of video); after that
    it starts instantly.
+5. Watch for a bit, then pause and reload the page. The video's card shows
+   **Resume from …** and a progress bar; play it again and it picks up where
+   you stopped. Videos watched to the end are marked **Watched** and start
+   from the beginning next time.
+
+**Already ran an earlier version?** The web page gained new parts (Tailwind,
+icons, animations, the HLS player). Install them once with
+`docker compose run --rm frontend npm install`, then `docker compose up --build`.
 
 If any of these doesn't work, see [troubleshooting.md](troubleshooting.md).
 
