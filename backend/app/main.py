@@ -20,13 +20,15 @@ requests) and HLS (FFmpeg-converted segments).
 Watch progress gets added in a later step.
 """
 
+import logging
 import os
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime
+from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Path, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict
@@ -55,6 +57,50 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Media Server", lifespan=lifespan)
+
+logger = logging.getLogger("uvicorn.error")
+
+
+class CatchUnexpectedErrors:
+    """Safety net: turn any unexpected error into a clear message.
+
+    Without this, an unexpected error reaches the browser without the CORS
+    permission (see below), so the web page can't read it and only shows
+    "Failed to fetch". The full details still go to the backend logs
+    (docker compose logs backend).
+    """
+
+    def __init__(self, inner_app):
+        self.inner_app = inner_app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.inner_app(scope, receive, send)
+            return
+        response_started = False
+
+        async def send_and_watch(message):
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.inner_app(scope, receive, send_and_watch)
+        except Exception:
+            logger.exception("Unexpected error while handling %s", scope.get("path"))
+            if response_started:
+                raise  # too late to send a different answer
+            response = JSONResponse(
+                status_code=500,
+                content={"detail": "Something went wrong on the server. Details are in the backend logs."},
+            )
+            await response(scope, receive, send)
+
+
+# Added before CORS on purpose: the last one added runs first, so CORS wraps
+# this safety net and its error messages get the CORS permission too.
+app.add_middleware(CatchUnexpectedErrors)
 
 # The web page runs on port 3000 and the backend on port 8000. Browsers treat
 # those as different websites and block the page from reading the backend's
@@ -136,6 +182,10 @@ def list_media(db: Session = Depends(get_db)) -> list[MediaItem]:
 # Streaming
 # ---------------------------------------------------------------------------
 
+# A video's catalog number. Limited to what the database can store, so a
+# made-up huge number gets a clear "invalid" answer instead of an error.
+MediaId = Annotated[int, Path(ge=1, le=2_147_483_647, description="The video's catalog id")]
+
 
 @app.exception_handler(streamer.StreamError)
 def stream_error_handler(_request: Request, error: streamer.StreamError) -> JSONResponse:
@@ -145,7 +195,7 @@ def stream_error_handler(_request: Request, error: streamer.StreamError) -> JSON
 
 @app.get("/api/stream/{media_id}/direct")
 def stream_direct(
-    media_id: int,
+    media_id: MediaId,
     range_header: str | None = Header(default=None, alias="Range"),
     db: Session = Depends(get_db),
 ) -> Response:
@@ -188,7 +238,7 @@ def stream_direct(
 
 
 @app.post("/api/stream/{media_id}/hls")
-def prepare_hls(media_id: int, db: Session = Depends(get_db)) -> dict:
+def prepare_hls(media_id: MediaId, db: Session = Depends(get_db)) -> dict:
     """Convert a video to HLS (if not already done) and say when it's ready.
 
     The first time can take a while: FFmpeg converts the whole video before
@@ -198,13 +248,13 @@ def prepare_hls(media_id: int, db: Session = Depends(get_db)) -> dict:
 
 
 @app.get("/api/stream/{media_id}/hls/index.m3u8")
-def hls_playlist(media_id: int) -> FileResponse:
+def hls_playlist(media_id: MediaId) -> FileResponse:
     """The HLS playlist: the list of segments the player should fetch, in order."""
     return _hls_response(media_id, "index.m3u8")
 
 
 @app.get("/api/stream/{media_id}/hls/{segment_name}")
-def hls_segment(media_id: int, segment_name: str) -> FileResponse:
+def hls_segment(media_id: MediaId, segment_name: str) -> FileResponse:
     """One HLS segment. Only names like "seg_000.ts" are accepted (see streamer.hls_file)."""
     return _hls_response(media_id, segment_name)
 

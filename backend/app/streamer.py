@@ -63,7 +63,14 @@ HLS_SEGMENT_SECONDS = 4
 
 # The only file names an HLS request may ask for: the playlist, or a segment
 # like seg_000.ts (long videos go past seg_999.ts, so 3 to 6 digits).
-HLS_FILE_NAME = re.compile(r"^(index\.m3u8|seg_\d{3,6}\.ts)$")
+# re.ASCII means "digits" are only 0-9, not digits from other alphabets.
+HLS_FILE_NAME = re.compile(r"^(index\.m3u8|seg_\d{3,6}\.ts)$", re.ASCII)
+
+# At most this many videos are converted at the same time. Converting is
+# heavy work; without a limit, clicking HLS on many videos would start many
+# conversions at once and slow everything down.
+MAX_PARALLEL_CONVERSIONS = 2
+_conversion_slots = threading.BoundedSemaphore(MAX_PARALLEL_CONVERSIONS)
 
 # What kind of file each extension is, so the browser knows how to play it.
 MEDIA_TYPES = {
@@ -334,39 +341,55 @@ def prepare_hls(db: Session, media_id: int) -> dict:
         if _cache_is_fresh(final_dir, fingerprint):
             return _hls_info(media_id, final_dir, cached=True)
 
-        cache = cache_root()
-        cache.mkdir(parents=True, exist_ok=True)
-        work_dir = resolve_inside(cache, f"{media_id}.tmp-{uuid.uuid4().hex}")
-        work_dir.mkdir()
+        if not _conversion_slots.acquire(blocking=False):
+            raise StreamError(
+                503,
+                f"Already converting {MAX_PARALLEL_CONVERSIONS} videos. "
+                "Try again when one finishes, or use Direct stream.",
+            )
         try:
-            try:
-                result = subprocess.run(
-                    _ffmpeg_command(source, work_dir),
-                    shell=False,
-                    capture_output=True,
-                    text=True,
-                    errors="replace",
-                    timeout=HLS_TIMEOUT_SECONDS,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired as error:
-                # subprocess.run has already stopped FFmpeg at this point.
-                raise StreamError(
-                    504, f"Converting took longer than {HLS_TIMEOUT_SECONDS // 60} minutes and was stopped."
-                ) from error
-            if result.returncode != 0:
-                # FFmpeg explains what went wrong in its error output; show the end of it.
-                detail = result.stderr.strip()[-500:] or f"exit code {result.returncode}"
-                raise StreamError(500, f"FFmpeg couldn't convert this video: {detail}")
-            if not (work_dir / "index.m3u8").is_file():
-                raise StreamError(500, "FFmpeg finished but made no playlist.")
-
-            (work_dir / "source.json").write_text(json.dumps(fingerprint))
-            # Swap the finished folder into place, replacing any old version.
-            shutil.rmtree(final_dir, ignore_errors=True)
-            work_dir.rename(final_dir)
+            _convert(source, media_id, final_dir, fingerprint)
         finally:
-            shutil.rmtree(work_dir, ignore_errors=True)  # no-op after a successful rename
+            _conversion_slots.release()
+
+    return _hls_info(media_id, final_dir, cached=False)
+
+
+def _convert(source: Path, media_id: int, final_dir: Path, fingerprint: dict) -> None:
+    """Run FFmpeg into a temporary folder, then swap the result into place."""
+    cache = cache_root()
+    cache.mkdir(parents=True, exist_ok=True)
+    work_dir = resolve_inside(cache, f"{media_id}.tmp-{uuid.uuid4().hex}")
+    work_dir.mkdir()
+    try:
+        try:
+            result = subprocess.run(
+                _ffmpeg_command(source, work_dir),
+                shell=False,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=HLS_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as error:
+            # subprocess.run has already stopped FFmpeg at this point.
+            raise StreamError(
+                504, f"Converting took longer than {HLS_TIMEOUT_SECONDS // 60} minutes and was stopped."
+            ) from error
+        if result.returncode != 0:
+            # FFmpeg explains what went wrong in its error output; show the end of it.
+            detail = result.stderr.strip()[-500:] or f"exit code {result.returncode}"
+            raise StreamError(500, f"FFmpeg couldn't convert this video: {detail}")
+        if not (work_dir / "index.m3u8").is_file():
+            raise StreamError(500, "FFmpeg finished but made no playlist.")
+
+        (work_dir / "source.json").write_text(json.dumps(fingerprint))
+        # Swap the finished folder into place, replacing any old version.
+        shutil.rmtree(final_dir, ignore_errors=True)
+        work_dir.rename(final_dir)
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)  # no-op after a successful rename
 
     return _hls_info(media_id, final_dir, cached=False)
 
