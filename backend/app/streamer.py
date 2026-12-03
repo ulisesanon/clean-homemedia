@@ -30,6 +30,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -359,26 +360,107 @@ def _ffmpeg_command(source: Path, out_dir: Path) -> list[str]:
     ]
 
 
-def _cache_is_fresh(folder: Path, fingerprint: dict) -> bool:
-    """True if a finished conversion exists and was made from this exact file.
+# ---------------------------------------------------------------------------
+# HLS conversion versions
+#
+# Each finished conversion of a video gets its own folder (a "version") and
+# its own web addresses:
+#
+#   <cache>/<media_id>/current.json          which version is current, and
+#                                            which source file it came from
+#   <cache>/<media_id>/<version>/index.m3u8  the playlist
+#   <cache>/<media_id>/<version>/seg_000.ts  the segments
+#
+# Why (context for future changes; found by a Greptile review): when a
+# changed video was converted again, the old version's files used to be
+# deleted and replaced under the same names. Anyone watching right then saw
+# missing segments, or mixed segments from the old and new conversion. Now a
+# new conversion goes into a new folder and only becomes "current" when it's
+# complete; viewers of the old one keep its own addresses, and old versions
+# are kept for KEEP_OLD_VERSIONS_SECONDS after being replaced before they're
+# deleted.
+# ---------------------------------------------------------------------------
 
-    A missing or damaged record just means "convert again".
+# A version folder's name: 16 random hex characters.
+HLS_VERSION_NAME = re.compile(r"^[0-9a-f]{16}$", re.ASCII)
+
+# How long a replaced conversion is kept for people still watching it.
+KEEP_OLD_VERSIONS_SECONDS = 6 * 60 * 60
+
+# Files of the older single-folder layout (before versions existed).
+_LEGACY_FILES = re.compile(r"^(index\.m3u8|seg_\d{3,6}\.ts|source\.json)$", re.ASCII)
+
+
+def _read_current(video_dir: Path) -> dict | None:
+    """Which version is current for a video, or None if there isn't one.
+
+    A missing or damaged record, or one pointing at a missing playlist, just
+    means "convert again".
     """
     try:
-        return (folder / "index.m3u8").is_file() and json.loads(
-            (folder / "source.json").read_text()
-        ) == fingerprint
-    except (OSError, ValueError):
-        return False
+        record = json.loads((video_dir / "current.json").read_text())
+        version = record["version"]
+        if not isinstance(version, str) or not HLS_VERSION_NAME.fullmatch(version):
+            return None
+        if not resolve_inside(video_dir, version, "index.m3u8").is_file():
+            return None
+        return record
+    except (OSError, ValueError, KeyError, TypeError, StreamError):
+        return None
 
 
-def _hls_info(media_id: int, folder: Path, cached: bool) -> dict:
+def _set_current(video_dir: Path, version: str, fingerprint: dict) -> None:
+    """Make a finished version the current one, in a single step.
+
+    The record is written to a temporary file and then renamed over the old
+    one; a rename is all-or-nothing, so readers see either the old or the
+    new record, never half of one.
+    """
+    temporary = video_dir / "current.json.tmp"
+    temporary.write_text(json.dumps({"version": version, "source": fingerprint}))
+    os.replace(temporary, video_dir / "current.json")
+
+
+def _clean_up(video_dir: Path) -> None:
+    """Delete what nobody needs any more (called while holding this video's lock).
+
+    - Versions replaced more than KEEP_OLD_VERSIONS_SECONDS ago.
+    - Unfinished conversion folders ("*.tmp") left by a crash or restart.
+      With the lock held, none of them can belong to a running conversion.
+    - Files of the older single-folder layout.
+    """
+    if not video_dir.is_dir():
+        return
+    current = (_read_current(video_dir) or {}).get("version")
+    now = time.time()
+    for child in video_dir.iterdir():
+        name = child.name
+        if child.is_dir() and name.endswith(".tmp"):
+            shutil.rmtree(child, ignore_errors=True)
+        elif child.is_dir() and HLS_VERSION_NAME.fullmatch(name) and name != current:
+            replaced_marker = child / "replaced"
+            try:
+                replaced_at = replaced_marker.stat().st_mtime
+            except OSError:
+                # Not marked as replaced (e.g. a crash just before marking):
+                # mark it now, so it's kept for the full grace period.
+                replaced_marker.touch()
+                continue
+            if now - replaced_at > KEEP_OLD_VERSIONS_SECONDS:
+                shutil.rmtree(child, ignore_errors=True)
+        elif child.is_file() and _LEGACY_FILES.fullmatch(name):
+            child.unlink(missing_ok=True)
+
+
+def _hls_info(media_id: int, version: str, cached: bool) -> dict:
+    version_dir = resolve_inside(hls_dir(media_id), version)
     return {
         "media_id": media_id,
         "ready": True,
         "cached": cached,
-        "playlist_url": f"/api/stream/{media_id}/hls/index.m3u8",
-        "segment_count": len(list(folder.glob("seg_*.ts"))),
+        "version": version,
+        "playlist_url": f"/api/stream/{media_id}/hls/{version}/index.m3u8",
+        "segment_count": len(list(version_dir.glob("seg_*.ts"))),
         "hw_accel": TRANSCODE_HW_ACCEL,
     }
 
@@ -386,10 +468,12 @@ def _hls_info(media_id: int, folder: Path, cached: bool) -> dict:
 def prepare_hls(db: Session, media_id: int) -> dict:
     """Make sure HLS files exist for a video, converting it if needed.
 
-    The conversion is written to a temporary folder first and only moved
-    into place when FFmpeg finishes successfully, so a half-finished
+    The conversion is written to a temporary folder first and only becomes
+    the current version when FFmpeg finishes successfully, so a half-finished
     conversion is never served. If the source file has changed since the
-    last conversion, it's converted again.
+    last conversion, it's converted again into a new version; the old one
+    stays available for anyone still watching it (see "HLS conversion
+    versions" above).
     """
     _item, source = get_media_file(db, media_id)
     # Hand the database connection back now. A conversion can take many
@@ -397,12 +481,14 @@ def prepare_hls(db: Session, media_id: int) -> dict:
     # connection from the shared pool; enough of them would block library
     # reads and progress saves (found by a Greptile review).
     db.close()
-    final_dir = hls_dir(media_id)
+    video_dir = hls_dir(media_id)
     fingerprint = _source_fingerprint(source)
 
     with _lock_for(media_id):
-        if _cache_is_fresh(final_dir, fingerprint):
-            return _hls_info(media_id, final_dir, cached=True)
+        _clean_up(video_dir)
+        current = _read_current(video_dir)
+        if current and current.get("source") == fingerprint:
+            return _hls_info(media_id, current["version"], cached=True)
 
         if not _conversion_slots.acquire(blocking=False):
             raise StreamError(
@@ -411,7 +497,7 @@ def prepare_hls(db: Session, media_id: int) -> dict:
                 "Try again when one finishes, or use Direct stream.",
             )
         try:
-            _convert(source, media_id, final_dir, fingerprint)
+            version = _convert(source, video_dir, fingerprint)
         except PermissionError as error:
             # Happens if the cache volume was created by an older version that
             # ran as root (the backend now runs as the normal user "app").
@@ -423,14 +509,19 @@ def prepare_hls(db: Session, media_id: int) -> dict:
         finally:
             _conversion_slots.release()
 
-    return _hls_info(media_id, final_dir, cached=False)
+        return _hls_info(media_id, version, cached=False)
 
 
-def _convert(source: Path, media_id: int, final_dir: Path, fingerprint: dict) -> None:
-    """Run FFmpeg into a temporary folder, then swap the result into place."""
-    cache = cache_root()
-    cache.mkdir(parents=True, exist_ok=True)
-    work_dir = resolve_inside(cache, f"{media_id}.tmp-{uuid.uuid4().hex}")
+def _convert(source: Path, video_dir: Path, fingerprint: dict) -> str:
+    """Convert into a new version folder and make it current. Returns the version name.
+
+    FFmpeg writes into "<version>.tmp"; only a complete conversion is
+    renamed to "<version>" and recorded as current. The version it replaces
+    is marked "replaced" and kept for a while for anyone still watching it.
+    """
+    video_dir.mkdir(parents=True, exist_ok=True)
+    version = uuid.uuid4().hex[:16]
+    work_dir = resolve_inside(video_dir, f"{version}.tmp")
     work_dir.mkdir()
     try:
         try:
@@ -455,27 +546,40 @@ def _convert(source: Path, media_id: int, final_dir: Path, fingerprint: dict) ->
         if not (work_dir / "index.m3u8").is_file():
             raise StreamError(500, "FFmpeg finished but made no playlist.")
 
-        (work_dir / "source.json").write_text(json.dumps(fingerprint))
-        # Swap the finished folder into place, replacing any old version.
-        shutil.rmtree(final_dir, ignore_errors=True)
-        work_dir.rename(final_dir)
+        work_dir.rename(resolve_inside(video_dir, version))
+        previous = (_read_current(video_dir) or {}).get("version")
+        _set_current(video_dir, version, fingerprint)
+        if previous:
+            # Start the old version's grace period (see _clean_up).
+            resolve_inside(video_dir, previous, "replaced").touch()
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)  # no-op after a successful rename
+    return version
 
-    return _hls_info(media_id, final_dir, cached=False)
+
+def current_version(media_id: int) -> str:
+    """The current version of a video's HLS conversion (404 if there is none)."""
+    record = _read_current(hls_dir(media_id))
+    if record is None:
+        raise StreamError(404, "HLS isn't prepared for this video yet. Prepare it first.")
+    return record["version"]
 
 
-def hls_file(media_id: int, file_name: str) -> Path:
+def hls_file(media_id: int, file_name: str, version: str | None = None) -> Path:
     """Find one HLS file (playlist or segment) for a video, safely.
 
-    The name must look exactly like "index.m3u8" or "seg_000.ts": no
-    slashes, no "..", nothing else. The final path is also checked to be
-    inside this video's cache folder.
+    The name must look exactly like "index.m3u8" or "seg_000.ts", and the
+    version like 16 hex characters: no slashes, no "..", nothing else. The
+    final path is also checked to be inside this video's cache folder.
+    Without a version, the current one is used.
     """
     if not HLS_FILE_NAME.fullmatch(file_name):
         raise StreamError(404, "Not a valid HLS file name.")
-    folder = hls_dir(media_id)
-    path = resolve_inside(folder, file_name)
+    if version is None:
+        version = current_version(media_id)
+    elif not HLS_VERSION_NAME.fullmatch(version):
+        raise StreamError(404, "Not a valid HLS version.")
+    path = resolve_inside(hls_dir(media_id), version, file_name)
     if not path.is_file():
-        raise StreamError(404, "HLS isn't prepared for this video yet. Prepare it first.")
+        raise StreamError(404, "This HLS file doesn't exist (the conversion may have been replaced and removed).")
     return path

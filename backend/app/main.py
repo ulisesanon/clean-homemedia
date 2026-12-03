@@ -8,8 +8,9 @@ What it can do so far (Slice 1):
 - PUT  /api/progress/{id}                   Save where playback is now.
 - GET  /api/stream/{id}/direct              Play a video file as it is (supports seeking).
 - POST /api/stream/{id}/hls                 Convert a video to HLS so any browser can play it.
-- GET  /api/stream/{id}/hls/index.m3u8      The HLS playlist (list of segments).
-- GET  /api/stream/{id}/hls/{segment_name}  One HLS segment (about 4 seconds of video).
+- GET  /api/stream/{id}/hls/index.m3u8      Redirects to the current conversion's playlist.
+- GET  /api/stream/{id}/hls/{segment_name}  One segment of the current conversion (older links).
+- GET  /api/stream/{id}/hls/{version}/{file}  A playlist or segment of one specific conversion.
 
 How the catalog works: the scanner (indexer.py) finds video files in the
 media folder and uses ffprobe to read facts about each one (length, picture
@@ -35,7 +36,7 @@ from urllib.parse import quote
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -299,6 +300,12 @@ class ProgressIn(BaseModel):
     duration_seconds: float | None = Field(
         default=None, gt=0, description="The video's length as the player sees it (used if the catalog doesn't know)"
     )
+    client_time_ms: int | None = Field(
+        default=None,
+        ge=0,
+        le=2**53,
+        description="When the player captured this position (ms); a save older than the stored one is ignored",
+    )
 
 
 class ProgressOut(BaseModel):
@@ -324,8 +331,14 @@ def get_progress(media_id: MediaId, db: Session = Depends(get_db)) -> dict:
 
 @app.put("/api/progress/{media_id}", response_model=ProgressOut)
 def save_progress(media_id: MediaId, body: ProgressIn, db: Session = Depends(get_db)) -> dict:
-    """Save where playback is now. Marks the video finished at 95% or more."""
-    return _progress_or_404(progress.save_progress, db, media_id, body.position_seconds, body.duration_seconds)
+    """Save where playback is now. Marks the video finished at 95% or more.
+
+    A save that's older than the one already stored (by client_time_ms) is
+    ignored, and the stored, newer progress is returned instead.
+    """
+    return _progress_or_404(
+        progress.save_progress, db, media_id, body.position_seconds, body.duration_seconds, body.client_time_ms
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -394,22 +407,47 @@ def prepare_hls(media_id: MediaId, db: Session = Depends(get_db)) -> dict:
 
 
 @app.get("/api/stream/{media_id}/hls/index.m3u8")
-def hls_playlist(media_id: MediaId) -> FileResponse:
-    """The HLS playlist: the list of segments the player should fetch, in order."""
-    return _hls_response(media_id, "index.m3u8")
+def hls_playlist(media_id: MediaId) -> RedirectResponse:
+    """The current HLS playlist for a video.
+
+    Redirects to the current conversion's own address
+    (/api/stream/{id}/hls/{version}/index.m3u8), so the player then fetches
+    every segment from that same conversion, even if the video is converted
+    again while it plays (see "HLS conversion versions" in streamer.py).
+    """
+    version = streamer.current_version(media_id)
+    return RedirectResponse(
+        f"/api/stream/{media_id}/hls/{version}/index.m3u8", status_code=307, headers={"Cache-Control": "no-cache"}
+    )
 
 
 @app.get("/api/stream/{media_id}/hls/{segment_name}")
 def hls_segment(media_id: MediaId, segment_name: str) -> FileResponse:
-    """One HLS segment. Only names like "seg_000.ts" are accepted (see streamer.hls_file)."""
-    return _hls_response(media_id, segment_name)
+    """One segment of the *current* conversion (kept for older links).
+
+    Players use the versioned address below, which keeps working for the
+    conversion they started with. Only names like "seg_000.ts" are accepted.
+    """
+    return _hls_response(streamer.hls_file(media_id, segment_name), segment_name, immutable=False)
 
 
-def _hls_response(media_id: int, file_name: str) -> FileResponse:
-    path = streamer.hls_file(media_id, file_name)
-    if file_name == "index.m3u8":
-        # Always check for a fresh playlist (the video may have been re-converted).
-        return FileResponse(
-            path, media_type="application/vnd.apple.mpegurl", headers={"Cache-Control": "no-cache"}
-        )
-    return FileResponse(path, media_type="video/mp2t")
+@app.get("/api/stream/{media_id}/hls/{version}/{file_name}")
+def hls_versioned_file(media_id: MediaId, version: str, file_name: str) -> FileResponse:
+    """A playlist or segment of one specific conversion (version).
+
+    A version's files never change once it's finished, so browsers may keep
+    them. Only names like "index.m3u8"/"seg_000.ts" and 16-hex-character
+    versions are accepted (see streamer.hls_file).
+    """
+    return _hls_response(streamer.hls_file(media_id, file_name, version), file_name, immutable=True)
+
+
+def _hls_response(path, file_name: str, immutable: bool) -> FileResponse:
+    if immutable:
+        # Finished conversions never change, so caching them is safe.
+        headers = {"Cache-Control": "public, max-age=31536000, immutable"}
+    else:
+        # The current conversion can be replaced, so always check again.
+        headers = {"Cache-Control": "no-cache"}
+    media_type = "application/vnd.apple.mpegurl" if file_name == "index.m3u8" else "video/mp2t"
+    return FileResponse(path, media_type=media_type, headers=headers)

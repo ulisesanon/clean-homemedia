@@ -10,7 +10,7 @@ import os
 import time
 from collections.abc import Iterator
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -63,9 +63,31 @@ def init_db(attempts: int = 10, wait_seconds: float = 2.0) -> None:
     for attempt in range(1, attempts + 1):
         try:
             Base.metadata.create_all(bind=engine)
+            _add_missing_columns()
             return
         except OperationalError:
             if attempt == attempts:
                 raise
             logger.warning("Database not ready yet (try %d of %d); retrying in %.0f s", attempt, attempts, wait_seconds)
             time.sleep(wait_seconds)
+
+
+def _add_missing_columns() -> None:
+    """Add columns that were introduced after a table was first created.
+
+    create_all() only creates missing *tables*; it never changes a table that
+    already exists. So a database made by an earlier version would lack new
+    columns. Each statement below is safe to run every time ("IF NOT
+    EXISTS"), and existing data is kept.
+
+    Context for future changes: this small list is fine for a column or two.
+    Once table changes become more frequent or complex (renames, data
+    changes), switch to Alembic migrations (already installed) instead.
+    """
+    statements = [
+        # Added for ordering progress saves (see progress.save_progress).
+        "ALTER TABLE watch_progress ADD COLUMN IF NOT EXISTS client_time_ms BIGINT",
+    ]
+    with engine.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement))

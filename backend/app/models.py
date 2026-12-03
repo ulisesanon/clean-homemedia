@@ -73,5 +73,11 @@ class WatchProgress(Base):
     # True once you've watched to (or very near) the end.
     completed: Mapped[bool] = mapped_column(default=False)
 
-    # When this was last saved.
+    # When this was last saved (by the server's clock).
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    # When the player captured this position, in milliseconds (by the
+    # player's clock). Used to ignore a save that arrives late with an older
+    # position than one already stored. Empty for saves sent without it
+    # (e.g. by hand with curl).
+    client_time_ms: Mapped[int | None] = mapped_column(BigInteger)

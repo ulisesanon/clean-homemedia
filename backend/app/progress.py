@@ -14,7 +14,7 @@ Rules:
 
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -56,12 +56,27 @@ def get_progress(db: Session, media_id: int) -> dict:
 
 
 def save_progress(
-    db: Session, media_id: int, position_seconds: float, player_duration: float | None = None
+    db: Session,
+    media_id: int,
+    position_seconds: float,
+    player_duration: float | None = None,
+    client_time_ms: int | None = None,
 ) -> dict:
     """Save where playback is now, and work out whether the video is finished.
 
     The video's length comes from the catalog (measured by ffprobe). If the
     catalog doesn't know it, the length reported by the player is used.
+
+    Saves can arrive out of order: a slow earlier save may land after the
+    final one sent when the tab closed. Each save from the player carries the
+    moment it captured the position (client_time_ms); a save older than the
+    one already stored is ignored, so the newest position always wins, even
+    when it's *earlier* in the video (you seeked back). Keeping simply the
+    largest position would break seeking back. Saves without a time (e.g. by
+    hand with curl) are always applied. (Found by a Greptile review.)
+
+    Returns what's stored afterwards, which is the newer save if this one
+    was ignored.
     """
     item = db.get(MediaItem, media_id)
     if item is None:
@@ -79,11 +94,22 @@ def save_progress(
         "duration_seconds": duration,
         "completed": completed,
         "updated_at": datetime.now(UTC),
+        "client_time_ms": client_time_ms,
     }
     # "Insert, or update if this video already has a row", done by the
     # database in one step, so two saves arriving together can't clash.
+    # The "where" part skips the update when the stored save is newer.
     statement = insert(WatchProgress).values(media_id=media_id, **values)
-    statement = statement.on_conflict_do_update(index_elements=[WatchProgress.media_id], set_=values)
+    incoming = statement.excluded.client_time_ms
+    statement = statement.on_conflict_do_update(
+        index_elements=[WatchProgress.media_id],
+        set_=values,
+        where=or_(
+            incoming.is_(None),
+            WatchProgress.client_time_ms.is_(None),
+            incoming > WatchProgress.client_time_ms,
+        ),
+    )
     db.execute(statement)
     db.commit()
     return get_progress(db, media_id)

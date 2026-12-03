@@ -52,7 +52,7 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **What to Do:** open the web page at `http://localhost:3000` (not another address). If you later reach the backend by another name, add it to the `ALLOWED_HOSTS` environment variable (comma-separated, for example `localhost,127.0.0.1,mediaserver.local`). Plain `curl` commands keep working.
 
 ### "The transcode cache folder isn't writable" / Permission Denied
-- **Why:** for safety, the backend runs as a normal user (`app`), not as root, and its code folder is mounted read-only. A transcode cache created by an older version (which ran as root) belongs to root, so HLS conversion can't write to it.
+- **Why:** for safety, the backend runs as a normal user (`app`, user ID 1000), not as root, and its code folder is mounted read-only. A transcode cache created by an older version (which ran as root, or as user ID 10001) belongs to that other user, so HLS conversion can't write to it.
 - **What to Do:** run `docker compose down`, then `docker volume rm clean-homemedia_transcode_cache`, then `docker compose up --build`. Only converted HLS copies are deleted; your videos, catalog and watch progress are untouched.
 - **Videos not found on a Linux server:** the `app` user must be able to read your media files. They usually are (readable by everyone); if not, make them readable with `chmod -R a+rX /path/to/videos`.
 
@@ -101,7 +101,7 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **"Already converting 2 videos…":** at most two HLS conversions run at once, so the server stays responsive. Wait for one to finish, or use Direct stream. (A conversion keeps going even if you switch to another video, and its result is saved for next time.)
 - **"Something went wrong on the server. Details are in the backend logs.":** an unexpected error. Run `docker compose logs backend` and look for "Unexpected error"; paste the lines after it when asking for help. A common cause is the database not running (`docker compose ps`).
 - **`Module not found: Can't resolve 'hls.js'`:** the frontend was started before the HLS player was added, so its package wasn't installed. Run `docker compose run --rm frontend npm install`, then `docker compose restart frontend`.
-- **HLS cache:** converted files are kept in the `transcode_cache` Docker volume and reused. A video that changes is converted again automatically. The cache isn't cleaned up automatically yet; to empty it, run `docker compose down` and then `docker volume rm clean-homemedia_transcode_cache` (your videos and catalog are not affected).
+- **HLS cache:** converted files are kept in the `transcode_cache` Docker volume and reused. A video that changes is converted again automatically into a new "version"; anyone still watching the old one keeps watching it undisturbed, and old versions are deleted 6 hours after being replaced. There's no overall size limit yet; to empty the cache, run `docker compose down` and then `docker volume rm clean-homemedia_transcode_cache` (your videos, catalog and watch progress are not affected).
 - **Hardware transcoding (Linux servers only):** set `TRANSCODE_HW_ACCEL=vaapi` (Intel/AMD, needs `/dev/dri` passed into the backend container) or `nvenc` (NVIDIA, needs the NVIDIA container runtime). Never on a Mac: containers there can't reach the GPU. These two options aren't tested yet.
 
 ---
