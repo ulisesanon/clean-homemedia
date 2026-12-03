@@ -21,7 +21,7 @@ from datetime import datetime
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db import get_db, init_db
@@ -82,7 +82,8 @@ def scan(db: Session = Depends(get_db)) -> dict:
     """Scan the media folder and update the catalog.
 
     Returns a summary: how many video files were found, how many were added
-    to or updated in the catalog, how many were skipped, and why.
+    to or updated in the catalog, how many were skipped (and why), and how
+    many catalog entries were removed because their file is gone.
     """
     if not _scan_lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="A scan is already running. Try again when it finishes.")
@@ -112,5 +113,10 @@ class MediaItemOut(BaseModel):
 
 @app.get("/api/media", response_model=list[MediaItemOut])
 def list_media(db: Session = Depends(get_db)) -> list[MediaItem]:
-    """List everything in the catalog, sorted by title (then by id for ties)."""
-    return list(db.scalars(select(MediaItem).order_by(MediaItem.title, MediaItem.id)))
+    """List everything in the catalog, sorted A to Z by title (then by id for ties).
+
+    Capital and small letters are sorted together, so "apple" and "Banana"
+    come out in the order you'd expect.
+    """
+    query = select(MediaItem).order_by(func.lower(MediaItem.title), MediaItem.id)
+    return list(db.scalars(query))

@@ -35,6 +35,7 @@ type ScanSummary = {
   added: number;
   updated: number;
   skipped: number;
+  removed: number;
   errors: { file: string; error: string }[];
 };
 
@@ -160,7 +161,8 @@ export default function HomePage() {
           <p style={{ margin: "0 0 4px" }}>
             Scan finished: found {scanResult.files_found} video
             {scanResult.files_found === 1 ? "" : "s"}, {scanResult.added} added,{" "}
-            {scanResult.updated} updated, {scanResult.skipped} skipped.
+            {scanResult.updated} updated, {scanResult.skipped} skipped, {scanResult.removed}{" "}
+            removed (no longer in the folder).
           </p>
           {scanResult.errors.length > 0 && (
             <ul style={{ color: "#ffa94d", margin: 0 }}>

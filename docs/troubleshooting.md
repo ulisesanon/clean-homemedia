@@ -49,7 +49,16 @@ Use this guide when something fails to build, start, or connect during Vertical 
 
 ### Port Already in Use (`5432`, `8000`, `3000`)
 - **Issue:** If something on your Mac already uses one of these ports (for example a PostgreSQL installed with Homebrew on `5432`), Docker fails with `port is already allocated` / `address already in use`.
-- **What to Check If It Fails:** Stop the other program (for example `brew services stop postgresql`), or change the left-hand number in `docker-compose.yml` (for example `"5433:5432"`).
+- **What to Check If It Fails:** Stop the other program (for example `brew services stop postgresql`), or change the middle number in `docker-compose.yml` (for example `"127.0.0.1:5433:5432"`).
+- **Note:** The ports are bound to `127.0.0.1`, so the database, backend and web page are reachable only from your Mac, not from other devices on your network.
+
+### Backend Code Changes Don't Show Up
+- **Issue:** The backend reads its code when it starts. Editing a file in `backend/app/` doesn't change the running server.
+- **What to Do:** Run `docker compose restart backend`. If `backend/requirements.txt` or `backend/Dockerfile` changed, rebuild instead: `docker compose up --build`.
+
+### New Frontend Packages Missing (`Module not found`)
+- **Issue:** The frontend only runs `npm install` the first time (when `node_modules/.bin` is missing), so packages added to `frontend/package.json` later aren't installed automatically.
+- **What to Do:** Run `docker compose run --rm frontend npm install`, then `docker compose restart frontend`.
 
 ### Next.js Writes `frontend/AGENTS.md`
 - **Issue:** Next.js 16 creates `frontend/AGENTS.md` (notes for AI coding tools) every time `next dev` runs.
@@ -63,6 +72,7 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **How the scan works:** `POST /api/index/scan` (the **Scan Media** button) looks for `.mp4`, `.mkv`, `.avi`, `.mov`, `.m4v` and `.webm` files in the media folder, reads each with `ffprobe` (15-second limit per file), and saves one row per file in PostgreSQL. It ignores hidden files (names starting with `.`, such as macOS `._*` and `.DS_Store`) and shortcuts pointing outside the media folder.
 - **A file is "skipped":** the scan result lists it under `errors` with the reason, for example *ffprobe could not read this file* (damaged or not really a video), *no video track found*, or *ffprobe took longer than 15 seconds*. The rest of the scan still finishes.
 - **"files_found": 0:** the folder is empty, or the videos have another extension. Check `docker compose exec backend ls -la /media`.
+- **Deleted videos:** a scan removes catalog entries for videos no longer in the folder (your files are never touched). **Safety rule:** if a scan finds no videos at all, nothing is removed and the result says the entries were kept, because an empty folder usually means a drive isn't connected. Reconnect it and scan again.
 - **"A scan is already running":** only one scan runs at a time; wait for the first to finish.
 - **Database errors on scan:** run `docker compose logs backend db`. The catalog table is created automatically when the backend starts.
 

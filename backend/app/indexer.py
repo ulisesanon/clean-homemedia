@@ -9,15 +9,18 @@ How the pieces fit together:
 3. Those facts are saved as one row per file in the PostgreSQL catalog
    (see models.py). A file that was scanned before gets its row updated,
    so scanning again never creates duplicates.
+4. Videos that have disappeared from the folder are taken out of the
+   catalog, unless the folder looks empty (see remove_missing_files).
 
 The scanner only reads your files. It never changes, moves or deletes them,
 and the media folder is mounted read-only anyway.
 """
 
 import json
+import math
 import os
 import subprocess
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import select
@@ -41,9 +44,10 @@ def find_video_files(media_root: Path) -> list[Path]:
     Skips hidden files and folders (names starting with "."), which includes
     the "._something" and ".DS_Store" files macOS leaves behind on drives.
     Also skips anything (such as a shortcut/symlink) that actually points
-    outside the media folder.
+    outside the media folder, and lists each real file only once even if
+    several shortcuts point to it.
     """
-    found: list[Path] = []
+    found: set[Path] = set()
     for folder, subfolders, files in os.walk(media_root):
         # Don't go into hidden folders. Changing the list in place tells
         # os.walk to skip them.
@@ -57,7 +61,7 @@ def find_video_files(media_root: Path) -> list[Path]:
             real_path = (Path(folder) / name).resolve()
             if not real_path.is_relative_to(media_root):
                 continue
-            found.append(real_path)
+            found.add(real_path)
     return sorted(found)
 
 
@@ -87,11 +91,16 @@ def run_ffprobe(path: Path) -> dict:
 
 
 def _to_float(value: object) -> float | None:
-    """Turn ffprobe's text into a number; "N/A", empty or missing become None."""
+    """Turn ffprobe's text into a number; "N/A", empty or missing become None.
+
+    "nan" and "inf" (not real numbers) also become None, because they can't
+    be sent to the web page and would break the library list.
+    """
     try:
-        return float(value)  # type: ignore[arg-type]
+        number = float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return None
+    return number if math.isfinite(number) else None
 
 
 def _to_int(value: object) -> int | None:
@@ -149,9 +158,10 @@ def scan_media(db: Session) -> dict:
 
     Each file is handled on its own: if one is damaged, it's listed under
     "errors" and counted as "skipped", and the scan carries on with the rest.
+    "removed" counts catalog entries whose file is gone from the folder.
     """
     media_root = Path(MEDIA_DIR).resolve()
-    summary = {"files_found": 0, "added": 0, "updated": 0, "skipped": 0, "errors": []}
+    summary = {"files_found": 0, "added": 0, "updated": 0, "skipped": 0, "removed": 0, "errors": []}
 
     if not media_root.is_dir():
         summary["errors"].append({"file": str(media_root), "error": "media folder not found"})
@@ -167,7 +177,7 @@ def scan_media(db: Session) -> dict:
             values = {
                 "title": title_from_filename(path),
                 "file_size_bytes": path.stat().st_size,
-                "last_scanned_at": datetime.now(timezone.utc),
+                "last_scanned_at": datetime.now(UTC),
                 **facts,
             }
 
@@ -192,5 +202,40 @@ def scan_media(db: Session) -> dict:
             summary["skipped"] += 1
             summary["errors"].append({"file": relative_path, "error": str(error)})
 
+    remove_missing_files(db, files, media_root, summary)
+
     db.commit()
     return summary
+
+
+def remove_missing_files(db: Session, files: list[Path], media_root: Path, summary: dict) -> None:
+    """Take videos that are no longer in the media folder out of the catalog.
+
+    This only removes catalog entries; your actual files are never touched.
+    Files that are still there but couldn't be read (skipped) are kept.
+
+    Safety rule: if the scan found no videos at all, the catalog is left
+    alone. An empty folder usually means a drive isn't plugged in or mounted,
+    not that you deleted everything, and wiping the catalog then would lose
+    its information (and, later, your watch progress).
+    """
+    still_there = {str(path.relative_to(media_root)) for path in files}
+    gone = [item for item in db.scalars(select(MediaItem)) if item.file_path not in still_there]
+    if not gone:
+        return
+
+    if not files:
+        summary["errors"].append(
+            {
+                "file": str(media_root),
+                "error": (
+                    f"No videos found, so the {len(gone)} catalog entries were kept. "
+                    "If your media is on a drive, check that it's connected."
+                ),
+            }
+        )
+        return
+
+    for item in gone:
+        db.delete(item)
+    summary["removed"] = len(gone)
