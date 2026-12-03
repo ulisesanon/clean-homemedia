@@ -1,9 +1,7 @@
+# Python caches
 __pycache__/
 *.pyc
 .venv/
-data/
-*.toml
-!config.example.toml
 .pytest_cache/
 
 # Slice 1: test videos stay local (only the README is saved)
