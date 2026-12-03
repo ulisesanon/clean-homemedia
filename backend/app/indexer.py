@@ -20,6 +20,7 @@ import json
 import math
 import os
 import subprocess
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -36,6 +37,10 @@ VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".m4v", ".webm"}
 # Longest time ffprobe may spend on one file. A damaged file can make it hang;
 # after this many seconds we give up on that file and move on.
 FFPROBE_TIMEOUT_SECONDS = 15
+
+# Most of ffprobe's answer we will read for one file (1 MiB). A normal answer
+# is a few hundred bytes; anything bigger is skipped instead of filling memory.
+FFPROBE_MAX_OUTPUT_BYTES = 1024 * 1024
 
 
 def safe_text(text: str) -> str:
@@ -90,7 +95,10 @@ def run_ffprobe(path: Path) -> dict:
     Raises an error if ffprobe fails, takes too long, or returns nonsense;
     the caller records that as a skipped file.
     """
-    result = subprocess.run(
+    # We use Popen instead of subprocess.run(capture_output=True) because run()
+    # collects ALL of ffprobe's output in memory with no size limit. With Popen
+    # we can read the output ourselves and stop at a fixed number of bytes.
+    process = subprocess.Popen(
         [
             "ffprobe",
             # Only read local files: a fake "video" (really a playlist of web
@@ -100,18 +108,69 @@ def run_ffprobe(path: Path) -> dict:
             "-protocol_whitelist", "file",
             "-v", "quiet",
             "-print_format", "json",
-            "-show_format",
-            "-show_streams",
+            # Ask only for the few facts we store (see parse_probe), so a file
+            # stuffed with huge tags or descriptions can't produce a huge answer.
+            "-show_entries",
+            (
+                "format=format_name,duration"
+                ":stream=codec_type,codec_name,width,height,duration"
+                ":stream_disposition=attached_pic"
+            ),
             str(path),
         ],
-        capture_output=True,
-        text=True,
-        timeout=FFPROBE_TIMEOUT_SECONDS,
-        check=False,
+        # ffprobe never needs keyboard input, so give it none.
+        stdin=subprocess.DEVNULL,
+        # We read the answer from this pipe ourselves, with a size limit.
+        stdout=subprocess.PIPE,
+        # Error text is not used (the caller only needs "it failed"). Discarding
+        # it also avoids a second, unbounded buffer and a full-pipe stall.
+        stderr=subprocess.DEVNULL,
     )
-    if result.returncode != 0:
+
+    # Popen has no built-in timeout like subprocess.run(timeout=...) had, so we
+    # keep the 15-second limit with a timer. When it fires it kills ffprobe,
+    # which closes the pipe and unblocks the read below. The event records that
+    # this happened, so we can report a timeout rather than a generic failure.
+    timed_out = threading.Event()
+
+    def stop_for_timeout() -> None:
+        timed_out.set()
+        process.kill()
+
+    timer = threading.Timer(FFPROBE_TIMEOUT_SECONDS, stop_for_timeout)
+    timer.start()
+    try:
+        # Read at most one byte more than the limit, so memory use stays small
+        # however much ffprobe tries to print.
+        output = process.stdout.read(FFPROBE_MAX_OUTPUT_BYTES + 1)
+        # Getting the extra byte means ffprobe had more to say than we allow.
+        too_big = len(output) > FFPROBE_MAX_OUTPUT_BYTES
+        if too_big:
+            # Stop ffprobe right away instead of letting it keep writing.
+            process.kill()
+    finally:
+        # Always clean up, even if reading failed: stop the timer, make sure
+        # ffprobe is not left running, close our end of the pipe, and collect
+        # the finished process so it doesn't linger as a zombie.
+        timer.cancel()
+        process.kill()  # no-op if it already finished
+        process.stdout.close()
+        process.wait()
+
+    # Check the problems in order of cause: a timeout or oversized answer also
+    # leaves a non-zero exit code (we killed it), so they must be checked
+    # before the exit code to give the right reason for skipping the file.
+    if timed_out.is_set():
+        # Same error type subprocess.run(timeout=...) raised before, so the
+        # caller's handling doesn't change.
+        raise subprocess.TimeoutExpired("ffprobe", FFPROBE_TIMEOUT_SECONDS)
+    if too_big:
+        raise ValueError("ffprobe's answer for this file was unreasonably large, so the file was skipped")
+    if process.returncode != 0:
         raise ValueError("ffprobe could not read this file (it may be damaged or not a video)")
-    return json.loads(result.stdout or "{}")
+    # output is bytes now (no text=True); json.loads accepts bytes. At this
+    # point it is guaranteed to be at most FFPROBE_MAX_OUTPUT_BYTES long.
+    return json.loads(output or b"{}")
 
 
 def _to_float(value: object) -> float | None:
