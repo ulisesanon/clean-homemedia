@@ -4,6 +4,7 @@ What it can do so far (Slice 1):
 - GET  /health                              "Are you alive?" Used by Docker and the web page.
 - POST /api/index/scan                      Look through the media folder and update the catalog.
 - GET  /api/media                           List everything in the catalog (with watch progress).
+- POST /api/progress/session                A new playback session number (for ordering saves).
 - GET  /api/progress/{id}                   Where playback stopped in a video.
 - PUT  /api/progress/{id}                   Save where playback is now.
 - GET  /api/stream/{id}/direct              Play a video file as it is (supports seeking).
@@ -327,12 +328,11 @@ class ProgressIn(BaseModel):
     duration_seconds: float | None = Field(
         default=None, gt=0, description="The video's length as the player sees it (used if the catalog doesn't know)"
     )
-    # Save ordering (see progress.save_progress): the player's session (one
-    # per page load) and a save number counting up within it.
-    session_id: str | None = Field(
-        default=None,
-        pattern=r"^[A-Za-z0-9-]{1,64}$",
-        description="The player's playback session (random, one per page load)",
+    # Save ordering (see progress.save_progress): the playback session number
+    # the server handed this page (POST /api/progress/session), and a save
+    # number counting up within it.
+    session_number: int | None = Field(
+        default=None, ge=1, le=2**63 - 1, description="From POST /api/progress/session"
     )
     save_seq: int | None = Field(
         default=None, ge=1, le=2**53, description="Save number within the session (1, 2, 3, ...)"
@@ -354,6 +354,16 @@ def _progress_or_404(action, *args) -> dict:
         raise HTTPException(status_code=404, detail="No video with that id in the catalog.") from error
 
 
+@app.post("/api/progress/session")
+def new_playback_session(db: Session = Depends(get_db)) -> dict:
+    """Start a playback session: the player asks for one number when it starts.
+
+    Numbers always increase, so the server can tell a newer page's saves
+    from an older page's late ones (see progress.save_progress).
+    """
+    return {"session_number": progress.new_playback_session(db)}
+
+
 @app.get("/api/progress/{media_id}", response_model=ProgressOut)
 def get_progress(media_id: MediaId, db: Session = Depends(get_db)) -> dict:
     """Where playback stopped in a video (position 0 if it was never played)."""
@@ -364,9 +374,9 @@ def get_progress(media_id: MediaId, db: Session = Depends(get_db)) -> dict:
 def save_progress(media_id: MediaId, body: ProgressIn, db: Session = Depends(get_db)) -> dict:
     """Save where playback is now. Marks the video finished at 95% or more.
 
-    A save that arrives late (an older save number in the same session, or a
-    session that was already taken over) is ignored, and the stored, newer
-    progress is returned instead.
+    A save older than the stored one (a lower session number, or a lower save
+    number in the same session) is ignored, and the stored, newer progress
+    is returned instead.
     """
     return _progress_or_404(
         progress.save_progress,
@@ -374,7 +384,7 @@ def save_progress(media_id: MediaId, body: ProgressIn, db: Session = Depends(get
         media_id,
         body.position_seconds,
         body.duration_seconds,
-        body.session_id,
+        body.session_number,
         body.save_seq,
     )
 

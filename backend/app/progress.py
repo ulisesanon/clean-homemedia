@@ -14,7 +14,7 @@ Rules:
 
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -55,9 +55,15 @@ def get_progress(db: Session, media_id: int) -> dict:
     return _as_dict(media_id, row)
 
 
-# How many taken-over sessions are remembered per video (to ignore their
-# late saves). Ten covers any realistic number of tabs/devices in a row.
-SUPERSEDED_MEMORY = 10
+def new_playback_session(db: Session) -> int:
+    """Hand out a new playback session number (one per page load of the player).
+
+    The numbers come from a database counter, so each one is higher than
+    every number handed out before it, whatever any computer's clock says.
+    """
+    number = db.execute(text("SELECT nextval('playback_session_numbers')")).scalar_one()
+    db.commit()
+    return int(number)
 
 
 def save_progress(
@@ -65,7 +71,7 @@ def save_progress(
     media_id: int,
     position_seconds: float,
     player_duration: float | None = None,
-    session_id: str | None = None,
+    session_number: int | None = None,
     save_seq: int | None = None,
 ) -> dict:
     """Save where playback is now, and work out whether the video is finished.
@@ -74,23 +80,26 @@ def save_progress(
     catalog doesn't know it, the length reported by the player is used.
 
     Save ordering. Saves can arrive out of order: a slow earlier save may
-    land after the final one sent when the tab closed. So the player sends,
-    with every save, its playback session (one per page load) and a save
-    number counting up within that session. The rules:
-      - Same session as the one stored: applied only if its number is higher
-        than the highest stored, so a late, older save is ignored. The newest
-        save wins even when it's *earlier* in the video (you seeked back).
-      - A new session (a reload, another tab or device): it takes over, and
-        the previous session is remembered as "superseded".
-      - A superseded session: ignored, so an old tab's late save can't
-        overwrite the newer session's position.
-      - No session (e.g. a save sent by hand with curl): always applied.
+    land after the final one sent when the tab closed, or after a newer
+    page's saves. So every save from the player carries two numbers:
+      - its playback session number, handed out by the server when the
+        player started (new_playback_session), always increasing;
+      - its save number within that session (1, 2, 3, ...).
+    A save is applied only if it's newer than the one stored: a higher
+    session number wins, and within the same session a higher save number
+    wins. The newest save wins even when it's *earlier* in the video (you
+    seeked back). Saves without these numbers (e.g. sent by hand with curl)
+    are always applied.
 
-    Why sessions and numbers instead of timestamps (context for future
-    changes; found by Greptile reviews): ordering by the player's clock broke
-    when a computer's clock was set back, or between devices whose clocks
-    differ: saves after a reload were silently ignored until the clock caught
-    up. Counting within a session needs no clock at all.
+    Why server-issued numbers (context for future changes; found by Greptile
+    reviews, in two steps):
+      - Ordering by the player's clock broke when a computer's clock was set
+        back, or between devices whose clocks differ.
+      - Ordering by arrival ("a session we haven't seen yet is new") broke
+        when an old page's first save arrived late: it looked new, took
+        over, and the newer page's saves were then ignored.
+    A number from the server's own counter says which page started later,
+    with no clock and no guessing from arrival order.
 
     Returns what's stored afterwards, which is the newer save if this one
     was ignored.
@@ -115,7 +124,7 @@ def save_progress(
     )
     row = db.scalar(select(WatchProgress).where(WatchProgress.media_id == media_id).with_for_update())
 
-    if _should_apply(row, session_id, save_seq):
+    if _is_newest(row, session_number, save_seq):
         row.position_seconds = position
         row.duration_seconds = duration
         row.completed = completed
@@ -124,22 +133,12 @@ def save_progress(
     return get_progress(db, media_id)
 
 
-def _should_apply(row: WatchProgress, session_id: str | None, save_seq: int | None) -> bool:
-    """Decide whether a save is the newest (see save_progress), updating the session record."""
-    if session_id is None or save_seq is None:
-        return True  # saved by hand: always applied, session record unchanged
-    if row.session_id is None:
-        row.session_id, row.session_seq = session_id, save_seq
-        return True
-    if session_id == row.session_id:
-        if save_seq <= (row.session_seq or 0):
-            return False  # a late save from this same session
-        row.session_seq = save_seq
-        return True
-    superseded = row.superseded_sessions.split(",") if row.superseded_sessions else []
-    if session_id in superseded:
-        return False  # a late save from a session that was already taken over
-    # A new session takes over.
-    row.superseded_sessions = ",".join([row.session_id, *superseded][:SUPERSEDED_MEMORY])
-    row.session_id, row.session_seq = session_id, save_seq
+def _is_newest(row: WatchProgress, session_number: int | None, save_seq: int | None) -> bool:
+    """Decide whether a save is newer than the stored one, and if so record it."""
+    if session_number is None or save_seq is None:
+        return True  # saved by hand: always applied, the record is unchanged
+    stored = (row.session_number or 0, row.session_seq or 0)
+    if (session_number, save_seq) <= stored:
+        return False  # an older page's save, or a late save from this page
+    row.session_number, row.session_seq = session_number, save_seq
     return True

@@ -77,41 +77,57 @@ export const scanMedia = () => call<ScanSummary>("/api/index/scan", { method: "P
 export const prepareHls = (id: number) => call<HlsInfo>(`/api/stream/${id}/hls`, { method: "POST" });
 export const getProgress = (id: number) => call<Progress>(`/api/progress/${id}`);
 
-// Save ordering: this page load is one "playback session", with a random id,
-// and it numbers its saves 1, 2, 3, ... The server ignores a save that
-// arrives late (a lower number than one it already has from this session, or
-// a session that a newer one took over), so a slow earlier save can't
-// overwrite a newer one. No clock is involved, so a computer clock that's
-// set back, or devices whose clocks differ, can't break saving.
-const SESSION_ID =
-  typeof crypto !== "undefined" && "randomUUID" in crypto
-    ? crypto.randomUUID()
-    : `s-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+// Save ordering: when the player starts, this page asks the server for a
+// playback session number (always increasing), and it numbers its own saves
+// 1, 2, 3, ... The server keeps only the newest save: a higher session
+// number wins (a newer page), and within a page a higher save number wins.
+// So a slow, earlier save can't overwrite a newer one, from this page or an
+// older one. No clock is involved, so a computer clock that's set back, or
+// devices whose clocks differ, can't break saving. (See progress.py.)
+let sessionNumber: number | null = null;
+let sessionRequest: Promise<number | null> | null = null;
 let lastSaveSeq = 0;
+
+// Get this page's session number (asked once; asked again if it failed).
+export function startPlaybackSession(): Promise<number | null> {
+  if (!sessionRequest) {
+    sessionRequest = call<{ session_number: number }>("/api/progress/session", { method: "POST" })
+      .then((answer) => (sessionNumber = answer.session_number))
+      .catch(() => {
+        sessionRequest = null; // try again with the next save
+        return null;
+      });
+  }
+  return sessionRequest;
+}
 
 // The next save number, taken at the moment a position is read.
 export const nextSaveSeq = () => ++lastSaveSeq;
 
 // Saves where playback is. saveSeq comes from nextSaveSeq().
 // keepalive: true lets the save finish even if the tab is closing. Used for
-// the last save when the page is hidden or closed (see Player.tsx).
-export const saveProgress = (
+// the last save when the page is hidden or closed (see Player.tsx); it uses
+// the session number already known, without waiting, so it's sent at once.
+// (A save without a session number is always applied by the server.)
+export async function saveProgress(
   id: number,
   positionSeconds: number,
   durationSeconds: number | null,
   saveSeq: number,
   options: { keepalive?: boolean } = {},
-) =>
-  call<Progress>(`/api/progress/${id}`, {
+): Promise<Progress> {
+  const session = options.keepalive ? sessionNumber : await startPlaybackSession();
+  return call<Progress>(`/api/progress/${id}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       position_seconds: positionSeconds,
       duration_seconds: durationSeconds,
-      session_id: SESSION_ID,
+      session_number: session,
       save_seq: saveSeq,
     }),
     keepalive: options.keepalive,
   });
+}
 
 export const directStreamUrl = (id: number) => `${API_URL}/api/stream/${id}/direct`;

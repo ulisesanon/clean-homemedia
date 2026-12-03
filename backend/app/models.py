@@ -76,14 +76,10 @@ class WatchProgress(Base):
     # When this was last saved (by the server's clock).
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
-    # Save ordering (see progress.save_progress). A "playback session" is one
-    # page load of the player; it numbers its saves 1, 2, 3, ... so a save
-    # that arrives late can be recognized and ignored, without trusting any
-    # computer's clock.
-    #   session_id:          the session whose saves are accepted now
-    #   session_seq:         the highest save number stored from it
-    #   superseded_sessions: recent sessions that were taken over by a newer
-    #                        one (comma-separated); their late saves are ignored
-    session_id: Mapped[str | None] = mapped_column(String(64))
+    # Save ordering (see progress.save_progress). Each page load of the player
+    # gets a playback session number from the server (always increasing), and
+    # numbers its own saves 1, 2, 3, ... The newest save stored so far:
+    #   session_number: the session it came from
+    #   session_seq:    its save number within that session
+    session_number: Mapped[int | None] = mapped_column(BigInteger)
     session_seq: Mapped[int | None] = mapped_column(BigInteger)
-    superseded_sessions: Mapped[str | None] = mapped_column(String(700))

@@ -23,6 +23,7 @@ import {
   ApiError,
   directStreamUrl,
   nextSaveSeq,
+  startPlaybackSession,
   prepareHls,
   saveProgress,
   API_URL,
@@ -78,6 +79,11 @@ export function Player({ item, onProgressSaved }: Props) {
   const saving = useRef(false);
   const saveQueue = useRef(new Map<number, { position: number; duration: number | null; saveSeq: number }>());
   const lastSaveAt = useRef(0);
+  // Ask the server for this page's playback session number right away, so
+  // it's ready before the first save (used to order saves; see api.ts).
+  useEffect(() => {
+    void startPlaybackSession();
+  }, []);
   const onSavedRef = useRef(onProgressSaved);
   onSavedRef.current = onProgressSaved;
   // The video currently picked. Read through a ref, so code that finishes

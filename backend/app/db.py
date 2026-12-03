@@ -85,10 +85,12 @@ def _add_missing_columns() -> None:
     changes), switch to Alembic migrations (already installed) instead.
     """
     statements = [
-        # Added for ordering progress saves (see progress.save_progress).
-        "ALTER TABLE watch_progress ADD COLUMN IF NOT EXISTS session_id VARCHAR(64)",
+        # For ordering progress saves (see progress.save_progress): a counter
+        # that hands out playback session numbers, always increasing, and the
+        # columns that record the newest save stored for each video.
+        "CREATE SEQUENCE IF NOT EXISTS playback_session_numbers",
+        "ALTER TABLE watch_progress ADD COLUMN IF NOT EXISTS session_number BIGINT",
         "ALTER TABLE watch_progress ADD COLUMN IF NOT EXISTS session_seq BIGINT",
-        "ALTER TABLE watch_progress ADD COLUMN IF NOT EXISTS superseded_sessions VARCHAR(700)",
     ]
     with engine.begin() as connection:
         for statement in statements:
