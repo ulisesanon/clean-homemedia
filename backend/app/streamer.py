@@ -160,6 +160,21 @@ class RangeNotSatisfiable(Exception):
 
 RANGE_HEADER = re.compile(r"^bytes=(\d*)-(\d*)$", re.ASCII)
 
+# Bigger than any real file (a billion gigabytes).
+_HUGE = 10**18
+
+
+def _byte_number(digits: str) -> int:
+    """Turn the digits of a byte position into a number, safely.
+
+    Python refuses to convert numbers longer than 4,300 digits (a safety
+    limit), which made a silly header like "bytes=000…(5,000 digits)" crash
+    the request (found by a Greptile review). Numbers that long are far
+    beyond any file anyway, so they're treated as "bigger than the file".
+    """
+    digits = digits.lstrip("0") or "0"
+    return _HUGE if len(digits) > 18 else int(digits)
+
 
 def parse_range(header: str | None, file_size: int) -> ByteRange | None:
     """Work out which bytes the browser asked for.
@@ -200,14 +215,14 @@ def parse_range(header: str | None, file_size: int) -> ByteRange | None:
 
     if start_text == "":
         # "bytes=-500": the last 500 bytes of the file.
-        if end_text == "" or int(end_text) == 0:
+        if end_text == "" or _byte_number(end_text) == 0:
             raise RangeNotSatisfiable
-        start = max(0, file_size - int(end_text))
+        start = max(0, file_size - _byte_number(end_text))
         end = file_size - 1
     else:
-        start = int(start_text)
+        start = _byte_number(start_text)
         # A missing end, or one past the end of the file, means "to the end".
-        end = file_size - 1 if end_text == "" else min(int(end_text), file_size - 1)
+        end = file_size - 1 if end_text == "" else min(_byte_number(end_text), file_size - 1)
 
     if not 0 <= start <= end < file_size:
         raise RangeNotSatisfiable
@@ -320,9 +335,15 @@ def _ffmpeg_command(source: Path, out_dir: Path) -> list[str]:
     return [
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
         *input_options,
+        # Only read local files (see the same option in indexer.run_ffprobe).
+        "-protocol_whitelist", "file",
         "-i", str(source),
         # Use the first video track and, if there is one, the first audio track.
-        "-map", "0:v:0", "-map", "0:a:0?",
+        # Capital "V" means "video, but not cover art": with a small "v", a
+        # file whose cover picture comes first would convert the picture
+        # instead of the movie (found by a Greptile review). This matches the
+        # scanner, which also skips cover art.
+        "-map", "0:V:0", "-map", "0:a:0?",
         *video_options,
         # Start a new keyframe every 4 seconds so segments split cleanly.
         "-force_key_frames", f"expr:gte(t,n_forced*{HLS_SEGMENT_SECONDS})",
@@ -371,6 +392,11 @@ def prepare_hls(db: Session, media_id: int) -> dict:
     last conversion, it's converted again.
     """
     _item, source = get_media_file(db, media_id)
+    # Hand the database connection back now. A conversion can take many
+    # minutes, and requests waiting for it would otherwise each keep a
+    # connection from the shared pool; enough of them would block library
+    # reads and progress saves (found by a Greptile review).
+    db.close()
     final_dir = hls_dir(media_id)
     fingerprint = _source_fingerprint(source)
 
@@ -386,6 +412,14 @@ def prepare_hls(db: Session, media_id: int) -> dict:
             )
         try:
             _convert(source, media_id, final_dir, fingerprint)
+        except PermissionError as error:
+            # Happens if the cache volume was created by an older version that
+            # ran as root (the backend now runs as the normal user "app").
+            raise StreamError(
+                500,
+                "The transcode cache folder isn't writable. Run `docker compose down`, then "
+                "`docker volume rm clean-homemedia_transcode_cache`, then start again.",
+            ) from error
         finally:
             _conversion_slots.release()
 

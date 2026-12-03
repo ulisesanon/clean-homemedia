@@ -61,13 +61,21 @@ export function Player({ item, onProgressSaved }: Props) {
   // Saves only happen after that, so a just-started load never saves "0:00"
   // over your real position.
   const loaded = useRef(false);
-  // Overlapping-save guard: one save at a time. A save requested meanwhile
-  // is remembered (the newest one wins) and sent right after.
+  // Overlapping-save guard: one save at a time. Saves requested meanwhile
+  // are remembered, one per video (the newest wins for each), and sent
+  // right after. One slot per video, so switching videos while a save is in
+  // flight can't make one video's final position replace another's (found
+  // by a Greptile review).
   const saving = useRef(false);
-  const saveQueued = useRef<{ id: number; position: number; duration: number | null } | null>(null);
+  const saveQueue = useRef(new Map<number, { position: number; duration: number | null }>());
   const lastSaveAt = useRef(0);
   const onSavedRef = useRef(onProgressSaved);
   onSavedRef.current = onProgressSaved;
+  // The video currently picked. Read through a ref, so code that finishes
+  // later (like a save that was sent for the previous video) compares
+  // against what's selected *now*, not what was selected when it started.
+  const currentId = useRef(mediaId);
+  currentId.current = mediaId;
 
   // A new video was picked: work out where to resume. (Only when the video
   // changes, not every time its saved progress updates.)
@@ -81,24 +89,30 @@ export function Player({ item, onProgressSaved }: Props) {
   const savePosition = useRef(async (_id: number, _position: number, _duration: number | null) => {});
   savePosition.current = async (id, position, duration) => {
     if (saving.current) {
-      saveQueued.current = { id, position, duration };
+      saveQueue.current.set(id, { position, duration });
       return;
     }
     saving.current = true;
     lastSaveAt.current = Date.now();
     try {
       const saved = await saveProgress(id, position, duration);
-      if (id === mediaId) resumeAt.current = saved.completed ? 0 : saved.position_seconds;
+      // Only update the resume spot if this save is for the video that's
+      // selected now. (A save sent for the previous video can finish after
+      // you've picked another one; it must not move the new video's resume
+      // spot. Found by a Greptile review.)
+      if (id === currentId.current) resumeAt.current = saved.completed ? 0 : saved.position_seconds;
       onSavedRef.current(saved);
       setSaveNote(null);
     } catch (err) {
       setSaveNote(`Couldn't save your place: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       saving.current = false;
-      const next = saveQueued.current;
-      if (next) {
-        saveQueued.current = null;
-        void savePosition.current(next.id, next.position, next.duration);
+      // Send the next waiting save, if any (the rest follow one by one).
+      const next = saveQueue.current.entries().next();
+      if (!next.done) {
+        const [nextId, entry] = next.value;
+        saveQueue.current.delete(nextId);
+        void savePosition.current(nextId, entry.position, entry.duration);
       }
     }
   };
@@ -154,6 +168,11 @@ export function Player({ item, onProgressSaved }: Props) {
     setError(null);
 
     async function load(video: HTMLVideoElement) {
+      // Clear the "Converting…" overlay from any earlier HLS load. If you
+      // switched to Direct while a conversion was still running, that load
+      // was cancelled before it could clear it, and the overlay stayed on top
+      // of the video (found by a Greptile review).
+      setBusy(false);
       if (mode === "direct") {
         setStatus("Direct stream: playing the original file.");
         video.src = directStreamUrl(mediaId);
@@ -216,6 +235,12 @@ export function Player({ item, onProgressSaved }: Props) {
     return () => {
       cancelled = true;
       if (loaded.current) {
+        // Same video, other mode (Direct <-> HLS): remember the spot right
+        // away. The save below finishes later, and the reloaded video can
+        // be ready before it does; without this it resumed at the older
+        // spot and jumped backward (found by a Greptile review). Not done
+        // when switching to another video: that one has its own resume spot.
+        if (currentId.current === mediaId) resumeAt.current = video.currentTime;
         void savePosition.current(mediaId, video.currentTime, finiteOrNull(video.duration));
       }
       loaded.current = false;

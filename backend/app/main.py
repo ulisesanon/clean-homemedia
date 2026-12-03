@@ -39,6 +39,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from starlette.datastructures import Headers
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app import progress, streamer
 from app.db import get_db, init_db
@@ -52,6 +54,15 @@ from app.models import MediaItem, WatchProgress
 #   MEDIA_DIR:          the folder inside the container where your videos are.
 TRANSCODE_HW_ACCEL = os.environ.get("TRANSCODE_HW_ACCEL", "none")
 MEDIA_DIR = os.environ.get("MEDIA_DIR", "/media")
+
+# Who may talk to the backend (see the security notes further down):
+#   ALLOWED_ORIGINS: the web page's own address. Only it may read answers
+#                    (CORS) or make changes (scan, convert, save progress).
+#   ALLOWED_HOSTS:   the names the backend may be reached by. Set the
+#                    ALLOWED_HOSTS environment variable (comma-separated) if
+#                    you later reach it by another name.
+ALLOWED_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"]
+ALLOWED_HOSTS = [h.strip() for h in os.environ.get("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h.strip()]
 
 
 @asynccontextmanager
@@ -118,9 +129,44 @@ def invalid_request_handler(_request: Request, error: RequestValidationError) ->
     return JSONResponse(status_code=422, content={"detail": details})
 
 
-# Added before CORS on purpose: the last one added runs first, so CORS wraps
-# this safety net and its error messages get the CORS permission too.
+class RejectOtherWebsites:
+    """Refuse changes (scan, convert, save progress) requested by other websites.
+
+    Why (context for future changes; found by a Greptile security review):
+    CORS only stops another website from *reading* the backend's answers. It
+    doesn't stop that website's page from *sending* simple requests, so any
+    page you visit could start scans and long FFmpeg conversions on your
+    server. Browsers always say which website a request comes from (the
+    "Origin" header) for these requests, so anything that changes data must
+    come from the media server's own web page. Requests without an Origin
+    (curl, Docker's health check) aren't from a web page and are allowed.
+    Reading (GET) is protected by CORS and by the host check below.
+    """
+
+    CHANGES = {"POST", "PUT", "PATCH", "DELETE"}
+
+    def __init__(self, inner_app):
+        self.inner_app = inner_app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] in self.CHANGES:
+            origin = Headers(scope=scope).get("origin")
+            if origin is not None and origin not in ALLOWED_ORIGINS:
+                response = JSONResponse(
+                    status_code=403, content={"detail": "Requests from other websites aren't allowed."}
+                )
+                await response(scope, receive, send)
+                return
+        await self.inner_app(scope, receive, send)
+
+
+# Order matters: the last one added runs first. So requests go through, in order:
+# host check -> CORS -> other-website check -> error safety net -> the endpoint.
+
+# Added first (runs last): CORS wraps this safety net, so its error
+# messages get the CORS permission too.
 app.add_middleware(CatchUnexpectedErrors)
+app.add_middleware(RejectOtherWebsites)
 
 # The web page runs on port 3000 and the backend on port 8000. Browsers treat
 # those as different websites and block the page from reading the backend's
@@ -128,10 +174,22 @@ app.add_middleware(CatchUnexpectedErrors)
 # two addresses allowed, both for local development on your own computer.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_methods=["GET", "POST", "PUT"],
-    allow_headers=["*"],
+    allow_headers=["Content-Type"],  # the only extra header the web page sends
 )
+
+# Host check (runs first): only answer requests addressed to localhost or
+# 127.0.0.1 (plus any names in ALLOWED_HOSTS). Anything else gets "400
+# Invalid host header".
+#
+# Why (context for future changes; found by a Greptile security review): this
+# blocks "DNS rebinding". A malicious website can make its own name point to
+# 127.0.0.1, so your browser sends its requests to this backend and treats
+# them as same-site, which skips CORS entirely; it could then read your
+# library, watch history and videos. Those requests still carry the
+# attacker's name in the Host header, so checking it stops them.
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 
 # Only one scan may run at a time, so two clicks can't trip over each other.
 _scan_lock = threading.Lock()
