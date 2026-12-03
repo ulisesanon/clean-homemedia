@@ -42,12 +42,29 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **Issue:** Large sample videos or generated build/cache directories can clutter git history.
 - **Fix Applied:** Ignore `test-media/*` (while keeping `test-media/README.md`), `.next/`, `node_modules/`, `next-env.d.ts`, and Python cache files in `.gitignore`.
 
+### Backend Crashes on Start / Frontend Never Starts
+- **Issue:** The backend container starts `uvicorn app.main:app`. If `backend/app/main.py` is missing or has an error, the backend exits, its health check never passes, and the `frontend` (which waits for a healthy backend) never starts.
+- **Fix Applied:** `backend/app/__init__.py` and `backend/app/main.py` exist, with a fast `GET /health` that never touches the database or media files.
+- **What to Check If It Fails:** `docker compose logs backend` shows the Python error. `docker compose ps` shows the frontend stuck as "Created" while it waits.
+
+### Port Already in Use (`5432`, `8000`, `3000`)
+- **Issue:** If something on your Mac already uses one of these ports (for example a PostgreSQL installed with Homebrew on `5432`), Docker fails with `port is already allocated` / `address already in use`.
+- **What to Check If It Fails:** Stop the other program (for example `brew services stop postgresql`), or change the left-hand number in `docker-compose.yml` (for example `"5433:5432"`).
+
+### Next.js Writes `frontend/AGENTS.md`
+- **Issue:** Next.js 16 creates `frontend/AGENTS.md` (notes for AI coding tools) every time `next dev` runs.
+- **Fix Applied:** The file is committed, so it doesn't show up as a new change every time. It's harmless and can be left alone.
+
+### Test Media Folder
+- **Issue:** The backend sees `./test-media` as `/media` (read-only). If the folder is empty, there's nothing to index or play.
+- **What to Check If It Fails:** Put a short `.mp4` or `.mkv` in `test-media/`; `test-media/README.md` has an FFmpeg command that makes a 2-second test clip. To use a real library, start with `MEDIA_HOST_PATH=/path/to/videos docker compose up`.
+
 ---
 
 ## 2. Quick Verification Checklist
 
 1. **Validate Compose Config:** `docker compose config`
 2. **Check Service Status & Logs:** `docker compose ps` and `docker compose logs -f`
-3. **Test Backend Health:** `curl -fsS http://localhost:8000/health`
-4. **Open Web UI:** Visit `http://localhost:3000` and confirm it shows the backend health status without console errors.
+3. **Test Backend Health:** `curl -fsS http://localhost:8000/health` should print `{"status":"ok","transcode_hw_accel":"none","media_dir":"/media"}`
+4. **Open Web UI:** Visit `http://localhost:3000` and confirm it shows **Backend: Reachable (ok)**, the hardware transcoding setting, and the media folder, without console errors.
 5. **Save Checkpoint When Green:** Once everything works, commit your changes to git before starting the next slice.

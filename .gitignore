@@ -5,3 +5,13 @@ data/
 *.toml
 !config.example.toml
 .pytest_cache/
+
+# Slice 1: test videos stay local (only the README is saved)
+test-media/*
+!test-media/README.md
+
+# Next.js / Node build output and installed packages
+.next/
+node_modules/
+next-env.d.ts
+*.tsbuildinfo
