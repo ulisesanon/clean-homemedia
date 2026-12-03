@@ -48,7 +48,7 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **What to Check If It Fails:** `docker compose logs backend` shows the Python error. `docker compose ps` shows the frontend stuck as "Created" while it waits.
 
 ### "Invalid host header" (400) or "Requests from other websites aren't allowed" (403)
-- **Why:** the backend has no login yet, so it protects itself two ways: it only answers requests addressed to `localhost` or `127.0.0.1` (this blocks a trick called DNS rebinding, where a malicious website could read your library), and it refuses changes (scan, convert, save progress) coming from any website other than the media server's own page at `http://localhost:3000` or `http://127.0.0.1:3000`.
+- **Why:** the backend has no login yet, so it protects itself two ways: it only answers requests addressed to `localhost` or `127.0.0.1` (this blocks a trick called DNS rebinding, where a malicious website could read your library), and it refuses requests made by any website other than the media server's own page at `http://localhost:3000` or `http://127.0.0.1:3000`: changes (scan, convert, save progress), and also videos embedded in another site's page (which could otherwise play your videos and reveal what's in your library). Apps and tools that aren't web pages (curl, later Infuse) aren't affected.
 - **What to Do:** open the web page at `http://localhost:3000` (not another address). If you later reach the backend by another name, add it to the `ALLOWED_HOSTS` environment variable (comma-separated, for example `localhost,127.0.0.1,mediaserver.local`). Plain `curl` commands keep working.
 
 ### "The transcode cache folder isn't writable" / Permission Denied

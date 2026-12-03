@@ -31,7 +31,7 @@ import threading
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Annotated
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Request
 from fastapi.exceptions import RequestValidationError
@@ -130,18 +130,39 @@ def invalid_request_handler(_request: Request, error: RequestValidationError) ->
     return JSONResponse(status_code=422, content={"detail": details})
 
 
-class RejectOtherWebsites:
-    """Refuse changes (scan, convert, save progress) requested by other websites.
+def _origin_of(url: str | None) -> str | None:
+    """The "https://site:port" part of a web address (None if there isn't one)."""
+    if not url:
+        return None
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else None
 
-    Why (context for future changes; found by a Greptile security review):
-    CORS only stops another website from *reading* the backend's answers. It
-    doesn't stop that website's page from *sending* simple requests, so any
-    page you visit could start scans and long FFmpeg conversions on your
-    server. Browsers always say which website a request comes from (the
-    "Origin" header) for these requests, so anything that changes data must
-    come from the media server's own web page. Requests without an Origin
-    (curl, Docker's health check) aren't from a web page and are allowed.
-    Reading (GET) is protected by CORS and by the host check below.
+
+class RejectOtherWebsites:
+    """Refuse requests that another website's page makes through your browser.
+
+    Two checks (context for future changes; both found by Greptile security
+    reviews):
+
+    1. Changes (scan, convert, save progress): CORS only stops another
+       website from *reading* the backend's answers, not from *sending*
+       simple requests, so any page you visit could start scans and long
+       FFmpeg conversions. Browsers always say which website these requests
+       come from (the "Origin" header), so a change must come from the media
+       server's own page.
+
+    2. Everything else, including video: a page can embed
+       <video src="http://127.0.0.1:8000/api/stream/1/direct">. Loading video
+       needs no CORS permission and sends no Origin, so another website could
+       play your videos and read their length and size, and so list what's in
+       your library. Modern browsers label every request with
+       "Sec-Fetch-Site"; "cross-site" means another website's page asked for
+       it. Those requests are refused unless they come from the media
+       server's own page (its address is in Origin or Referer; that happens
+       when the page is opened at 127.0.0.1 but talks to localhost).
+
+    Requests without these browser labels (curl, Docker's health check, and
+    later video apps like Infuse) aren't from a web page and are allowed.
     """
 
     CHANGES = {"POST", "PUT", "PATCH", "DELETE"}
@@ -150,15 +171,21 @@ class RejectOtherWebsites:
         self.inner_app = inner_app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and scope["method"] in self.CHANGES:
-            origin = Headers(scope=scope).get("origin")
-            if origin is not None and origin not in ALLOWED_ORIGINS:
-                response = JSONResponse(
-                    status_code=403, content={"detail": "Requests from other websites aren't allowed."}
-                )
-                await response(scope, receive, send)
-                return
+        if scope["type"] == "http" and self._from_another_website(scope):
+            response = JSONResponse(status_code=403, content={"detail": "Requests from other websites aren't allowed."})
+            await response(scope, receive, send)
+            return
         await self.inner_app(scope, receive, send)
+
+    def _from_another_website(self, scope) -> bool:
+        headers = Headers(scope=scope)
+        origin = headers.get("origin")
+        if scope["method"] in self.CHANGES and origin is not None and origin not in ALLOWED_ORIGINS:
+            return True
+        if headers.get("sec-fetch-site") == "cross-site":
+            page = origin or _origin_of(headers.get("referer"))
+            return page not in ALLOWED_ORIGINS
+        return False
 
 
 # Order matters: the last one added runs first. So requests go through, in order:

@@ -392,6 +392,10 @@ HLS_VERSION_NAME = re.compile(r"^[0-9a-f]{16}$", re.ASCII)
 # Also: a video used this recently is never removed by the size limit.
 KEEP_OLD_VERSIONS_SECONDS = 6 * 60 * 60
 
+# Longest an already-converted video waits for its lock (held only briefly
+# by tidying up or the cache size check) before answering 409.
+CACHED_LOCK_WAIT_SECONDS = 5
+
 # Largest the whole transcode cache may get, in gigabytes (set
 # TRANSCODE_CACHE_MAX_GB to change it). See _enforce_cache_limit.
 TRANSCODE_CACHE_MAX_BYTES = int(float(os.environ.get("TRANSCODE_CACHE_MAX_GB", "50")) * 1e9)
@@ -493,29 +497,63 @@ def _enforce_cache_limit(keep_media_id: int) -> None:
     CLAUDE.md asks for bounded transcode caches): without a limit, converting
     a whole library would fill the host's disk with a second copy of it.
     """
+    # Only one size check at a time: two conversions finishing together
+    # could otherwise delete folders the other is still measuring, and a
+    # successful conversion would report an error (found by a Greptile
+    # review). If a check is already running, it covers this one too.
+    if not _cache_limit_guard.acquire(blocking=False):
+        return
+    try:
+        _remove_least_recently_used(keep_media_id)
+    finally:
+        _cache_limit_guard.release()
+
+
+_cache_limit_guard = threading.Lock()
+
+
+def _last_used(folder: Path) -> float | None:
+    """When a video's conversion was last asked for (None if the folder is gone)."""
+    try:
+        return (folder / "last_used").stat().st_mtime
+    except OSError:
+        try:
+            return folder.stat().st_mtime
+        except OSError:
+            return None
+
+
+def _remove_least_recently_used(keep_media_id: int) -> None:
     root = cache_root()
     if not root.is_dir():
         return
-    now = time.time()
     videos = []
     for child in root.iterdir():
-        if child.is_dir() and child.name.isdigit():
-            marker = child / "last_used"
-            last_used = marker.stat().st_mtime if marker.exists() else child.stat().st_mtime
-            videos.append((last_used, int(child.name), child, _folder_size(child)))
+        if child.name.isdigit() and child.is_dir():
+            last_used = _last_used(child)
+            if last_used is not None:
+                videos.append((last_used, int(child.name), child, _folder_size(child)))
     total = sum(size for *_, size in videos)
     if total <= TRANSCODE_CACHE_MAX_BYTES:
         return
 
-    for last_used, media_id, folder, size in sorted(videos):  # oldest first
+    for _listed_last_used, media_id, folder, size in sorted(videos):  # oldest first
         if total <= TRANSCODE_CACHE_MAX_BYTES:
             break
-        if media_id == keep_media_id or now - last_used < KEEP_OLD_VERSIONS_SECONDS:
+        if media_id == keep_media_id:
             continue
         lock = _lock_for(media_id)
         if not lock.acquire(blocking=False):
-            continue  # being converted right now
+            continue  # being converted, or being handed to a viewer, right now
         try:
+            # Check again *while holding the lock*: a viewer may have asked
+            # for this video since the list was made. Cached requests mark a
+            # video as used while holding the same lock (see prepare_hls), so
+            # a video can't be handed to a viewer and deleted at the same
+            # time (found by a Greptile review).
+            last_used = _last_used(folder)
+            if last_used is None or time.time() - last_used < KEEP_OLD_VERSIONS_SECONDS:
+                continue  # gone already, or used recently (someone may be watching)
             shutil.rmtree(folder, ignore_errors=True)
             total -= size
             logger.info("Transcode cache over its limit: removed the conversion of video %d", media_id)
@@ -563,31 +601,29 @@ def prepare_hls(db: Session, media_id: int) -> dict:
     fingerprint = _source_fingerprint(source)
     lock = _lock_for(media_id)
 
-    # 1) Already converted? Answer straight away, without waiting for
-    #    anything. (Reading current.json needs no lock: it's replaced in a
-    #    single step, see _set_current.)
-    current = _read_current(video_dir)
-    if current and current.get("source") == fingerprint:
-        _mark_used(video_dir)
-        if lock.acquire(blocking=False):  # tidy up only if nobody is converting
-            try:
-                _clean_up(video_dir)
-            finally:
-                lock.release()
-        return _hls_info(media_id, current["version"], cached=True)
-
-    # 2) Someone is already converting this video? Don't wait for it: say so,
-    #    and the player asks again in a few seconds.
+    # Take this video's lock, but never wait for a conversion.
     #
-    #    Why (context for future changes; found by a Greptile review): waiting
-    #    here kept one of the server's ~40 worker threads busy for the whole
-    #    conversion (up to 2 hours). About 40 waiting requests froze the entire
-    #    backend: /health, the library and streaming stopped answering. That
-    #    was measured: with 45 requests waiting, /health gave no answer for 10 s.
-    if not lock.acquire(blocking=False):
+    # Why (context for future changes; found by a Greptile review): waiting for
+    # a conversion kept one of the server's ~40 worker threads busy for the
+    # whole conversion (up to 2 hours). About 40 waiting requests froze the
+    # entire backend: /health, the library and streaming stopped answering.
+    # That was measured: with 45 requests waiting, /health gave no answer for
+    # 10 s. So if someone is converting, the answer is 409 at once and the
+    # player asks again in a few seconds.
+    #
+    # An already-converted video still takes the lock, briefly (only tidying
+    # up or the cache size check can hold it then, for a moment). Marking it as
+    # used while holding the lock means the cache size check can't delete it
+    # while it's being handed to a viewer (also found by a Greptile review).
+    # Reading current.json itself needs no lock (it's replaced in one step).
+    current = _read_current(video_dir)
+    already_converted = bool(current and current.get("source") == fingerprint)
+    got_lock = lock.acquire(timeout=CACHED_LOCK_WAIT_SECONDS) if already_converted else lock.acquire(blocking=False)
+    if not got_lock:
         raise StreamError(409, "This video is already being converted. It'll be ready soon.")
     try:
-        # It may have been finished by someone else just now.
+        # Check again now that the lock is held (it may have been finished,
+        # or removed by the cache size check, just now).
         _clean_up(video_dir)
         current = _read_current(video_dir)
         if current and current.get("source") == fingerprint:
