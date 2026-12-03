@@ -1,29 +1,39 @@
 """The media server's backend: the program the web player talks to.
 
 What it can do so far (Slice 1):
-- GET  /health          "Are you alive?" Used by Docker and the web page.
-- POST /api/index/scan  Look through the media folder and update the catalog.
-- GET  /api/media       List everything in the catalog.
+- GET  /health                              "Are you alive?" Used by Docker and the web page.
+- POST /api/index/scan                      Look through the media folder and update the catalog.
+- GET  /api/media                           List everything in the catalog.
+- GET  /api/stream/{id}/direct              Play a video file as it is (supports seeking).
+- POST /api/stream/{id}/hls                 Convert a video to HLS so any browser can play it.
+- GET  /api/stream/{id}/hls/index.m3u8      The HLS playlist (list of segments).
+- GET  /api/stream/{id}/hls/{segment_name}  One HLS segment (about 4 seconds of video).
 
 How the catalog works: the scanner (indexer.py) finds video files in the
 media folder and uses ffprobe to read facts about each one (length, picture
 size, codecs). It saves one row per file in the PostgreSQL database
 (models.py). GET /api/media then reads those rows back for the web page.
 
-Streaming and watch progress get added in later steps.
+How playback works: see streamer.py for direct streaming (HTTP 206 range
+requests) and HLS (FFmpeg-converted segments).
+
+Watch progress gets added in a later step.
 """
 
 import os
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime
+from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app import streamer
 from app.db import get_db, init_db
 from app.indexer import scan_media
 from app.models import MediaItem
@@ -120,3 +130,90 @@ def list_media(db: Session = Depends(get_db)) -> list[MediaItem]:
     """
     query = select(MediaItem).order_by(func.lower(MediaItem.title), MediaItem.id)
     return list(db.scalars(query))
+
+
+# ---------------------------------------------------------------------------
+# Streaming
+# ---------------------------------------------------------------------------
+
+
+@app.exception_handler(streamer.StreamError)
+def stream_error_handler(_request: Request, error: streamer.StreamError) -> JSONResponse:
+    """Turn a streaming problem into a clear message for the web page."""
+    return JSONResponse(status_code=error.status_code, content={"detail": error.message})
+
+
+@app.get("/api/stream/{media_id}/direct")
+def stream_direct(
+    media_id: int,
+    range_header: str | None = Header(default=None, alias="Range"),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Send a video file as it is, whole or one piece at a time.
+
+    Without a "Range" header the whole file is sent (status 200). With one,
+    such as "bytes=0-1023", only those bytes are sent (status 206 "Partial
+    Content"); that's how the player seeks. A request for bytes that don't
+    exist gets status 416 "Range Not Satisfiable".
+    """
+    _item, path = streamer.get_media_file(db, media_id)
+    file_size = path.stat().st_size
+    headers = {
+        "Accept-Ranges": "bytes",
+        # "inline" = play in the browser instead of downloading.
+        "Content-Disposition": f"inline; filename*=UTF-8''{quote(path.name)}",
+    }
+
+    try:
+        byte_range = streamer.parse_range(range_header, file_size)
+    except streamer.RangeNotSatisfiable:
+        return Response(
+            status_code=416,
+            headers={"Content-Range": f"bytes */{file_size}", "Accept-Ranges": "bytes"},
+        )
+
+    if byte_range is None:
+        start, length, status = 0, file_size, 200
+    else:
+        start, length, status = byte_range.start, byte_range.length, 206
+        headers["Content-Range"] = f"bytes {byte_range.start}-{byte_range.end}/{file_size}"
+    headers["Content-Length"] = str(length)
+
+    return StreamingResponse(
+        streamer.iter_file(path, start, length),
+        status_code=status,
+        media_type=streamer.media_type_for(path),
+        headers=headers,
+    )
+
+
+@app.post("/api/stream/{media_id}/hls")
+def prepare_hls(media_id: int, db: Session = Depends(get_db)) -> dict:
+    """Convert a video to HLS (if not already done) and say when it's ready.
+
+    The first time can take a while: FFmpeg converts the whole video before
+    this answers. After that, the saved copy in the cache is reused.
+    """
+    return streamer.prepare_hls(db, media_id)
+
+
+@app.get("/api/stream/{media_id}/hls/index.m3u8")
+def hls_playlist(media_id: int) -> FileResponse:
+    """The HLS playlist: the list of segments the player should fetch, in order."""
+    return _hls_response(media_id, "index.m3u8")
+
+
+@app.get("/api/stream/{media_id}/hls/{segment_name}")
+def hls_segment(media_id: int, segment_name: str) -> FileResponse:
+    """One HLS segment. Only names like "seg_000.ts" are accepted (see streamer.hls_file)."""
+    return _hls_response(media_id, segment_name)
+
+
+def _hls_response(media_id: int, file_name: str) -> FileResponse:
+    path = streamer.hls_file(media_id, file_name)
+    if file_name == "index.m3u8":
+        # Always check for a fresh playlist (the video may have been re-converted).
+        return FileResponse(
+            path, media_type="application/vnd.apple.mpegurl", headers={"Cache-Control": "no-cache"}
+        )
+    return FileResponse(path, media_type="video/mp2t")

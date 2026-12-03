@@ -73,8 +73,18 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **A file is "skipped":** the scan result lists it under `errors` with the reason, for example *ffprobe could not read this file* (damaged or not really a video), *no video track found*, or *ffprobe took longer than 15 seconds*. The rest of the scan still finishes.
 - **"files_found": 0:** the folder is empty, or the videos have another extension. Check `docker compose exec backend ls -la /media`.
 - **Deleted videos:** a scan removes catalog entries for videos no longer in the folder (your files are never touched). **Safety rule:** if a scan finds no videos at all, nothing is removed and the result says the entries were kept, because an empty folder usually means a drive isn't connected. Reconnect it and scan again.
+- **"file name has unusual characters; rename it to add it":** the name contains bytes that aren't valid text (it happens with files copied from old Linux or Windows drives). Rename the file and scan again.
+- **"couldn't open this folder":** a subfolder couldn't be read (permissions, or a network drive dropped out). As a precaution, that scan removes nothing from the catalog. Fix access and scan again.
 - **"A scan is already running":** only one scan runs at a time; wait for the first to finish.
 - **Database errors on scan:** run `docker compose logs backend db`. The catalog table is created automatically when the backend starts.
+
+### Playback Problems
+- **"The browser can't play this file's format":** Direct stream sends the original file, and browsers only understand some formats (MP4 with H.264 video plays almost everywhere; MKV, AVI and HEVC often don't). Switch to **HLS (converted)**.
+- **HLS takes a long time to start:** the first time, FFmpeg converts the whole video before playback starts, using the processor only on a Mac (`TRANSCODE_HW_ACCEL=none`). A long movie can take many minutes. The result is cached, so the next time is instant. Conversions longer than 2 hours are stopped.
+- **"FFmpeg couldn't convert this video: …":** the end of FFmpeg's own error message is shown. Usually the file is damaged. `docker compose logs backend` has more detail.
+- **`Module not found: Can't resolve 'hls.js'`:** the frontend was started before the HLS player was added, so its package wasn't installed. Run `docker compose run --rm frontend npm install`, then `docker compose restart frontend`.
+- **HLS cache:** converted files are kept in the `transcode_cache` Docker volume and reused. A video that changes is converted again automatically. The cache isn't cleaned up automatically yet; to empty it, run `docker compose down` and then `docker volume rm clean-homemedia_transcode_cache` (your videos and catalog are not affected).
+- **Hardware transcoding (Linux servers only):** set `TRANSCODE_HW_ACCEL=vaapi` (Intel/AMD, needs `/dev/dri` passed into the backend container) or `nvenc` (NVIDIA, needs the NVIDIA container runtime). Never on a Mac: containers there can't reach the GPU. These two options aren't tested yet.
 
 ---
 
@@ -84,4 +94,5 @@ Use this guide when something fails to build, start, or connect during Vertical 
 2. **Check Service Status & Logs:** `docker compose ps` and `docker compose logs -f`
 3. **Test Backend Health:** `curl -fsS http://localhost:8000/health` should print `{"status":"ok","transcode_hw_accel":"none","media_dir":"/media"}`
 4. **Open Web UI:** Visit `http://localhost:3000` and confirm it shows **Backend: Reachable (ok)**, the hardware transcoding setting, and the media folder, without console errors. Click **Scan Media** and confirm your test videos are listed; a second scan should report them as "updated", not "added".
-5. **Save Checkpoint When Green:** Once everything works, commit your changes to git before starting the next slice.
+5. **Test Streaming:** `curl -sS -D - -o /dev/null -H 'Range: bytes=0-1023' http://localhost:8000/api/stream/1/direct` should show `206 Partial Content` and `Content-Range: bytes 0-1023/…` (use an id from `GET /api/media`). On the web page, click **Play**, then try **HLS (converted)**.
+6. **Save Checkpoint When Green:** Once everything works, commit your changes to git before starting the next slice.

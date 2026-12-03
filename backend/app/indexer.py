@@ -38,7 +38,17 @@ VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".m4v", ".webm"}
 FFPROBE_TIMEOUT_SECONDS = 15
 
 
-def find_video_files(media_root: Path) -> list[Path]:
+def safe_text(text: str) -> str:
+    """Make text safe to show on the web page.
+
+    A file name can contain bytes that aren't valid text (possible on drives
+    formatted on Linux or Windows). Those are shown as "?" instead of
+    crashing the scan's reply.
+    """
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def find_video_files(media_root: Path) -> tuple[list[Path], list[str]]:
     """List every video file inside the media folder, including subfolders.
 
     Skips hidden files and folders (names starting with "."), which includes
@@ -46,9 +56,18 @@ def find_video_files(media_root: Path) -> list[Path]:
     Also skips anything (such as a shortcut/symlink) that actually points
     outside the media folder, and lists each real file only once even if
     several shortcuts point to it.
+
+    Also returns the folders that couldn't be opened (for example no
+    permission, or a network drive that dropped out), so the scan knows the
+    list of files may be incomplete.
     """
     found: set[Path] = set()
-    for folder, subfolders, files in os.walk(media_root):
+    unreadable: list[str] = []
+
+    def note_unreadable(error: OSError) -> None:
+        unreadable.append(safe_text(str(error.filename or media_root)))
+
+    for folder, subfolders, files in os.walk(media_root, onerror=note_unreadable):
         # Don't go into hidden folders. Changing the list in place tells
         # os.walk to skip them.
         subfolders[:] = [name for name in subfolders if not name.startswith(".")]
@@ -62,7 +81,7 @@ def find_video_files(media_root: Path) -> list[Path]:
             if not real_path.is_relative_to(media_root):
                 continue
             found.add(real_path)
-    return sorted(found)
+    return sorted(found), unreadable
 
 
 def run_ffprobe(path: Path) -> dict:
@@ -167,11 +186,21 @@ def scan_media(db: Session) -> dict:
         summary["errors"].append({"file": str(media_root), "error": "media folder not found"})
         return summary
 
-    files = find_video_files(media_root)
+    files, unreadable_folders = find_video_files(media_root)
     summary["files_found"] = len(files)
+    for folder in unreadable_folders:
+        summary["errors"].append({"file": folder, "error": "couldn't open this folder"})
 
     for path in files:
         relative_path = str(path.relative_to(media_root))
+        if safe_text(relative_path) != relative_path:
+            # The database can only store proper text, so this file can't be
+            # added until it's renamed.
+            summary["skipped"] += 1
+            summary["errors"].append(
+                {"file": safe_text(relative_path), "error": "file name has unusual characters; rename it to add it"}
+            )
+            continue
         try:
             facts = parse_probe(run_ffprobe(path))
             values = {
@@ -200,9 +229,19 @@ def scan_media(db: Session) -> dict:
             )
         except Exception as error:  # one bad file must never stop the whole scan
             summary["skipped"] += 1
-            summary["errors"].append({"file": relative_path, "error": str(error)})
+            summary["errors"].append({"file": relative_path, "error": safe_text(str(error))})
 
-    remove_missing_files(db, files, media_root, summary)
+    if unreadable_folders:
+        # Some folders couldn't be read, so their videos may be missing from
+        # the list. Removing them from the catalog now could be a mistake.
+        summary["errors"].append(
+            {
+                "file": str(media_root),
+                "error": "Some folders couldn't be opened, so nothing was removed from the catalog this time.",
+            }
+        )
+    else:
+        remove_missing_files(db, files, media_root, summary)
 
     db.commit()
     return summary

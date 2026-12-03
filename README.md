@@ -19,10 +19,11 @@ All three run together with `docker compose up --build`.
 ## Status
 
 **Slice 1, in progress.** Working now: the three services start, the backend
-answers its health check at <http://localhost:8000/health>, and the web page's
+answers its health check at <http://localhost:8000/health>, the web page's
 **Scan Media** button indexes the videos in the media folder (length, picture
-size, codecs) into the PostgreSQL catalog and lists them. Still to build in
-Slice 1: streaming and a basic player with watch progress.
+size, codecs) into the PostgreSQL catalog, and each video can be played in the
+browser, either directly (with seeking) or converted by FFmpeg to HLS. Still
+to build in Slice 1: watch progress.
 
 The full build order is in [CLAUDE.md](CLAUDE.md).
 

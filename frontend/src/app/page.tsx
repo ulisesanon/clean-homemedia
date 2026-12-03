@@ -2,12 +2,14 @@
 
 // The home page. It shows whether the backend is reachable, has a
 // "Scan Media" button that tells the backend to look through the media
-// folder, and lists every video in the catalog.
+// folder, lists every video in the catalog, and plays the one you pick
+// (the player itself is in src/components/Player.tsx).
 //
 // "use client" (above) means this code runs in your browser, so it calls the
 // backend at the same address you would type yourself: http://localhost:8000.
 
 import { useCallback, useEffect, useState } from "react";
+import Player from "@/components/Player";
 
 // Where the backend lives. Set in docker-compose.yml; defaults to port 8000.
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -71,6 +73,10 @@ export default function HomePage() {
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState<ScanSummary | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
+  // The video picked for playing (by its catalog id), if any.
+  const [playingId, setPlayingId] = useState<number | null>(null);
+  // Looked up from the current list, so the player closes if a rescan removed it.
+  const playing = media?.find((item) => item.id === playingId) ?? null;
 
   // Fetch the catalog list from the backend.
   const loadMedia = useCallback(async () => {
@@ -176,6 +182,9 @@ export default function HomePage() {
         </div>
       )}
 
+      {/* The player, shown once a video is picked */}
+      {playing && <Player apiUrl={API_URL} mediaId={playing.id} title={playing.title} />}
+
       {/* The catalog */}
       {mediaError && (
         <p style={{ color: "#ff6b6b" }}>Couldn&apos;t load the library: {mediaError}</p>
@@ -192,16 +201,40 @@ export default function HomePage() {
           {media.map((item) => (
             <li
               key={item.id}
-              style={{ padding: "12px 0", borderTop: "1px solid #333" }}
+              style={{
+                padding: "12px 0",
+                borderTop: "1px solid #333",
+                display: "flex",
+                alignItems: "center",
+                gap: 16,
+              }}
             >
-              <div style={{ fontWeight: 600 }}>{item.title}</div>
-              <div style={{ color: "#aaa", fontSize: 14, marginTop: 4 }}>
-                {item.width && item.height ? `${item.width}×${item.height}` : "unknown size"}
-                {" · "}
-                {item.video_codec ?? "unknown video"} / {item.audio_codec ?? "no audio"}
-                {" · "}
-                {formatDuration(item.duration_seconds)}
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontWeight: 600 }}>{item.title}</div>
+                <div style={{ color: "#aaa", fontSize: 14, marginTop: 4 }}>
+                  {item.width && item.height ? `${item.width}×${item.height}` : "unknown size"}
+                  {" · "}
+                  {item.video_codec ?? "unknown video"} / {item.audio_codec ?? "no audio"}
+                  {" · "}
+                  {formatDuration(item.duration_seconds)}
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={() => setPlayingId(item.id)}
+                aria-label={`Play ${item.title}`}
+                aria-pressed={item.id === playingId}
+                style={{
+                  padding: "8px 14px",
+                  borderRadius: 8,
+                  border: "1px solid #4dabf7",
+                  background: item.id === playingId ? "#4dabf7" : "transparent",
+                  color: item.id === playingId ? "#111" : "#4dabf7",
+                  cursor: "pointer",
+                }}
+              >
+                {item.id === playingId ? "Playing" : "Play"}
+              </button>
             </li>
           ))}
         </ul>

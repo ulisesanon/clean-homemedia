@@ -83,6 +83,11 @@ Terminal keeps showing messages while the server runs. It's ready when you see
    lists each one with its picture size, codecs and length. Scanning again
    just refreshes the list; it never adds duplicates. If you added nothing to
    `test-media`, it finds 0 videos.
+4. Click **Play** next to a video. It plays in **Direct stream** mode (the
+   original file). If it won't play, switch to **HLS (converted)**: the
+   server converts the video into a format every browser plays. The first
+   time takes a while (roughly a few minutes per hour of video); after that
+   it starts instantly.
 
 If any of these doesn't work, see [troubleshooting.md](troubleshooting.md).
 
