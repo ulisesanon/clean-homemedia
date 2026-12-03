@@ -108,7 +108,17 @@ export const nextSaveSeq = () => ++lastSaveSeq;
 // keepalive: true lets the save finish even if the tab is closing. Used for
 // the last save when the page is hidden or closed (see Player.tsx); it uses
 // the session number already known, without waiting, so it's sent at once.
-// (A save without a session number is always applied by the server.)
+//
+// A browser save is never sent without a session number. The server treats
+// unnumbered saves like hand-made ones (always applied, outside the
+// ordering), so a save sent before the number arrived could overwrite a
+// newer one (found by a Greptile review). Instead:
+//   - a normal save waits for the number; if it can't be had, the save
+//     fails (the player shows "Couldn't save your place") and the next one
+//     tries again;
+//   - a tab-closing save with no number yet is skipped. That can only
+//     happen in the first moment after the page opens, because the player
+//     asks for its number as soon as it loads.
 export async function saveProgress(
   id: number,
   positionSeconds: number,
@@ -117,6 +127,9 @@ export async function saveProgress(
   options: { keepalive?: boolean } = {},
 ): Promise<Progress> {
   const session = options.keepalive ? sessionNumber : await startPlaybackSession();
+  if (session === null) {
+    throw new Error("couldn't start a playback session with the backend");
+  }
   return call<Progress>(`/api/progress/${id}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
