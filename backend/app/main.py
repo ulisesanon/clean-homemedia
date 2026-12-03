@@ -27,6 +27,7 @@ progress bar and resume where you left off.
 import logging
 import os
 import threading
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Annotated
@@ -194,6 +195,16 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 # Only one scan may run at a time, so two clicks can't trip over each other.
 _scan_lock = threading.Lock()
 
+# Minimum quiet time between the end of one scan and the start of the next.
+# A scan reads every video file with ffprobe, so it is expensive; without a
+# pause, anything able to send requests could keep the server permanently busy.
+SCAN_COOLDOWN_SECONDS = 15
+# When the last scan ended, as a time.monotonic() reading (None = no scan yet).
+# Monotonic time is used so clock changes can't shorten or extend the cooldown.
+# It is kept in memory only, so it resets when the server restarts, and it is
+# only read or written while _scan_lock is held.
+_last_scan_finished_at: float | None = None
+
 
 @app.get("/health")
 def health() -> dict:
@@ -219,10 +230,31 @@ def scan(db: Session = Depends(get_db)) -> dict:
     to or updated in the catalog, how many were skipped (and why), and how
     many catalog entries were removed because their file is gone.
     """
+    # We assign to the module-level timestamp below, so it must be declared global.
+    global _last_scan_finished_at
     if not _scan_lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="A scan is already running. Try again when it finishes.")
     try:
-        return scan_media(db)
+        # Cooldown: checked before any file or database work starts, so
+        # repeated requests can't keep the server busy with back-to-back scans.
+        # Doing this check inside the lock means two requests can't both pass it.
+        if _last_scan_finished_at is not None:
+            # Seconds left until the cooldown ends (zero or negative = over).
+            wait = SCAN_COOLDOWN_SECONDS - (time.monotonic() - _last_scan_finished_at)
+            if wait > 0:
+                # 429 Too Many Requests; Retry-After tells well-behaved clients
+                # how long to wait (rounded up to whole seconds).
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"A scan finished recently. Try again in {int(wait) + 1} seconds.",
+                    headers={"Retry-After": str(int(wait) + 1)},
+                )
+        try:
+            return scan_media(db)
+        finally:
+            # Start the cooldown when the scan ends, even if it failed, so a
+            # request that makes scans crash can't be retried in a tight loop.
+            _last_scan_finished_at = time.monotonic()
     finally:
         _scan_lock.release()
 
