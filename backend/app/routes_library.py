@@ -5,12 +5,11 @@ sort and filter, and build "Continue Watching" and "Recently Added", so the
 page doesn't have to ask again for each view.
 """
 
-from datetime import datetime
-from typing import Annotated, Literal
-
 import base64
 import hmac
 import os
+from datetime import datetime
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse

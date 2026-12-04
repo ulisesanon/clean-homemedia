@@ -1,0 +1,27 @@
+# Dependabot opens a pull request once a month when a dependency has a newer
+# version (security fixes come as soon as they're known). The checks run on
+# each of those pull requests, so a green tick means it's safe to merge.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    groups:
+      # One pull request for all the small updates instead of a dozen.
+      frontend-minor-and-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: pip
+    directory: /backend
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+  - package-ecosystem: docker
+    directories: [/backend, /]
+    schedule:
+      interval: monthly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

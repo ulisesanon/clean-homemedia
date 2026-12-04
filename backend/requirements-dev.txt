@@ -1,0 +1,7 @@
+# Tools for checking the backend (not installed in the container).
+#   pip install -r requirements.txt -r requirements-dev.txt
+#   ruff check . && ruff format --check . && pytest
+-r requirements.txt
+pytest>=9.0
+ruff>=0.15
+# httpx is already a runtime dependency (Live TV); FastAPI's TestClient uses it too.
