@@ -106,10 +106,12 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
   // Where to resume. Set when a new video is picked, and kept up to date
   // after each save, so switching Direct <-> HLS continues from the latest spot.
   const resumeAt = useRef(0);
-  // True once the current load has its metadata (and the resume jump is done).
-  // Saves only happen after that, so a just-started load never saves "0:00"
-  // over your real position.
+  // True once the current load has its metadata and, if needed, the resume
+  // jump has finished. Saves only happen after that, so a just-started load
+  // never saves "0:00" over your real position.
   const loaded = useRef(false);
+  // True after asking the video to jump to a saved place, until that jump finishes.
+  const resumePending = useRef(false);
   // Overlapping-save guard: one save at a time. Saves requested meanwhile
   // are remembered, one per video (the newest wins for each), and sent
   // right after. One slot per video, so switching videos while a save is in
@@ -177,7 +179,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
 
   const saveNow = () => {
     const video = videoRef.current;
-    if (!video || !loaded.current) return;
+    if (!video || !loaded.current || resumePending.current) return;
     void savePosition.current(mediaId, video.currentTime, finiteOrNull(video.duration), nextSaveSeq());
   };
 
@@ -202,7 +204,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
   useEffect(() => {
     const saveWithKeepalive = () => {
       const video = videoRef.current;
-      if (!video || !loaded.current) return;
+      if (!video || !loaded.current || resumePending.current) return;
       saveProgress(mediaId, video.currentTime, finiteOrNull(video.duration), nextSaveSeq(), { keepalive: true }).catch(() => {
         // The page may be gone already; nothing more to do.
       });
@@ -226,6 +228,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     let hls: Hls | null = null;
     let cancelled = false; // set when something else is picked meanwhile
     loaded.current = false;
+    resumePending.current = false;
     setError(null);
 
     async function load(video: HTMLVideoElement) {
@@ -259,7 +262,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     // save where we are first, then empty the player.
     return () => {
       cancelled = true;
-      if (loaded.current) {
+      if (loaded.current && !resumePending.current) {
         // Same video, other mode (Direct <-> HLS): remember the spot right
         // away. The save below finishes later, and the reloaded video can
         // be ready before it does; without this it resumed at the older
@@ -269,6 +272,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
         void savePosition.current(mediaId, video.currentTime, finiteOrNull(video.duration), nextSaveSeq());
       }
       loaded.current = false;
+      resumePending.current = false;
       hls?.destroy();
       video.removeAttribute("src");
       video.load();
@@ -326,13 +330,21 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
   // Metadata is in: jump to the saved spot (once per load).
   const handleLoadedMetadata = () => {
     const video = videoRef.current;
-    if (!video || loaded.current) return;
+    if (!video || loaded.current || resumePending.current) return;
     const target = resumeAt.current;
     const duration = finiteOrNull(video.duration);
     if (target >= MIN_RESUME_SECONDS && (!duration || target < duration - MIN_RESUME_SECONDS)) {
+      resumePending.current = true;
       video.currentTime = target;
       setStatus((s) => `${s} Resumed at ${formatDuration(target)}.`);
+      return;
     }
+    loaded.current = true;
+  };
+
+  const handleSeeked = () => {
+    if (!resumePending.current) return;
+    resumePending.current = false;
     loaded.current = true;
   };
 
@@ -418,6 +430,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
           // Lets Safari offer AirPlay (send to an Apple TV).
           x-webkit-airplay="allow"
           onLoadedMetadata={handleLoadedMetadata}
+          onSeeked={handleSeeked}
           onTimeUpdate={handleTimeUpdate}
           onPause={saveNow}
           onEnded={handleEnded}

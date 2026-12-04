@@ -134,7 +134,7 @@ def get_media_file(db: Session, media_id: int) -> tuple[MediaItem, Path]:
         raise StreamError(404, f"No video with id {media_id} in the catalog.")
     path = resolve_inside(media_root(), item.file_path)
     if not path.is_file():
-        raise StreamError(404, "The video file is missing. Is the drive connected? Try scanning again.")
+        raise StreamError(404, "The video file is missing. Is the drive connected? The library checks again on its own.")
     return item, path
 
 
