@@ -6,6 +6,9 @@ alembic>=1.13.0
 # Fetches Live TV playlists/guides and relays live streams (with timeouts).
 # Kept below 0.29 until that release has been out a little longer.
 httpx>=0.28.1,<0.29
+# Notices new or changed files in the media folder (library.py). Also part of
+# uvicorn[standard]; listed because the code imports it directly.
+watchfiles>=1.0
 
 # starlette comes with fastapi, and main.py also imports it directly (the host
 # check and request headers). It is pinned here as a minimum version so the

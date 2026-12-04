@@ -291,13 +291,58 @@ def _source_fingerprint(source: Path) -> dict:
     return {"size": stat.st_size, "mtime": stat.st_mtime}
 
 
-def _video_options() -> tuple[list[str], list[str]]:
+@dataclass(frozen=True)
+class Profile:
+    """Which version of a video to convert: an audio track and a maximum picture height.
+
+    The default (first audio track, original size) uses current.json, as
+    before; other choices get their own record, e.g. current-a1-720.json, and
+    their own cached conversion.
+    """
+
+    audio: int = 0
+    height: int | None = None  # None = original size
+
+    @property
+    def name(self) -> str:
+        return "default" if self == Profile() else f"a{self.audio}-{self.height or 'src'}"
+
+    @property
+    def record(self) -> str:
+        return "current.json" if self == Profile() else f"current-{self.name}.json"
+
+
+# Picture heights people can choose, with the most data per second each may
+# use (for slow connections: 720 is fine on most mobile data, 480 on poor Wi-Fi).
+QUALITY_HEIGHTS = {1080: "8M", 720: "3M", 480: "1500k"}
+_RECORD_NAME = re.compile(r"^current(-a\d{1,2}-(?:src|\d{3,4}))?\.json$", re.ASCII)
+
+# Set when a hardware conversion failed (e.g. the graphics card isn't visible
+# to the container): conversions then use the processor until the backend
+# restarts, instead of failing every time.
+_hardware_failed = False
+
+
+def effective_hw_accel() -> str:
+    """The hardware actually used for converting ("none" after a hardware failure)."""
+    return "none" if _hardware_failed else TRANSCODE_HW_ACCEL
+
+
+def _scale(height: int | None, tail: str = "") -> str:
+    """The resize filter: even dimensions (H.264 needs them), at most `height` tall."""
+    if height is None:
+        return "scale=trunc(iw/2)*2:trunc(ih/2)*2" + tail
+    return f"scale=-2:trunc(min(ih\\,{height})/2)*2" + tail
+
+
+def _video_options(accel: str, height: int | None = None) -> tuple[list[str], list[str]]:
     """FFmpeg options for the chosen hardware: (before the input, for the output).
 
     Every option makes sure the picture size is an even number of pixels,
-    which H.264 requires.
+    which H.264 requires. A chosen quality also caps the data rate.
     """
-    if TRANSCODE_HW_ACCEL == "none":
+    limit = ["-maxrate", QUALITY_HEIGHTS[height], "-bufsize", QUALITY_HEIGHTS[height]] if height else []
+    if accel == "none":
         # Software encoding with the libx264 encoder. "veryfast" keeps the
         # conversion quick; crf 23 is a good balance of size and quality.
         # "-sc_threshold 0" stops libx264 adding extra keyframes at scene
@@ -306,23 +351,23 @@ def _video_options() -> tuple[list[str], list[str]]:
         # 4 s. Standard HLS practice; it also keeps segments aligned if more
         # quality levels are added later.
         return [], [
-            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-vf", _scale(height),
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", *limit,
             "-sc_threshold", "0",
             "-pix_fmt", "yuv420p",
         ]
-    if TRANSCODE_HW_ACCEL == "vaapi":
+    if accel == "vaapi":
         # Intel/AMD graphics on Linux. The video is decoded by the processor,
         # then uploaded to the graphics chip for encoding.
         return ["-vaapi_device", VAAPI_DEVICE], [
-            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=nv12,hwupload",
-            "-c:v", "h264_vaapi", "-qp", "23",
+            "-vf", _scale(height, ",format=nv12,hwupload"),
+            "-c:v", "h264_vaapi", "-qp", "23", *limit,
         ]
-    if TRANSCODE_HW_ACCEL == "nvenc":
+    if accel == "nvenc":
         # NVIDIA graphics on Linux: decoded by the processor, encoded by the GPU.
         return [], [
-            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-            "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23",
+            "-vf", _scale(height),
+            "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23", *limit,
             "-pix_fmt", "yuv420p",
         ]
     raise StreamError(
@@ -330,13 +375,13 @@ def _video_options() -> tuple[list[str], list[str]]:
     )
 
 
-def _ffmpeg_command(source: Path, out_dir: Path) -> list[str]:
+def _ffmpeg_command(source: Path, out_dir: Path, profile: Profile = Profile(), accel: str | None = None) -> list[str]:
     """Build the FFmpeg command as a list of separate words.
 
     Passing a list (not one long text line through a shell) means a strange
     file name can never be misread as an extra command.
     """
-    input_options, video_options = _video_options()
+    input_options, video_options = _video_options(accel or effective_hw_accel(), profile.height)
     return [
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
         *input_options,
@@ -348,7 +393,7 @@ def _ffmpeg_command(source: Path, out_dir: Path) -> list[str]:
         # file whose cover picture comes first would convert the picture
         # instead of the movie (found by a Greptile review). This matches the
         # scanner, which also skips cover art.
-        "-map", "0:V:0", "-map", "0:a:0?",
+        "-map", "0:V:0", "-map", f"0:a:{profile.audio}?",
         *video_options,
         # Start a new keyframe every 4 seconds so segments split cleanly.
         "-force_key_frames", f"expr:gte(t,n_forced*{HLS_SEGMENT_SECONDS})",
@@ -419,14 +464,14 @@ TRANSCODE_CACHE_MAX_BYTES = _cache_max_bytes()
 _LEGACY_FILES = re.compile(r"^(index\.m3u8|seg_\d{3,6}\.ts|source\.json)$", re.ASCII)
 
 
-def _read_current(video_dir: Path) -> dict | None:
+def _read_current(video_dir: Path, profile: Profile = Profile()) -> dict | None:
     """Which version is current for a video, or None if there isn't one.
 
     A missing or damaged record, or one pointing at a missing playlist, just
     means "convert again".
     """
     try:
-        record = json.loads((video_dir / "current.json").read_text())
+        record = json.loads((video_dir / profile.record).read_text())
         version = record["version"]
         if not isinstance(version, str) or not HLS_VERSION_NAME.fullmatch(version):
             return None
@@ -437,16 +482,30 @@ def _read_current(video_dir: Path) -> dict | None:
         return None
 
 
-def _set_current(video_dir: Path, version: str, fingerprint: dict) -> None:
+def _set_current(video_dir: Path, version: str, fingerprint: dict, profile: Profile = Profile()) -> None:
     """Make a finished version the current one, in a single step.
 
     The record is written to a temporary file and then renamed over the old
     one; a rename is all-or-nothing, so readers see either the old or the
     new record, never half of one.
     """
-    temporary = video_dir / "current.json.tmp"
+    temporary = video_dir / f"{profile.record}.tmp"
     temporary.write_text(json.dumps({"version": version, "source": fingerprint}))
-    os.replace(temporary, video_dir / "current.json")
+    os.replace(temporary, video_dir / profile.record)
+
+
+def _current_versions(video_dir: Path) -> set[str]:
+    """Every version some choice (audio track / quality) currently points at."""
+    versions = set()
+    for record in video_dir.glob("current*.json"):
+        if _RECORD_NAME.fullmatch(record.name):
+            try:
+                version = json.loads(record.read_text()).get("version")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if isinstance(version, str):
+                versions.add(version)
+    return versions
 
 
 def _clean_up(video_dir: Path) -> None:
@@ -459,13 +518,13 @@ def _clean_up(video_dir: Path) -> None:
     """
     if not video_dir.is_dir():
         return
-    current = (_read_current(video_dir) or {}).get("version")
+    current = _current_versions(video_dir)
     now = time.time()
     for child in video_dir.iterdir():
         name = child.name
         if child.is_dir() and name.endswith(".tmp"):
             shutil.rmtree(child, ignore_errors=True)
-        elif child.is_dir() and HLS_VERSION_NAME.fullmatch(name) and name != current:
+        elif child.is_dir() and HLS_VERSION_NAME.fullmatch(name) and name not in current:
             replaced_marker = child / "replaced"
             try:
                 replaced_at = replaced_marker.stat().st_mtime
@@ -583,7 +642,7 @@ def _remove_least_recently_used(keep_media_id: int) -> None:
         )
 
 
-def _hls_info(media_id: int, version: str, cached: bool) -> dict:
+def _hls_info(media_id: int, version: str, cached: bool, profile: Profile = Profile()) -> dict:
     version_dir = resolve_inside(hls_dir(media_id), version)
     return {
         "media_id": media_id,
@@ -592,11 +651,13 @@ def _hls_info(media_id: int, version: str, cached: bool) -> dict:
         "version": version,
         "playlist_url": f"/api/stream/{media_id}/hls/{version}/index.m3u8",
         "segment_count": len(list(version_dir.glob("seg_*.ts"))),
-        "hw_accel": TRANSCODE_HW_ACCEL,
+        "hw_accel": effective_hw_accel(),
+        "audio_track": profile.audio,
+        "max_height": profile.height,
     }
 
 
-def prepare_hls(db: Session, media_id: int) -> dict:
+def prepare_hls(db: Session, media_id: int, profile: Profile = Profile()) -> dict:
     """Make sure HLS files exist for a video, converting it if needed.
 
     The conversion is written to a temporary folder first and only becomes
@@ -606,7 +667,11 @@ def prepare_hls(db: Session, media_id: int) -> dict:
     stays available for anyone still watching it (see "HLS conversion
     versions" above).
     """
-    _item, source = get_media_file(db, media_id)
+    item, source = get_media_file(db, media_id)
+    if profile.audio and profile.audio >= len(item.audio_tracks or []):
+        raise StreamError(422, "This video doesn't have that audio track.")
+    if profile.height is not None and profile.height not in QUALITY_HEIGHTS:
+        raise StreamError(422, f"Quality must be one of {sorted(QUALITY_HEIGHTS)} or original.")
     # Hand the database connection back now. A conversion can take many
     # minutes, and requests waiting for it would otherwise each keep a
     # connection from the shared pool; enough of them would block library
@@ -631,7 +696,7 @@ def prepare_hls(db: Session, media_id: int) -> dict:
     # used while holding the lock means the cache size check can't delete it
     # while it's being handed to a viewer (also found by a Greptile review).
     # Reading current.json itself needs no lock (it's replaced in one step).
-    current = _read_current(video_dir)
+    current = _read_current(video_dir, profile)
     already_converted = bool(current and current.get("source") == fingerprint)
     got_lock = lock.acquire(timeout=CACHED_LOCK_WAIT_SECONDS) if already_converted else lock.acquire(blocking=False)
     if not got_lock:
@@ -640,10 +705,10 @@ def prepare_hls(db: Session, media_id: int) -> dict:
         # Check again now that the lock is held (it may have been finished,
         # or removed by the cache size check, just now).
         _clean_up(video_dir)
-        current = _read_current(video_dir)
+        current = _read_current(video_dir, profile)
         if current and current.get("source") == fingerprint:
             _mark_used(video_dir)
-            return _hls_info(media_id, current["version"], cached=True)
+            return _hls_info(media_id, current["version"], cached=True, profile=profile)
 
         if not _conversion_slots.acquire(blocking=False):
             raise StreamError(
@@ -652,7 +717,7 @@ def prepare_hls(db: Session, media_id: int) -> dict:
                 "Try again when one finishes, or use Direct stream.",
             )
         try:
-            version = _convert(source, video_dir, fingerprint)
+            version = _convert(source, video_dir, fingerprint, profile)
         except PermissionError as error:
             # Happens if the cache volume was created by an older version that
             # ran as another user (the backend now runs as user 1000, "app").
@@ -666,12 +731,12 @@ def prepare_hls(db: Session, media_id: int) -> dict:
 
         _mark_used(video_dir)
         _enforce_cache_limit(keep_media_id=media_id)
-        return _hls_info(media_id, version, cached=False)
+        return _hls_info(media_id, version, cached=False, profile=profile)
     finally:
         lock.release()
 
 
-def _convert(source: Path, video_dir: Path, fingerprint: dict) -> str:
+def _convert(source: Path, video_dir: Path, fingerprint: dict, profile: Profile = Profile()) -> str:
     """Convert into a new version folder and make it current. Returns the version name.
 
     FFmpeg writes into "<version>.tmp"; only a complete conversion is
@@ -684,15 +749,21 @@ def _convert(source: Path, video_dir: Path, fingerprint: dict) -> str:
     work_dir.mkdir()
     try:
         try:
-            result = subprocess.run(
-                _ffmpeg_command(source, work_dir),
-                shell=False,
-                capture_output=True,
-                text=True,
-                errors="replace",
-                timeout=HLS_TIMEOUT_SECONDS,
-                check=False,
-            )
+            result = _run_ffmpeg(_ffmpeg_command(source, work_dir, profile))
+            if result.returncode != 0 and effective_hw_accel() != "none":
+                # The graphics card couldn't do it (not visible to the
+                # container, driver missing...). Use the processor instead, now
+                # and for later conversions, so playback still works.
+                global _hardware_failed
+                _hardware_failed = True
+                logger.warning(
+                    "Hardware conversion (%s) failed, using the processor instead: %s",
+                    TRANSCODE_HW_ACCEL,
+                    result.stderr.strip()[-300:],
+                )
+                for leftover in work_dir.iterdir():
+                    leftover.unlink(missing_ok=True)
+                result = _run_ffmpeg(_ffmpeg_command(source, work_dir, profile, accel="none"))
         except subprocess.TimeoutExpired as error:
             # subprocess.run has already stopped FFmpeg at this point.
             raise StreamError(
@@ -706,14 +777,26 @@ def _convert(source: Path, video_dir: Path, fingerprint: dict) -> str:
             raise StreamError(500, "FFmpeg finished but made no playlist.")
 
         work_dir.rename(resolve_inside(video_dir, version))
-        previous = (_read_current(video_dir) or {}).get("version")
-        _set_current(video_dir, version, fingerprint)
+        previous = (_read_current(video_dir, profile) or {}).get("version")
+        _set_current(video_dir, version, fingerprint, profile)
         if previous:
             # Start the old version's grace period (see _clean_up).
             resolve_inside(video_dir, previous, "replaced").touch()
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)  # no-op after a successful rename
     return version
+
+
+def _run_ffmpeg(command: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        command,
+        shell=False,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=HLS_TIMEOUT_SECONDS,
+        check=False,
+    )
 
 
 def current_version(media_id: int) -> str:
@@ -742,3 +825,74 @@ def hls_file(media_id: int, file_name: str, version: str | None = None) -> Path:
     if not path.is_file():
         raise StreamError(404, "This HLS file doesn't exist (the conversion may have been replaced and removed).")
     return path
+
+
+# ---------------------------------------------------------------------------
+# Subtitles for the browser (WebVTT)
+# ---------------------------------------------------------------------------
+
+# Track ids as the catalog lists them: "e0" = first subtitle track inside the
+# file, "x0" = first subtitle file next to it.
+SUBTITLE_ID = re.compile(r"^[ex]\d{1,3}$", re.ASCII)
+SUBTITLE_TIMEOUT_SECONDS = 120
+
+
+def subtitle_file(db: Session, media_id: int, track_id: str) -> Path:
+    """A subtitle track as a WebVTT file (the format browsers read), converted once and cached.
+
+    Embedded text subtitles are extracted with FFmpeg; subtitle files next to
+    the video (.srt/.vtt) are converted the same way. Picture-based subtitles
+    (Blu-ray/DVD) can't become text, so they're refused.
+    """
+    if not SUBTITLE_ID.fullmatch(track_id):
+        raise StreamError(404, "Not a valid subtitle track.")
+    item, source = get_media_file(db, media_id)
+    track = next((t for t in item.subtitle_tracks or [] if t.get("id") == track_id), None)
+    if track is None:
+        raise StreamError(404, "This video doesn't have that subtitle track.")
+    if not track.get("supported"):
+        raise StreamError(422, "This subtitle track is a picture format the browser can't show.")
+    if track["kind"] == "external":
+        # The file name came from the scanner; check it again anyway.
+        name = str(track.get("file") or "")
+        if "/" in name or "\\" in name or not name.startswith(source.stem):
+            raise StreamError(404, "Not a valid subtitle file.")
+        input_path = resolve_inside(media_root(), str(source.parent.relative_to(media_root())), name)
+        selector: list[str] = []
+    else:
+        input_path = source
+        selector = ["-map", f"0:s:{int(track['index'])}"]
+    if not input_path.is_file():
+        raise StreamError(404, "The subtitle file is missing.")
+
+    stat = input_path.stat()
+    cache_dir = resolve_inside(hls_dir(media_id), "subtitles")
+    cached = cache_dir / f"{track_id}-{stat.st_size}-{int(stat.st_mtime)}.vtt"
+    if cached.is_file():
+        return cached
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    temporary = cache_dir / f".{uuid.uuid4().hex}.vtt"
+    try:
+        result = subprocess.run(
+            [
+                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                "-protocol_whitelist", "file",
+                "-i", str(input_path),
+                *selector,
+                "-f", "webvtt", str(temporary),
+            ],
+            shell=False,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=SUBTITLE_TIMEOUT_SECONDS,
+            check=False,
+        )
+        if result.returncode != 0 or not temporary.is_file():
+            raise StreamError(500, f"Couldn't convert the subtitles: {result.stderr.strip()[-300:]}")
+        os.replace(temporary, cached)  # all at once, so a half-written file is never served
+    except subprocess.TimeoutExpired as error:
+        raise StreamError(504, "Converting the subtitles took too long.") from error
+    finally:
+        temporary.unlink(missing_ok=True)
+    return cached

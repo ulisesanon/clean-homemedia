@@ -19,14 +19,17 @@ interface NavBarProps {
   className?: string;
   /** Called with the tab's name when it's clicked. */
   onSelect?: (name: string) => void;
+  /** The highlighted tab, if the page decides it (e.g. after opening a Watch Party). */
+  active?: string;
 }
 
-export function NavBar({ items, className, onSelect }: NavBarProps) {
+export function NavBar({ items, className, onSelect, active: activeFromPage }: NavBarProps) {
   const [activeTab, setActiveTab] = useState<string | undefined>(items[0]?.name);
 
   // Nothing to show: render nothing rather than an empty bar.
   if (items.length === 0) return null;
-  const active = items.some((item) => item.name === activeTab) ? activeTab : items[0].name;
+  const wanted = activeFromPage ?? activeTab;
+  const active = items.some((item) => item.name === wanted) ? wanted : items[0].name;
 
   return (
     <nav
@@ -47,7 +50,7 @@ export function NavBar({ items, className, onSelect }: NavBarProps) {
               }}
               aria-current={isActive ? "page" : undefined}
               className={cn(
-                "relative cursor-pointer rounded-full px-5 py-2 text-sm font-semibold transition-colors outline-none",
+                "relative cursor-pointer rounded-full px-5 py-2 text-sm font-semibold whitespace-nowrap transition-colors outline-none",
                 "text-white/60 hover:text-white focus-visible:ring-2 focus-visible:ring-white/60",
                 isActive && "text-white",
               )}

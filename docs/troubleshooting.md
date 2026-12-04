@@ -77,15 +77,51 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **Issue:** The backend sees `./test-media` as `/media` (read-only). If the folder is empty, there's nothing to index or play.
 - **What to Check If It Fails:** Put a short `.mp4` or `.mkv` in `test-media/`; `test-media/README.md` has an FFmpeg command that makes a 2-second test clip. To use a real library, start with `MEDIA_HOST_PATH=/path/to/videos docker compose up`.
 
-### Scan Skips a File or Finds Nothing
-- **How the scan works:** `POST /api/index/scan` (the **Scan Media** button) looks for `.mp4`, `.mkv`, `.avi`, `.mov`, `.m4v` and `.webm` files in the media folder, reads each with `ffprobe` (15-second limit per file), and saves one row per file in PostgreSQL. It ignores hidden files (names starting with `.`, such as macOS `._*` and `.DS_Store`) and shortcuts pointing outside the media folder.
-- **A file is "skipped":** the scan result lists it under `errors` with the reason, for example *ffprobe could not read this file* (damaged or not really a video), *no video track found*, or *ffprobe took longer than 15 seconds*. The rest of the scan still finishes.
-- **"files_found": 0:** the folder is empty, or the videos have another extension. Check `docker compose exec backend ls -la /media`.
-- **Deleted videos:** a scan removes catalog entries for videos no longer in the folder (your files are never touched). **Safety rule:** if a scan finds no videos at all, nothing is removed and the result says the entries were kept, because an empty folder usually means a drive isn't connected. Reconnect it and scan again.
-- **"file name has unusual characters; rename it to add it":** the name contains bytes that aren't valid text (it happens with files copied from old Linux or Windows drives). Rename the file and scan again.
-- **"couldn't open this folder":** a subfolder couldn't be read (permissions, or a network drive dropped out). As a precaution, that scan removes nothing from the catalog. Fix access and scan again.
-- **"A scan is already running":** only one scan runs at a time; wait for the first to finish.
-- **Database errors on scan:** run `docker compose logs backend db`. The catalog table is created automatically when the backend starts.
+### A Video Doesn't Appear in the Library
+- **How it works:** there's no Scan button. The backend checks the media folder by itself (library.py): at startup, a few seconds after files change, and every `LIBRARY_RESCAN_SECONDS` (default 600) as a safety net. It looks for `.mp4`, `.mkv`, `.avi`, `.mov`, `.m4v` and `.webm` files, skips files it has already read and that haven't changed, and reads new ones with `ffprobe`. Hidden files (names starting with `.`) are ignored. `GET /api/library/status` (signed in) shows the last check and its summary.
+- **Windows drives, network drives (NAS):** they don't report changes, so new files appear at the next timed check (up to 10 minutes). Lower `LIBRARY_RESCAN_SECONDS` (e.g. 120) for quicker pickup.
+- **A file is "skipped":** the last check's summary (`last_summary.errors` in `/api/library/status`) gives the reason, e.g. *ffprobe could not read this file* (damaged or not a video), *no video track found*, *ffprobe took longer than 15 seconds*. The backend log has it too: `docker compose logs backend | grep Library`.
+- **Movie or show?** Files named like `Show Name - S01E02 - Title.mkv`, `Show.Name.S01E02.mkv`, `1x02`, or kept in `Show Name/Season 1/` folders are episodes; everything else is a movie. Names like `Movie Name (2020).mkv` give the year too.
+- **Deleted videos:** catalog entries for files no longer in the folder are removed (your files are never touched). **Safety rule:** if the folder looks empty, or a subfolder can't be opened, nothing is removed (an unplugged drive must not wipe your library and watch progress). Reconnect it; the next check picks everything up.
+- **"file name has unusual characters; rename it to add it":** the name contains bytes that aren't valid text. Rename the file.
+- **`LIBRARY_WATCH=false`:** turns off file watching (only the timer), e.g. if the system's limit on watched folders is reached with a very large library.
+
+### Signing In, Profiles and the Kids' Lock
+- **First start:** the page asks you to create the first account (the administrator). Do this before other devices can reach the server; until an account exists, whoever opens the page first creates it.
+- **Adding people:** the administrator uses **People**. Each person has their own progress, watched marks and hidden videos.
+- **"Too many wrong passwords. Wait 15 minutes":** 10 wrong passwords in 15 minutes for one account from one address pause sign-in for it. (With Docker Desktop all devices may appear as one address, so a wrong-password spree on one device also pauses the others for that account.)
+- **Forgotten password:** an administrator resets it under **People**. If the only administrator forgot theirs, reset it in the database: ask for help with a command, it's a one-liner.
+- **Kids' profiles see almost nothing:** a kid only sees titles with a known age rating at or below their level, and ratings come from TMDB. Without `TMDB_API_KEY`, nothing has a rating, so kids see nothing. Kids also can't use Live TV or request titles.
+- **Command-line checks need sign-in:** sign in once and keep the cookie, then pass it with `-b`: `curl -c cookies.txt -H 'Origin: http://localhost:3000' -H 'Content-Type: application/json' -d '{"username":"you","password":"your-password"}' http://localhost:8000/api/auth/login`, then e.g. `curl -b cookies.txt http://localhost:8000/api/media`.
+
+### Posters, Details and Trailers (TMDB)
+- **No posters:** set `TMDB_API_KEY` in `.env` (free from themoviedb.org: Settings → API; either the long "Read Access Token" or the short "API Key" works), then `docker compose up -d backend`. Details are fetched in the background in batches; new videos get them within a minute or so.
+- **Wrong match:** matching uses the file name (and year, if present). Renaming the file to `Title (Year).ext` usually fixes it.
+- **"TMDB refused the key":** the key is wrong or was copied with spaces. The backend log has `Metadata:` lines.
+- **Posters load from image.tmdb.org** directly in the browser; if a network blocks it, the coloured placeholders are shown instead.
+
+### Search and "Request title"
+- **No "Not in your library" results:** searching for titles you don't have needs `TMDB_API_KEY`.
+- **"Requested (waiting for a download app)":** Radarr/Sonarr aren't connected. Set `RADARR_URL`, `RADARR_API_KEY` (movies) and `SONARR_URL`, `SONARR_API_KEY` (shows) in `.env` and restart the backend; request the title again to send it.
+- **"Couldn't reach Radarr…" / "refused the API key":** check the address (from inside Docker, an app on the same computer is `http://host.docker.internal:7878`, not `localhost`) and the key (Settings → General in the app).
+- **Downloaded but never "available":** the download app must save into the same folder the server reads (`MEDIA_HOST_PATH`). Once the file is in the library and matched on TMDB, the request turns "available".
+
+### Player Extras
+- **Subtitles:** the list shows tracks inside the file and `.srt`/`.vtt` files next to the video with the same name (`Movie.srt`, `Movie.en.srt`). Picture-based subtitles (Blu-ray PGS, DVD) can't be shown in a browser and aren't listed.
+- **Audio language:** choosing a track other than the first switches to the converted copy (browsers can't switch audio tracks in the original file). The first conversion for each choice takes a while.
+- **Quality:** for slow connections, pick 720p or 480p (in converted mode). Each quality is converted once and kept.
+- **Skip intro:** appears when the file has a chapter named like "Intro", "Opening" or "Recap". Files without chapters don't get it.
+- **Next episode:** at the end of an episode, the next one starts after a 10-second countdown (Cancel stops it).
+- **AirPlay:** Safari shows its AirPlay button on the video. The Apple TV must be able to reach the server's address (see "Other devices" below).
+
+### Other Devices at Home (Phones, Tablets, TVs)
+- Set `BIND_ADDRESS=0.0.0.0` and `PUBLIC_HOSTNAMES` to the address you'll type (e.g. `192.168.1.50`), restart, and open `http://192.168.1.50:3000` on the device. Use `FRONTEND_MODE=production` for speed. See docs/INSTALL-RAZER.md.
+- **"Invalid host header" (400) from another device:** its address isn't in `PUBLIC_HOSTNAMES`.
+- **Page loads but says it can't reach the backend:** a firewall blocks port 8000 (Windows: allow ports 3000 and 8000 on private networks).
+
+### Graphics Card (NVIDIA) on the Razer
+- Start with `docker compose -f docker-compose.yml -f docker-compose.nvidia.yml up -d --build`. The status pill says "HW accel: nvenc" once conversions use the card.
+- **It says "none":** the card wasn't usable, and conversions fell back to the processor (they still work, just slower). `docker compose logs backend | grep -i hardware` says why. Check `docker run --rm --gpus all nvidia/cuda:12.6.3-base-ubuntu24.04 nvidia-smi` works, update the NVIDIA driver, and restart the backend.
 
 ### Watch Progress
 - **How it works:** while a video plays, the player saves your position every ~10 seconds, and also when you pause, reach the end, or switch videos (`PUT /api/progress/{id}`). It's stored in PostgreSQL, so it survives restarts. Reaching 95% marks a video **Watched**; watched videos start from the beginning.
@@ -142,7 +178,8 @@ Setup steps are in `livetv/README.md`. The **Refresh Guide** summary on the page
 1. **Validate Compose Config:** `docker compose config`
 2. **Check Service Status & Logs:** `docker compose ps` and `docker compose logs -f`
 3. **Test Backend Health:** `curl -fsS http://localhost:8000/health` should print `{"status":"ok","transcode_hw_accel":"none","media_dir":"/media"}`
-4. **Open Web UI:** Visit `http://localhost:3000` and confirm it shows **Backend: Reachable (ok)**, the hardware transcoding setting, and the media folder, without console errors. Click **Scan Media** and confirm your test videos are listed; a second scan should report them as "updated", not "added".
+4. **Open Web UI:** Visit `http://localhost:3000`, sign in (or create the first account), and confirm **Backend reachable (ok)** at the top and your test videos under Recently Added, without console errors. Copy a video into the media folder: it appears within seconds without pressing anything.
+   For the `curl` checks below, sign in first (see "Signing In" above) and add `-b cookies.txt` to each command.
 5. **Test Streaming:** `curl -sS -D - -o /dev/null -H 'Range: bytes=0-1023' http://localhost:8000/api/stream/1/direct` should show `206 Partial Content` and `Content-Range: bytes 0-1023/…` (use an id from `GET /api/media`). On the web page, click **Play**, then try **HLS (converted)**.
 6. **Test Watch Progress:** play a video for a while, pause, reload the page: the card should say **Resume from …**. Or by hand: `curl -X PUT -H 'Content-Type: application/json' -d '{"position_seconds": 30}' http://localhost:8000/api/progress/1`, then `curl http://localhost:8000/api/progress/1`.
 7. **Test Live TV (optional):** `curl -X POST -H 'Origin: http://localhost:3000' http://localhost:8000/api/livetv/refresh` should print a summary (`"status":"not_configured"` if Live TV isn't set up). Run it twice: `channels_count` and `guide_entries_count` stay the same. `curl http://localhost:8000/api/livetv/channels` lists the channels with `now`/`next`.

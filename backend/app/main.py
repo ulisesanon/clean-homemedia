@@ -2,7 +2,7 @@
 
 What it can do so far (Slice 1):
 - GET  /health                              "Are you alive?" Used by Docker and the web page.
-- POST /api/index/scan                      Look through the media folder and update the catalog.
+- GET  /api/library/status                 Whether the library is being checked, and a change counter.
 - GET  /api/media                           List everything in the catalog (with watch progress).
 - POST /api/progress/session                A new playback session number (for ordering saves).
 - GET  /api/progress/{id}                   Where playback stopped in a video.
@@ -28,8 +28,9 @@ Watch Party (see watchparty.py):
 
 How the catalog works: the scanner (indexer.py) finds video files in the
 media folder and uses ffprobe to read facts about each one (length, picture
-size, codecs). It saves one row per file in the PostgreSQL database
-(models.py). GET /api/media then reads those rows back for the web page.
+size, codecs, tracks). It runs by itself, when files change and on a timer
+(library.py); nobody has to press "scan". It saves one row per file in the
+PostgreSQL database (models.py). GET /api/media reads them back.
 
 How playback works: see streamer.py for direct streaming (HTTP 206 range
 requests) and HLS (FFmpeg-converted segments).
@@ -43,7 +44,6 @@ import asyncio
 import contextlib
 import logging
 import os
-import threading
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Annotated, Literal
@@ -55,16 +55,26 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.websockets import WebSocketClose
 
-from app import livetv, progress, streamer, watchparty
+from app import (
+    auth,
+    library,
+    livetv,
+    media_requests,
+    metadata,
+    progress,
+    routes_account,
+    routes_library,
+    streamer,
+    watchparty,
+)
 from app.db import SessionLocal, get_db, init_db
-from app.indexer import scan_media
-from app.models import LiveChannel, MediaItem, WatchProgress
+from app.deps import MAX_ROW_ID, Adult, MediaId, User, check_viewable, require_signed_in, viewable_item
+from app.models import LiveChannel
 
 # Settings come from environment variables set in docker-compose.yml.
 # If one is missing, we fall back to a safe default.
@@ -80,8 +90,23 @@ MEDIA_DIR = os.environ.get("MEDIA_DIR", "/media")
 #   ALLOWED_HOSTS:   the names the backend may be reached by. Set the
 #                    ALLOWED_HOSTS environment variable (comma-separated) if
 #                    you later reach it by another name.
-ALLOWED_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"]
-ALLOWED_HOSTS = [h.strip() for h in os.environ.get("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h.strip()]
+#
+# To use the server from other devices at home (a phone, a TV, the Razer's
+# address), list the names or addresses you'll type in the browser in
+# PUBLIC_HOSTNAMES (e.g. "192.168.1.50,razer"); both lists include them.
+PUBLIC_HOSTNAMES = [h.strip() for h in os.environ.get("PUBLIC_HOSTNAMES", "").split(",") if h.strip()]
+FRONTEND_PORT = os.environ.get("FRONTEND_PORT", "3000")
+ALLOWED_ORIGINS = [f"http://{host}:{FRONTEND_PORT}" for host in ["localhost", "127.0.0.1", *PUBLIC_HOSTNAMES]] + [
+    f"https://{host}" for host in PUBLIC_HOSTNAMES
+]
+# "host.docker.internal" is how apps in other containers on this computer
+# (Sonarr/Radarr webhooks) reach the backend. Allowing it is safe: a web page
+# reaching it is still another website (no sign-in cookie, CORS/Origin checks).
+ALLOWED_HOSTS = [
+    h.strip()
+    for h in os.environ.get("ALLOWED_HOSTS", "localhost,127.0.0.1,host.docker.internal").split(",")
+    if h.strip()
+] + PUBLIC_HOSTNAMES
 
 
 def _scheduled_livetv_refresh() -> None:
@@ -91,7 +116,9 @@ def _scheduled_livetv_refresh() -> None:
             summary = livetv.refresh(db)
             logger.info(
                 "Live TV refresh: %s, %d channels, %d guide entries",
-                summary["status"], summary["channels_count"], summary["guide_entries_count"],
+                summary["status"],
+                summary["channels_count"],
+                summary["guide_entries_count"],
             )
             for problem in summary["errors"] + summary["warnings"]:
                 logger.warning("Live TV: %s", problem)
@@ -117,17 +144,28 @@ async def _refresh_livetv_regularly() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Runs when the backend starts: make sure the database tables exist,
-    then keep the Live TV guide fresh in the background (if set up)."""
+    """Runs when the backend starts: make sure the database tables exist, then
+    keep the library (new files) and the Live TV guide up to date by themselves."""
     init_db()
-    refresher = asyncio.create_task(_refresh_livetv_regularly())
+    library.after_scan(media_requests.mark_available)
+    background = [
+        asyncio.create_task(_refresh_livetv_regularly()),
+        asyncio.create_task(library.run()),
+        asyncio.create_task(metadata.run()),
+    ]
     yield
-    refresher.cancel()  # the backend is stopping
-    with contextlib.suppress(asyncio.CancelledError):
-        await refresher
+    for task in background:  # the backend is stopping
+        task.cancel()
+    for task in background:
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
 
 
-app = FastAPI(title="Media Server", lifespan=lifespan)
+# Every endpoint requires sign-in unless deps.PUBLIC_PATHS lists it (applied
+# here, to the whole app, so a new endpoint can't be left open by mistake).
+app = FastAPI(title="Media Server", lifespan=lifespan, dependencies=[Depends(require_signed_in)])
+app.include_router(routes_account.router)
+app.include_router(routes_library.router)
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -167,6 +205,17 @@ class CatchUnexpectedErrors:
                 content={"detail": "Something went wrong on the server. Details are in the backend logs."},
             )
             await response(scope, receive, send)
+
+
+@app.exception_handler(media_requests.RequestError)
+def request_error_handler(_request: Request, error: media_requests.RequestError) -> JSONResponse:
+    return JSONResponse(status_code=error.status_code, content={"detail": error.message})
+
+
+@app.exception_handler(auth.AuthError)
+def auth_error_handler(_request: Request, error: auth.AuthError) -> JSONResponse:
+    """Turn a sign-in or account problem into a clear message (401 wrong password, 409, 429...)."""
+    return JSONResponse(status_code=error.status_code, content={"detail": error.message})
 
 
 @app.exception_handler(RequestValidationError)
@@ -268,8 +317,10 @@ app.add_middleware(RejectOtherWebsites)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
-    allow_methods=["GET", "POST", "PUT"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Content-Type"],  # the only extra header the web page sends
+    # The page sends its sign-in cookie with every request.
+    allow_credentials=True,
 )
 
 # Host check (runs first): only answer requests addressed to localhost or
@@ -284,9 +335,6 @@ app.add_middleware(
 # attacker's name in the Host header, so checking it stops them.
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 
-# Only one scan may run at a time, so two clicks can't trip over each other.
-_scan_lock = threading.Lock()
-
 
 @app.get("/health")
 def health() -> dict:
@@ -299,80 +347,23 @@ def health() -> dict:
     """
     return {
         "status": "ok",
-        "transcode_hw_accel": TRANSCODE_HW_ACCEL,
+        # What conversions actually use ("none" = the processor; if the
+        # graphics card failed, this says "none" even if nvenc was asked for).
+        "transcode_hw_accel": streamer.effective_hw_accel(),
+        "transcode_hw_accel_requested": TRANSCODE_HW_ACCEL,
         "media_dir": MEDIA_DIR,
     }
 
 
-@app.post("/api/index/scan")
-def scan(db: Session = Depends(get_db)) -> dict:
-    """Scan the media folder and update the catalog.
+@app.get("/api/library/status")
+def library_status() -> dict:
+    """Is the library being checked right now, and when was it last checked?
 
-    Returns a summary: how many video files were found, how many were added
-    to or updated in the catalog, how many were skipped (and why), and how
-    many catalog entries were removed because their file is gone.
+    "generation" goes up by one whenever videos were added, changed or
+    removed: the page compares it with the last one it saw to know when to
+    reload the list. There's no scan button: the library updates itself.
     """
-    if not _scan_lock.acquire(blocking=False):
-        raise HTTPException(status_code=409, detail="A scan is already running. Try again when it finishes.")
-    try:
-        return scan_media(db)
-    finally:
-        _scan_lock.release()
-
-
-class MediaItemOut(BaseModel):
-    """What one catalog entry looks like when sent to the web page."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    file_path: str
-    title: str
-    container_format: str | None
-    duration_seconds: float | None
-    video_codec: str | None
-    audio_codec: str | None
-    width: int | None
-    height: int | None
-    file_size_bytes: int
-    last_scanned_at: datetime
-    # Watch progress (position 0 and not completed if never played).
-    position_seconds: float = 0.0
-    completed: bool = False
-    progress_updated_at: datetime | None = None
-
-
-@app.get("/api/media", response_model=list[MediaItemOut])
-def list_media(db: Session = Depends(get_db)) -> list[dict]:
-    """List everything in the catalog with its watch progress.
-
-    Sorted A to Z by title (then by id for ties). Capital and small letters
-    are sorted together, so "apple" and "Banana" come out in the order you'd
-    expect.
-    """
-    # "Outer join": include every video, with its progress row if it has one.
-    query = (
-        select(MediaItem, WatchProgress)
-        .outerjoin(WatchProgress, WatchProgress.media_id == MediaItem.id)
-        .order_by(func.lower(MediaItem.title), MediaItem.id)
-    )
-    results = []
-    for item, watch in db.execute(query):
-        entry = MediaItemOut.model_validate(item).model_dump()
-        if watch is not None:
-            entry.update(
-                position_seconds=watch.position_seconds,
-                completed=watch.completed,
-                progress_updated_at=watch.updated_at,
-            )
-        results.append(entry)
-    return results
-
-
-# Catalog numbers (videos, channels) are limited to what the database can
-# store, so a made-up huge number gets a clear "invalid" answer instead of an error.
-MAX_ROW_ID = 2_147_483_647
-MediaId = Annotated[int, Path(ge=1, le=MAX_ROW_ID, description="The video's catalog id")]
+    return library.status
 
 
 class ClosingStreamingResponse(StreamingResponse):
@@ -417,9 +408,7 @@ class ProgressIn(BaseModel):
     # Save ordering (see progress.save_progress): the playback session number
     # the server handed this page (POST /api/progress/session), and a save
     # number counting up within it.
-    session_number: int | None = Field(
-        default=None, ge=1, le=2**63 - 1, description="From POST /api/progress/session"
-    )
+    session_number: int | None = Field(default=None, ge=1, le=2**63 - 1, description="From POST /api/progress/session")
     save_seq: int | None = Field(
         default=None, ge=1, le=2**53, description="Save number within the session (1, 2, 3, ...)"
     )
@@ -451,22 +440,25 @@ def new_playback_session(db: Session = Depends(get_db)) -> dict:
 
 
 @app.get("/api/progress/{media_id}", response_model=ProgressOut)
-def get_progress(media_id: MediaId, db: Session = Depends(get_db)) -> dict:
-    """Where playback stopped in a video (position 0 if it was never played)."""
-    return _progress_or_404(progress.get_progress, db, media_id)
+def get_progress(media_id: MediaId, user: User, db: Session = Depends(get_db)) -> dict:
+    """Where you stopped in a video (position 0 if you never played it)."""
+    viewable_item(db, user, media_id)
+    return _progress_or_404(progress.get_progress, db, user.id, media_id)
 
 
 @app.put("/api/progress/{media_id}", response_model=ProgressOut)
-def save_progress(media_id: MediaId, body: ProgressIn, db: Session = Depends(get_db)) -> dict:
+def save_progress(media_id: MediaId, body: ProgressIn, user: User, db: Session = Depends(get_db)) -> dict:
     """Save where playback is now. Marks the video finished at 95% or more.
 
     A save older than the stored one (a lower session number, or a lower save
     number in the same session) is ignored, and the stored, newer progress
     is returned instead.
     """
+    viewable_item(db, user, media_id)
     return _progress_or_404(
         progress.save_progress,
         db,
+        user.id,
         media_id,
         body.position_seconds,
         body.duration_seconds,
@@ -489,6 +481,7 @@ def stream_error_handler(_request: Request, error: streamer.StreamError) -> JSON
 @app.get("/api/stream/{media_id}/direct")
 def stream_direct(
     media_id: MediaId,
+    user: User,
     range_header: str | None = Header(default=None, alias="Range"),
     db: Session = Depends(get_db),
 ) -> Response:
@@ -499,6 +492,7 @@ def stream_direct(
     Content"); that's how the player seeks. A request for bytes that don't
     exist gets status 416 "Range Not Satisfiable".
     """
+    viewable_item(db, user, media_id)
     _item, path = streamer.get_media_file(db, media_id)
     file_size = path.stat().st_size
     headers = {
@@ -531,17 +525,27 @@ def stream_direct(
 
 
 @app.post("/api/stream/{media_id}/hls")
-def prepare_hls(media_id: MediaId, db: Session = Depends(get_db)) -> dict:
+def prepare_hls(
+    media_id: MediaId,
+    user: User,
+    audio: Annotated[int, Query(ge=0, le=99, description="Audio track (0 = first)")] = 0,
+    quality: Annotated[
+        Literal["original", "1080", "720", "480"], Query(description="Largest picture height")
+    ] = "original",
+    db: Session = Depends(get_db),
+) -> dict:
     """Convert a video to HLS (if not already done) and say when it's ready.
 
     The first time can take a while: FFmpeg converts the whole video before
     this answers. After that, the saved copy in the cache is reused.
     """
-    return streamer.prepare_hls(db, media_id)
+    viewable_item(db, user, media_id)
+    profile = streamer.Profile(audio=audio, height=None if quality == "original" else int(quality))
+    return streamer.prepare_hls(db, media_id, profile)
 
 
 @app.get("/api/stream/{media_id}/hls/index.m3u8")
-def hls_playlist(media_id: MediaId) -> RedirectResponse:
+def hls_playlist(media_id: MediaId, user: User) -> RedirectResponse:
     """The current HLS playlist for a video.
 
     Redirects to the current conversion's own address
@@ -549,6 +553,7 @@ def hls_playlist(media_id: MediaId) -> RedirectResponse:
     every segment from that same conversion, even if the video is converted
     again while it plays (see "HLS conversion versions" in streamer.py).
     """
+    check_viewable(user, media_id)
     version = streamer.current_version(media_id)
     return RedirectResponse(
         f"/api/stream/{media_id}/hls/{version}/index.m3u8", status_code=307, headers={"Cache-Control": "no-cache"}
@@ -556,30 +561,33 @@ def hls_playlist(media_id: MediaId) -> RedirectResponse:
 
 
 @app.get("/api/stream/{media_id}/hls/{segment_name}")
-def hls_segment(media_id: MediaId, segment_name: str) -> FileResponse:
+def hls_segment(media_id: MediaId, segment_name: str, user: User) -> FileResponse:
     """One segment of the *current* conversion (kept for older links).
 
     Players use the versioned address below, which keeps working for the
     conversion they started with. Only names like "seg_000.ts" are accepted.
     """
+    check_viewable(user, media_id)
     return _hls_response(streamer.hls_file(media_id, segment_name), segment_name, immutable=False)
 
 
 @app.get("/api/stream/{media_id}/hls/{version}/{file_name}")
-def hls_versioned_file(media_id: MediaId, version: str, file_name: str) -> FileResponse:
+def hls_versioned_file(media_id: MediaId, version: str, file_name: str, user: User) -> FileResponse:
     """A playlist or segment of one specific conversion (version).
 
     A version's files never change once it's finished, so browsers may keep
     them. Only names like "index.m3u8"/"seg_000.ts" and 16-hex-character
     versions are accepted (see streamer.hls_file).
     """
+    check_viewable(user, media_id)
     return _hls_response(streamer.hls_file(media_id, file_name, version), file_name, immutable=True)
 
 
 def _hls_response(path, file_name: str, immutable: bool) -> FileResponse:
     if immutable:
-        # Finished conversions never change, so caching them is safe.
-        headers = {"Cache-Control": "public, max-age=31536000, immutable"}
+        # Finished conversions never change, so caching them is safe. "private":
+        # only in this browser, never in a shared cache (they need sign-in).
+        headers = {"Cache-Control": "private, max-age=31536000, immutable"}
     else:
         # The current conversion can be replaced, so always check again.
         headers = {"Cache-Control": "no-cache"}
@@ -602,7 +610,7 @@ def livetv_error_handler(_request: Request, error: livetv.LiveTvError) -> JSONRe
 
 
 @app.post("/api/livetv/refresh")
-def livetv_refresh(db: Session = Depends(get_db)) -> dict:
+def livetv_refresh(_adult: Adult, db: Session = Depends(get_db)) -> dict:
     """Reload the channel playlist and programme guide. Safe to repeat.
 
     Always answers with a summary (even when Live TV isn't set up or a feed
@@ -613,7 +621,7 @@ def livetv_refresh(db: Session = Depends(get_db)) -> dict:
 
 
 @app.get("/api/livetv/channels")
-def livetv_channels(db: Session = Depends(get_db)) -> dict:
+def livetv_channels(_adult: Adult, db: Session = Depends(get_db)) -> dict:
     """All channels with what's on now and next, plus whether Live TV is set up.
 
     If Live TV has been turned off (LIVE_TV_M3U_URL emptied), no channels are
@@ -625,6 +633,7 @@ def livetv_channels(db: Session = Depends(get_db)) -> dict:
 
 @app.get("/api/livetv/guide")
 def livetv_guide(
+    _adult: Adult,
     channel_id: Annotated[int | None, Query(ge=1, le=MAX_ROW_ID)] = None,
     hours: Annotated[int, Query(ge=1, le=168)] = 24,
     db: Session = Depends(get_db),
@@ -636,12 +645,13 @@ def livetv_guide(
 
 
 @app.get("/api/livetv/stream/{channel_id}")
-async def livetv_stream(channel_id: ChannelId) -> Response:
+async def livetv_stream(channel_id: ChannelId, _adult: Adult) -> Response:
     """Watch a channel: the backend connects to its stream and passes it along.
 
     404 = no such channel; 502 = the channel couldn't be reached or refused;
     504 = the channel didn't answer in time. See livetv.open_stream.
     """
+
     # Look the channel up in a short database session that's closed before
     # streaming starts, so a long viewing doesn't hold a connection.
     def find_stream_url() -> str | None:
@@ -667,7 +677,7 @@ async def livetv_stream(channel_id: ChannelId) -> Response:
 
 
 @app.get("/api/livetv/channels/{channel_id}/last-error")
-def livetv_last_error(channel_id: ChannelId) -> dict:
+def livetv_last_error(channel_id: ChannelId, _adult: Adult) -> dict:
     """Why this channel last failed to play (in the past minute), or null.
 
     The player asks this after a playback error, so it can explain the
@@ -720,30 +730,35 @@ class RoomStateIn(BaseModel):
 
 
 @app.post("/api/watchparty/rooms", status_code=201)
-async def create_watch_party(body: CreateRoomIn) -> dict:
+async def create_watch_party(body: CreateRoomIn, user: User) -> dict:
     """Start a watch party for a video. Returns the room (with its invite code) and your member id.
 
     404 if the video isn't in the catalog.
     """
-    room, member = await watchparty.run_db(watchparty.create_room, body.media_id, body.host_label, body.display_name)
+    await anyio.to_thread.run_sync(check_viewable, user, body.media_id)
+    name = body.display_name or user.display_name
+    room, member = await watchparty.run_db(watchparty.create_room, body.media_id, body.host_label, name)
     return {"room": room, "member": member}
 
 
 @app.get("/api/watchparty/rooms/{room_code}")
-async def get_watch_party(room_code: str) -> dict:
+async def get_watch_party(room_code: str, user: User) -> dict:
     """A room's playback state, its video, and who's in it (404 for an unknown code)."""
     code = watchparty.normalize_code(room_code)
-    return await watchparty.run_db(watchparty.get_room_state, code, watchparty.hub.connected_member_ids(code))
+    state = await watchparty.run_db(watchparty.get_room_state, code, watchparty.hub.connected_member_ids(code))
+    await anyio.to_thread.run_sync(check_viewable, user, state["media"]["id"])
+    return state
 
 
 @app.post("/api/watchparty/rooms/{room_code}/state")
-async def update_watch_party(room_code: str, body: RoomStateIn) -> dict:
+async def update_watch_party(room_code: str, body: RoomStateIn, user: User) -> dict:
     """Play, pause, seek (or heartbeat) over plain HTTP, for clients without a WebSocket.
 
     The change is saved, then sent to everyone connected to the room by
     WebSocket. 404 for an unknown code.
     """
     code = watchparty.normalize_code(room_code)
+    await _check_party_viewable(user, code)
     event_type = body.resolved_event()
     state, changed = await watchparty.run_db(
         watchparty.apply_event,
@@ -770,6 +785,7 @@ async def update_watch_party(room_code: str, body: RoomStateIn) -> dict:
 async def watch_party_socket(
     websocket: WebSocket,
     room_code: str,
+    user: User,
     display_name: Annotated[str | None, Query(max_length=200)] = None,
     member_id: Annotated[int | None, Query(ge=1, le=MAX_ROW_ID)] = None,
     client_id: Annotated[str | None, Query(max_length=64)] = None,
@@ -780,4 +796,24 @@ async def watch_party_socket(
     you got when creating the room, to keep it), client_id (any short text,
     echoed back with your changes).
     """
-    await watchparty.handle_websocket(websocket, room_code, display_name, member_id, client_id)
+    try:
+        await _check_party_viewable(user, watchparty.normalize_code(room_code))
+    except (watchparty.WatchPartyError, HTTPException):
+        # Unknown room, or (kids' lock) a video this person may not see: the
+        # same answer either way, so a kid can't tell such a party exists.
+        await websocket.accept()
+        await websocket.send_json({"type": "error", "detail": watchparty.ROOM_NOT_FOUND})
+        await websocket.close(code=watchparty.CLOSE_ROOM_NOT_FOUND, reason=watchparty.ROOM_NOT_FOUND)
+        return
+    await watchparty.handle_websocket(websocket, room_code, display_name or user.display_name, member_id, client_id)
+
+
+async def _check_party_viewable(user, code: str | None) -> None:
+    """Kids' lock for Watch Party: 404 if the room's video is above this person's level."""
+    if auth.allowed_certifications(user) is None:
+        return
+    state = await watchparty.run_db(watchparty.get_room_state, code, set())
+    try:
+        await anyio.to_thread.run_sync(check_viewable, user, state["media"]["id"])
+    except HTTPException as error:
+        raise watchparty.WatchPartyError(404, watchparty.ROOM_NOT_FOUND) from error

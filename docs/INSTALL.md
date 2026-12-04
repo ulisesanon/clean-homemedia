@@ -77,19 +77,20 @@ Terminal keeps showing messages while the server runs. It's ready when you see
    {"status":"ok","transcode_hw_accel":"none","media_dir":"/media"}
    ```
 
-2. Open <http://localhost:3000>. You should see **Media Server** with
-   **Backend: Reachable (ok)** in green.
-3. Click **Scan Media**. After a moment it says how many videos it found and
-   lists each one with its picture size, codecs and length. Scanning again
-   just refreshes the list; it never adds duplicates. If you added nothing to
-   `test-media`, it finds 0 videos.
-4. Click **Play** next to a video. It plays in **Direct stream** mode (the
+2. Open <http://localhost:3000>. The first time, it asks you to **create the
+   first account**: that's you, the administrator. (Later, add the rest of
+   the household under **People**.)
+3. Your videos appear by themselves: the server notices files in the media
+   folder (and checks again every few minutes). There's no Scan button. If
+   you added nothing to `test-media`, the page says there are no videos yet.
+4. Open a video and press **Play**. It plays in **Direct stream** mode (the
    original file). If it won't play, switch to **HLS (converted)**: the
    server converts the video into a format every browser plays. The first
    time takes a while (roughly a few minutes per hour of video); after that
    it starts instantly.
-5. Watch for a bit, then pause and reload the page. The video's card shows
-   **Resume from …** and a progress bar; play it again and it picks up where
+5. Watch for a bit, then pause and reload the page. The video's card shows a
+   progress bar, it's in **Continue Watching**, and its details say
+   **Resume from …**; play it again and it picks up where
    you stopped. Videos watched to the end are marked **Watched** and start
    from the beginning next time.
 

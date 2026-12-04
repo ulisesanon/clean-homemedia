@@ -15,21 +15,30 @@
 // time (once per load). While you watch, your position is saved every 10
 // seconds, and also when you pause, reach the end, switch videos, or the
 // page is hidden or closed.
+//
+// Also: subtitles (tracks inside the file and subtitle files next to it,
+// converted to WebVTT by the backend), audio language and picture quality
+// (both need the converted HLS copy: browsers can't switch audio tracks of
+// the original file), chapters, "Skip intro" (when a chapter is named like
+// an intro), and "Next episode" with a countdown at the end of an episode.
+// AirPlay: Safari shows its AirPlay button on this video (the TV must be
+// able to reach this server's address, see docs/INSTALL-RAZER.md).
 
 import type Hls from "hls.js";
-import { AlertTriangle, Info, Loader2 } from "lucide-react";
+import { AlertTriangle, Info, ListVideo, Loader2, SkipForward, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
-  ApiError,
   directStreamUrl,
   nextSaveSeq,
   startPlaybackSession,
-  prepareHls,
   saveProgress,
-  API_URL,
+  subtitleUrl,
   type MediaItem,
   type Progress,
+  type Quality,
 } from "@/lib/api";
+import { displayTitle, introChapter, languageName } from "@/lib/library";
+import { attachHls, subtitleBlobUrl } from "@/lib/playback";
 import { cn, formatDuration } from "@/lib/utils";
 
 type Mode = "direct" | "hls";
@@ -38,7 +47,23 @@ type Props = {
   item: MediaItem;
   /** Called after each successful save, so the library can update its progress bars. */
   onProgressSaved: (progress: Progress) => void;
+  /** The episode after this one, if any (offered at the end with a countdown). */
+  nextItem?: MediaItem | null;
+  onPlayNext?: () => void;
+  onClose?: () => void;
 };
+
+// Seconds of countdown before the next episode starts by itself.
+const NEXT_EPISODE_COUNTDOWN = 10;
+const QUALITY_LABELS: Record<Quality, string> = {
+  original: "Original quality",
+  "1080": "1080p",
+  "720": "720p (slower connections)",
+  "480": "480p (slow connections)",
+};
+
+// Choices made for one video (they reset when another video is picked).
+type Choices = { mediaId: number; audio: number; subtitle: string };
 
 // Save at most this often while playing.
 const SAVE_EVERY_MS = 10_000;
@@ -55,10 +80,19 @@ const MEDIA_ERRORS: Record<number, string> = {
 
 const finiteOrNull = (n: number) => (Number.isFinite(n) && n > 0 ? n : null);
 
-export function Player({ item, onProgressSaved }: Props) {
+export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose }: Props) {
   const mediaId = item.id;
   const videoRef = useRef<HTMLVideoElement>(null);
   const [mode, setMode] = useState<Mode>("direct");
+  const [quality, setQuality] = useState<Quality>("original");
+  const [choices, setChoices] = useState<Choices>({ mediaId, audio: 0, subtitle: "off" });
+  const audio = choices.mediaId === mediaId ? choices.audio : 0;
+  const subtitle = choices.mediaId === mediaId ? choices.subtitle : "off";
+  const [subtitleSrc, setSubtitleSrc] = useState<string | null>(null);
+  const [subtitleError, setSubtitleError] = useState<string | null>(null);
+  const [inIntro, setInIntro] = useState(false);
+  const [countdown, setCountdown] = useState<number | null>(null);
+  const intro = introChapter(item);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -201,71 +235,15 @@ export function Player({ item, onProgressSaved }: Props) {
         return;
       }
 
-      // HLS: ask the backend to prepare (convert) the video first.
-      setBusy(true);
-      setStatus("Preparing HLS… the first time, this converts the whole video and can take a while.");
-      let info;
-      try {
-        // If the video is already being converted (by an earlier click or
-        // another viewer), the backend answers 409 right away instead of
-        // making this request wait, so ask again every few seconds until
-        // it's ready. (The backend doesn't hold the request open: waiting
-        // requests used to tie up the server; found by a Greptile review.)
-        for (;;) {
-          try {
-            info = await prepareHls(mediaId);
-            break;
-          } catch (err) {
-            if (!(err instanceof ApiError && err.status === 409) || cancelled) throw err;
-            setStatus("Converting for HLS… (already in progress, checking again every few seconds)");
-            await new Promise((resolve) => setTimeout(resolve, 3000));
-            if (cancelled) return;
-          }
-        }
-      } finally {
-        if (!cancelled) setBusy(false);
-      }
-      if (cancelled) return;
-      setStatus(`HLS ready: ${info.segment_count} segments${info.cached ? " (from the cache)" : " (just converted)"}.`);
-      const playlist = `${API_URL}${info.playlist_url}`;
-
-      // hls.js is loaded only when needed, so the page stays light.
-      const { default: HlsLibrary } = await import("hls.js");
-      if (cancelled) return;
-      // hls.js first, native HLS second: the order hls.js recommends, because
-      // some browsers (e.g. Chrome) say they can play HLS natively but fail
-      // on some videos.
-      if (HlsLibrary.isSupported()) {
-        const player = new HlsLibrary();
-        hls = player;
-        let lastRecovery = 0;
-        // Error handling as in the hls.js API docs (context for future
-        // changes): non-fatal errors are retried by hls.js itself. For a
-        // fatal *media* error (the browser's decoder choked), try one
-        // recovery; if it happens again within 5 seconds, give up instead of
-        // looping. A fatal *network* error means hls.js already used up its
-        // retries; restarting at once could loop, so just report it.
-        player.on(HlsLibrary.Events.ERROR, (_event, data) => {
-          if (!data.fatal) return;
-          if (data.type === HlsLibrary.ErrorTypes.MEDIA_ERROR && Date.now() - lastRecovery > 5000) {
-            lastRecovery = Date.now();
-            setStatus("Recovering from a playback problem…");
-            player.recoverMediaError();
-            return;
-          }
-          setError(`HLS playback failed: ${data.details}`);
-          if (data.type !== HlsLibrary.ErrorTypes.NETWORK_ERROR) {
-            player.destroy();
-            hls = null; // already cleaned up; the cleanup below must not do it twice
-          }
-        });
-        player.loadSource(playlist);
-        player.attachMedia(video);
-      } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
-        video.src = playlist; // Safari plays HLS natively
-      } else {
-        throw new Error("This browser can't play HLS.");
-      }
+      // HLS (see lib/playback.ts): convert if needed, then play.
+      const result = await attachHls(video, mediaId, audio, quality, {
+        onStatus: setStatus,
+        onBusy: setBusy,
+        onError: setError,
+        isCancelled: () => cancelled,
+      });
+      if (result && !cancelled) hls = result.hls;
+      else result?.hls?.destroy();
     }
 
     load(video).catch((err: unknown) => {
@@ -290,7 +268,53 @@ export function Player({ item, onProgressSaved }: Props) {
       video.removeAttribute("src");
       video.load();
     };
-  }, [mediaId, mode]);
+  }, [mediaId, mode, audio, quality]);
+
+  // Subtitles: fetch the chosen track (WebVTT) and give it to the <track>.
+  useEffect(() => {
+    setSubtitleError(null);
+    if (subtitle === "off") {
+      setSubtitleSrc(null);
+      return;
+    }
+    const controller = new AbortController();
+    let made: string | null = null;
+    subtitleBlobUrl(subtitleUrl(mediaId, subtitle), controller.signal)
+      .then((url) => {
+        made = url;
+        setSubtitleSrc(url);
+      })
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted) setSubtitleError(`Couldn't load subtitles: ${err instanceof Error ? err.message : err}`);
+      });
+    return () => {
+      controller.abort();
+      if (made) URL.revokeObjectURL(made);
+      setSubtitleSrc(null);
+    };
+  }, [mediaId, subtitle]);
+
+  // Next episode countdown: counts down once a second, then plays it.
+  useEffect(() => {
+    if (countdown === null) return;
+    if (countdown <= 0) {
+      setCountdown(null);
+      onPlayNext?.();
+      return;
+    }
+    const timer = setTimeout(() => setCountdown((c) => (c === null ? null : c - 1)), 1000);
+    return () => clearTimeout(timer);
+  }, [countdown, onPlayNext]);
+
+  // A different video (e.g. the next episode started): no countdown left over.
+  useEffect(() => setCountdown(null), [mediaId]);
+
+  const choose = (change: Partial<Omit<Choices, "mediaId">>) => setChoices({ mediaId, audio, subtitle, ...change });
+  const pickAudio = (index: number) => {
+    // Other audio tracks need the converted copy (browsers can't switch them).
+    if (index !== 0) setMode("hls");
+    choose({ audio: index });
+  };
 
   // Video events --------------------------------------------------------
 
@@ -307,19 +331,48 @@ export function Player({ item, onProgressSaved }: Props) {
     loaded.current = true;
   };
 
-  // While playing, save every 10 seconds.
+  // While playing, save every 10 seconds (and notice when the intro is on).
   const handleTimeUpdate = () => {
     const video = videoRef.current;
-    if (video && !video.paused && Date.now() - lastSaveAt.current >= SAVE_EVERY_MS) saveNow();
+    if (!video) return;
+    if (!video.paused && Date.now() - lastSaveAt.current >= SAVE_EVERY_MS) saveNow();
+    const showSkip = Boolean(intro?.end && video.currentTime >= intro.start && video.currentTime < intro.end - 1);
+    if (showSkip !== inIntro) setInIntro(showSkip);
   };
+
+  const handleEnded = () => {
+    saveNow();
+    if (nextItem && onPlayNext) setCountdown(NEXT_EPISODE_COUNTDOWN);
+  };
+
+  const seekTo = (seconds: number) => {
+    const video = videoRef.current;
+    if (video) video.currentTime = seconds;
+  };
+
+  const subtitles = (item.subtitle_tracks ?? []).filter((t) => t.supported);
+  const audioTracks = item.audio_tracks ?? [];
+  const chapters = item.chapters ?? [];
 
   return (
     <section id="player" className="space-y-4" aria-label="Player">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-xs font-semibold tracking-widest text-white/40 uppercase">Now playing</p>
-          <h2 className="text-3xl font-bold tracking-tight text-white">{item.title}</h2>
+          <h2 className="text-3xl font-bold tracking-tight text-white">
+            {item.media_type === "episode" && item.show_title ? `${item.metadata_title ?? item.show_title} · ` : ""}
+            {displayTitle(item)}
+          </h2>
         </div>
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex items-center gap-2 rounded-full bg-surface px-4 py-2 text-sm text-white/80 ring-1 ring-white/10 hover:bg-surface-strong"
+          >
+            <X size={16} /> Close
+          </button>
+        )}
 
         {/* Direct / HLS toggle (a segmented control) */}
         <div role="radiogroup" aria-label="Playback mode" className="flex rounded-full bg-surface p-1 ring-1 ring-white/10">
@@ -353,10 +406,12 @@ export function Player({ item, onProgressSaved }: Props) {
           controls
           playsInline
           className="aspect-video w-full bg-black"
+          // Lets Safari offer AirPlay (send to an Apple TV).
+          x-webkit-airplay="allow"
           onLoadedMetadata={handleLoadedMetadata}
           onTimeUpdate={handleTimeUpdate}
           onPause={saveNow}
-          onEnded={saveNow}
+          onEnded={handleEnded}
           onError={(e) => {
             const code = e.currentTarget.error?.code;
             // Ignore errors from emptying the player during cleanup.
@@ -364,7 +419,48 @@ export function Player({ item, onProgressSaved }: Props) {
               setError(MEDIA_ERRORS[code] ?? "The video couldn't be played.");
             }
           }}
-        />
+        >
+          {subtitleSrc && (
+            <track
+              key={subtitleSrc}
+              kind="subtitles"
+              src={subtitleSrc}
+              default
+              label={subtitles.find((t) => t.id === subtitle)?.title ?? languageName(subtitles.find((t) => t.id === subtitle)?.language ?? null)}
+              onLoad={(e) => {
+                e.currentTarget.track.mode = "showing";
+              }}
+            />
+          )}
+        </video>
+        {inIntro && intro?.end != null && (
+          <button
+            type="button"
+            onClick={() => seekTo(intro.end ?? 0)}
+            data-testid="skip-intro"
+            className="absolute right-6 bottom-20 flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-black shadow-xl hover:scale-105"
+          >
+            <SkipForward size={16} /> Skip intro
+          </button>
+        )}
+        {countdown !== null && nextItem && (
+          <div
+            data-testid="next-episode"
+            className="absolute inset-x-6 bottom-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-black/80 p-4 ring-1 ring-white/20 backdrop-blur"
+          >
+            <span className="text-sm text-white/80">
+              Next: <b className="text-white">{displayTitle(nextItem)}</b> in {countdown}s
+            </span>
+            <span className="flex gap-2">
+              <button type="button" onClick={() => setCountdown(0)} className="rounded-full bg-white px-4 py-1.5 text-sm font-semibold text-black">
+                Play now
+              </button>
+              <button type="button" onClick={() => setCountdown(null)} className="rounded-full bg-white/10 px-4 py-1.5 text-sm text-white">
+                Cancel
+              </button>
+            </span>
+          </div>
+        )}
         {busy && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/70 text-white/80 backdrop-blur-sm">
             <Loader2 className="animate-spin" size={32} />
@@ -384,6 +480,95 @@ export function Player({ item, onProgressSaved }: Props) {
         </p>
       )}
       {saveNote && <p className="text-xs text-amber-300">{saveNote}</p>}
+      {subtitleError && <p className="text-xs text-amber-300">{subtitleError}</p>}
+
+      {/* Subtitles, audio, quality, chapters, next episode */}
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        <label className="flex items-center gap-2 text-white/60">
+          Subtitles
+          <select
+            data-testid="subtitle-select"
+            value={subtitle}
+            onChange={(e) => choose({ subtitle: e.target.value })}
+            className="rounded-full bg-surface px-3 py-1.5 text-white ring-1 ring-white/10"
+          >
+            <option value="off">Off</option>
+            {subtitles.map((t) => (
+              <option key={t.id} value={t.id}>
+                {languageName(t.language)}
+                {t.title && t.title !== t.language ? ` (${t.title})` : ""}
+                {t.kind === "external" ? " · file" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        {audioTracks.length > 1 && (
+          <label className="flex items-center gap-2 text-white/60">
+            Audio
+            <select
+              data-testid="audio-select"
+              value={audio}
+              onChange={(e) => pickAudio(Number(e.target.value))}
+              className="rounded-full bg-surface px-3 py-1.5 text-white ring-1 ring-white/10"
+            >
+              {audioTracks.map((t) => (
+                <option key={t.index} value={t.index}>
+                  {languageName(t.language)}
+                  {t.title ? ` (${t.title})` : ""}
+                  {t.channels && t.channels > 2 ? ` · ${t.channels}ch` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {mode === "hls" && (
+          <label className="flex items-center gap-2 text-white/60">
+            Quality
+            <select
+              data-testid="quality-select"
+              value={quality}
+              onChange={(e) => setQuality(e.target.value as Quality)}
+              className="rounded-full bg-surface px-3 py-1.5 text-white ring-1 ring-white/10"
+            >
+              {(Object.keys(QUALITY_LABELS) as Quality[]).map((q) => (
+                <option key={q} value={q}>
+                  {QUALITY_LABELS[q]}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {nextItem && onPlayNext && (
+          <button
+            type="button"
+            onClick={onPlayNext}
+            className="ml-auto flex items-center gap-2 rounded-full bg-surface px-4 py-1.5 text-white ring-1 ring-white/10 hover:bg-surface-strong"
+          >
+            <SkipForward size={14} /> Next episode
+          </button>
+        )}
+      </div>
+      {chapters.length > 1 && (
+        <details className="rounded-2xl bg-surface p-3 text-sm ring-1 ring-white/10">
+          <summary className="flex cursor-pointer items-center gap-2 text-white/70">
+            <ListVideo size={14} /> Chapters ({chapters.length})
+          </summary>
+          <ol className="mt-2 grid gap-1 sm:grid-cols-2">
+            {chapters.map((chapter, index) => (
+              <li key={`${chapter.start}-${index}`}>
+                <button
+                  type="button"
+                  onClick={() => seekTo(chapter.start)}
+                  className="w-full rounded-lg px-2 py-1 text-left text-white/80 hover:bg-white/10"
+                >
+                  <span className="mr-2 font-mono text-xs text-white/40">{formatDuration(chapter.start)}</span>
+                  {chapter.title}
+                </button>
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
     </section>
   );
 }

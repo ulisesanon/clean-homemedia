@@ -19,28 +19,38 @@ All three run together with `docker compose up --build`.
 
 ## Status
 
-**Slice 1 built.** The three services start, the backend answers its health
-check at <http://localhost:8000/health>, the **Scan Media** button indexes the
-videos in the media folder (length, picture size, codecs) into the PostgreSQL
-catalog, and each video plays in a dark, tvOS-inspired web player, either
-directly (with seeking) or converted by FFmpeg to HLS. The player remembers
-where you stopped and resumes there.
+What it does now:
 
-**Slice 2 (Live TV) built.** Point the server at your channel playlist (M3U)
-and programme guide (XMLTV), press **Refresh Guide**, and the **Live TV**
-section lists your channels with what's on now and next; picking one plays it
-(the backend relays the stream). Setup: [livetv/README.md](livetv/README.md).
-The Sonarr part of Slice 2 isn't built yet.
+- **Library that keeps itself up to date.** Put videos in the media folder and
+  they appear by themselves (no Scan button). Movies and TV shows are told
+  apart from their file names; shows are grouped into seasons and episodes.
+- **Posters and details** (description, year, genres, cast, rating, age
+  rating, trailer) from TMDB, with a free TMDB key.
+- **Search** for anything: titles in your library, and titles you don't have
+  yet with a **Request title** button that sends them to Radarr (movies) or
+  Sonarr (shows) to download. They show up in the library when they arrive.
+- **Watching:** original file or converted copy, resume where you stopped,
+  subtitles (inside the file or next to it), audio language, quality for slow
+  connections, chapters, Skip intro, next episode with a countdown, AirPlay
+  in Safari. Continue Watching and Recently Added on the home page; mark
+  watched/unwatched, hide, sort and filter by genre; "Pick something for me"
+  and "More like this".
+- **Everyone has their own profile** (sign-in, own progress), with kids'
+  profiles that only see titles rated for their age.
+- **Live TV** from your own channel playlist (M3U) and guide (XMLTV).
+- **Watch Party:** watch together in step, with a 6-letter invite code.
+- **Phones and tablets:** works in their browser and can be installed like an
+  app ("Add to Home Screen"). On the Razer it can use the NVIDIA graphics card
+  for conversions: see [docs/INSTALL-RAZER.md](docs/INSTALL-RAZER.md).
 
-**Watch Party backend built** (no web page for it yet). Start a room for a
-video, share its 6-character invite code, and everyone connected stays in
-step: play, pause and seek are saved in PostgreSQL and pushed to the whole
-room instantly over a WebSocket (`/api/watchparty/...`).
+Not built yet: Chromecast, native phone/TV apps, Infuse handoff, and
+automatic quality switching while playing (you pick the quality).
 
 The full build order is in [CLAUDE.md](CLAUDE.md).
 
 ## Docs
 
 - [Installation guide](docs/INSTALL.md)
+- [Installing on the Razer](docs/INSTALL-RAZER.md)
 - [Workflow guide](docs/workflow-guide.md)
 - [Troubleshooting](docs/troubleshooting.md)

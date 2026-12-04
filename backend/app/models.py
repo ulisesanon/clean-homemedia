@@ -12,6 +12,9 @@ Tables:
   (where it is, playing or paused), so everyone in the room stays in step.
 - "watch_party_members": who is in each room. Both are managed by
   watchparty.py (/api/watchparty/...).
+- "users" and "user_sessions": the people who can sign in, and their
+  sign-ins (auth.py). "hidden_items": videos a person chose to hide.
+- "media_requests": titles someone asked to be downloaded (media_requests.py).
 
 All timestamps are stored with their time zone, and the server always writes
 them in UTC.
@@ -19,7 +22,16 @@ them in UTC.
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -59,20 +71,62 @@ class MediaItem(Base):
     # When this file was last checked by the scanner.
     last_scanned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
+    # The file's last-changed time when it was last read. If it and the size
+    # are unchanged, the automatic scanner skips the file (no ffprobe needed).
+    file_mtime: Mapped[float | None]
+    # When the file first appeared in the library ("Recently added").
+    added_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+
+    # Worked out from the file name and folders (see naming.py):
+    # "movie" or "episode", and for episodes the show, season and episode.
+    media_type: Mapped[str] = mapped_column(String(16), default="movie", server_default="movie")
+    show_title: Mapped[str | None] = mapped_column(String(512), index=True)
+    season_number: Mapped[int | None]
+    episode_number: Mapped[int | None]
+    year: Mapped[int | None]
+
+    # Read from the file by ffprobe: chapters [{title, start, end}], and the
+    # subtitle and audio tracks [{index, language, title, ...}].
+    chapters: Mapped[list | None] = mapped_column(JSON)
+    subtitle_tracks: Mapped[list | None] = mapped_column(JSON)
+    audio_tracks: Mapped[list | None] = mapped_column(JSON)
+
+    # Details from TMDB (themoviedb.org), if a TMDB key is set (metadata.py).
+    # For an episode, most of these describe its show.
+    tmdb_id: Mapped[int | None] = mapped_column(index=True)
+    tmdb_type: Mapped[str | None] = mapped_column(String(8))  # "movie" or "tv"
+    metadata_title: Mapped[str | None] = mapped_column(String(512))
+    episode_title: Mapped[str | None] = mapped_column(String(512))
+    overview: Mapped[str | None] = mapped_column(Text)
+    poster_path: Mapped[str | None] = mapped_column(String(255))
+    backdrop_path: Mapped[str | None] = mapped_column(String(255))
+    genres: Mapped[list | None] = mapped_column(JSON)
+    cast_names: Mapped[list | None] = mapped_column(JSON)
+    rating: Mapped[float | None]  # TMDB's average score, 0 to 10
+    certification: Mapped[str | None] = mapped_column(String(16))  # e.g. "PG-13", "TV-MA"
+    trailer_key: Mapped[str | None] = mapped_column(String(64))  # a YouTube video id
+    # "matched", "not_found" or "error", and when it was last tried.
+    metadata_status: Mapped[str | None] = mapped_column(String(16))
+    metadata_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
 
 class WatchProgress(Base):
-    """Where playback stopped in one video (one row per video)."""
+    """Where one person stopped in one video (one row per person per video)."""
 
     __tablename__ = "watch_progress"
+    __table_args__ = (
+        # At most one progress row per person per video.
+        Index("uq_watch_progress_user_media", "user_id", "media_id", unique=True),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
 
-    # Which video this is about. "unique" = at most one progress row per
-    # video. ondelete="CASCADE" = if the video is removed from the catalog,
-    # its progress row is deleted with it automatically.
-    media_id: Mapped[int] = mapped_column(
-        ForeignKey("media_items.id", ondelete="CASCADE"), unique=True, index=True
-    )
+    # Which video this is about. ondelete="CASCADE" = if the video is removed
+    # from the catalog, its progress rows are deleted with it automatically.
+    media_id: Mapped[int] = mapped_column(ForeignKey("media_items.id", ondelete="CASCADE"), index=True)
+    # Whose progress this is. (Empty only for progress saved before sign-in
+    # existed; it's given to the first account when that's created.)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
 
     # How far in you got, in seconds.
     position_seconds: Mapped[float]
@@ -187,3 +241,68 @@ class WatchPartyMember(Base):
     # When this person was last heard from (server clock, UTC). Used to tell
     # who is still around.
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class User(Base):
+    """Someone who can sign in (see auth.py)."""
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # Stored in lower case, so "Ana" and "ana" are the same account.
+    username: Mapped[str] = mapped_column(String(50), unique=True, index=True)
+    display_name: Mapped[str] = mapped_column(String(50))
+    # Never the password itself: a scrypt "hash" that can check a password
+    # but can't be turned back into it.
+    password_hash: Mapped[str] = mapped_column(String(255))
+    is_admin: Mapped[bool] = mapped_column(default=False)
+    # Kids' lock: a kid only sees titles rated at or below max_rating_level
+    # (1 = little kids, 2 = PG, 3 = PG-13 / TV-14, 4 = everything). Titles
+    # without a known rating are hidden from kids.
+    is_kid: Mapped[bool] = mapped_column(default=False)
+    max_rating_level: Mapped[int] = mapped_column(default=4)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class UserSession(Base):
+    """One signed-in browser. The browser keeps a random token in a cookie;
+    only a hash of it is stored here, so a copy of the database can't be used
+    to sign in."""
+
+    __tablename__ = "user_sessions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class HiddenItem(Base):
+    """A video one person chose to hide from their library."""
+
+    __tablename__ = "hidden_items"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    media_id: Mapped[int] = mapped_column(ForeignKey("media_items.id", ondelete="CASCADE"), primary_key=True)
+
+
+class MediaRequest(Base):
+    """A movie or show someone asked for (see requests.py)."""
+
+    __tablename__ = "media_requests"
+    __table_args__ = (UniqueConstraint("tmdb_id", "media_type", name="uq_media_request_title"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tmdb_id: Mapped[int]
+    media_type: Mapped[str] = mapped_column(String(8))  # "movie" or "tv"
+    title: Mapped[str] = mapped_column(String(512))
+    year: Mapped[int | None]
+    poster_path: Mapped[str | None] = mapped_column(String(255))
+    # "sent" (handed to Radarr/Sonarr), "pending" (no downloader connected
+    # yet), "failed" (see detail), or "available" (it's in the library now).
+    status: Mapped[str] = mapped_column(String(16))
+    detail: Mapped[str | None] = mapped_column(Text)
+    requested_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

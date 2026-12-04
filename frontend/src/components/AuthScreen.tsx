@@ -1,0 +1,71 @@
+"use client";
+
+// The sign-in screen. On the very first start (no accounts yet) it asks for
+// the first account instead, which becomes the administrator.
+
+import { LogIn, UserPlus } from "lucide-react";
+import { type FormEvent, useState } from "react";
+import { setupFirstAccount, signIn, type User } from "@/lib/api";
+
+type Props = { needsSetup: boolean; onSignedIn: (user: User) => void };
+
+export function AuthScreen({ needsSetup, onSignedIn }: Props) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const { user } = needsSetup
+        ? await setupFirstAccount(username, password, displayName || username)
+        : await signIn(username, password);
+      onSignedIn(user);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const field = "w-full rounded-xl bg-white/5 px-4 py-3 text-white ring-1 ring-white/10 outline-none focus:ring-2 focus:ring-accent";
+  return (
+    <main className="flex min-h-screen items-center justify-center px-4">
+      <form onSubmit={submit} className="w-full max-w-sm space-y-4 rounded-3xl bg-surface p-8 ring-1 ring-white/10" aria-label={needsSetup ? "Create the first account" : "Sign in"}>
+        <h1 className="text-3xl font-bold tracking-tight text-white">Media Server</h1>
+        <p className="text-sm text-white/60">
+          {needsSetup
+            ? "Welcome! Create the first account. It becomes the administrator, who can add everyone else (including kids' profiles)."
+            : "Sign in to watch."}
+        </p>
+        <input className={field} placeholder="Username" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required />
+        {needsSetup && (
+          <input className={field} placeholder="Your name (shown to others)" value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
+        )}
+        <input
+          className={field}
+          type="password"
+          placeholder={needsSetup ? "Password (at least 8 characters)" : "Password"}
+          autoComplete={needsSetup ? "new-password" : "current-password"}
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          required
+          minLength={needsSetup ? 8 : 1}
+        />
+        {error && (
+          <p role="alert" data-testid="auth-error" className="text-sm text-rose-300">
+            {error}
+          </p>
+        )}
+        <button type="submit" disabled={busy} className="flex w-full items-center justify-center gap-2 rounded-full bg-white py-3 font-semibold text-black disabled:opacity-50">
+          {needsSetup ? <UserPlus size={18} /> : <LogIn size={18} />}
+          {busy ? "One moment…" : needsSetup ? "Create account" : "Sign in"}
+        </button>
+      </form>
+    </main>
+  );
+}

@@ -2,6 +2,12 @@ import type { NextConfig } from "next";
 
 // Next.js settings.
 const nextConfig: NextConfig = {
+  // The development server only serves its live-reload files to pages opened
+  // at "localhost" unless other names are allowed (PUBLIC_HOSTNAMES in .env).
+  allowedDevOrigins: (process.env.PUBLIC_HOSTNAMES ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean),
   // Security headers on every page:
   //  - frame-ancestors 'none' / X-Frame-Options DENY: no other website may
   //    show this page inside a frame. Otherwise a hostile page could lay

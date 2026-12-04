@@ -1,11 +1,19 @@
 """The media scanner ("indexer").
 
+It runs by itself (see library.py): when files in the media folder change,
+and on a timer as a fallback. Nobody needs to press anything.
+
 How the pieces fit together:
 1. The scanner walks through the media folder (MEDIA_DIR, "/media" in the
    container) looking for video files.
-2. For each one it runs ffprobe, a tool that comes with FFmpeg. ffprobe
-   opens the file and reports what's inside: how long it is, its picture
-   size, and how its video and sound are encoded ("codecs").
+2. For each new or changed file it runs ffprobe, a tool that comes with
+   FFmpeg. ffprobe opens the file and reports what's inside: how long it is,
+   its picture size, how its video and sound are encoded ("codecs"), its
+   chapters, and its subtitle and audio tracks. Files whose size and
+   last-changed time haven't changed since last time are skipped, so the
+   regular re-checks cost almost nothing.
+   The file name and folders say whether it's a movie or a TV episode
+   (naming.py). Subtitle files next to a video ("Movie.en.srt") are found too.
 3. Those facts are saved as one row per file in the PostgreSQL catalog
    (see models.py). A file that was scanned before gets its row updated,
    so scanning again never creates duplicates.
@@ -27,11 +35,17 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import MediaItem
+from app.naming import parse_path
 
 MEDIA_DIR = os.environ.get("MEDIA_DIR", "/media")
 
 # File types treated as videos. Anything else is ignored.
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".m4v", ".webm"}
+# Subtitle files that can sit next to a video ("Movie.srt", "Movie.en.vtt").
+SUBTITLE_EXTENSIONS = {".srt", ".vtt"}
+# Subtitle formats that are text, so they can be turned into WebVTT for the
+# browser. Picture-based ones (Blu-ray PGS, DVD) can't.
+TEXT_SUBTITLE_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
 
 # Longest time ffprobe may spend on one file. A damaged file can make it hang;
 # after this many seconds we give up on that file and move on.
@@ -97,11 +111,15 @@ def run_ffprobe(path: Path) -> dict:
             # links) can't make ffprobe fetch addresses on the internet or
             # your network. FFmpeg already limits this by default; this makes
             # it explicit and a bit stricter (from a Greptile security review).
-            "-protocol_whitelist", "file",
-            "-v", "quiet",
-            "-print_format", "json",
+            "-protocol_whitelist",
+            "file",
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
             "-show_format",
             "-show_streams",
+            "-show_chapters",
             str(path),
         ],
         capture_output=True,
@@ -144,11 +162,7 @@ def parse_probe(probe: dict) -> dict:
     # Use the first video track and the first audio track. Cover art inside
     # a file shows up as a "video" track too, so it's left out.
     video = next(
-        (
-            s for s in streams
-            if s.get("codec_type") == "video"
-            and not (s.get("disposition") or {}).get("attached_pic")
-        ),
+        (s for s in streams if s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic")),
         None,
     )
     audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
@@ -168,7 +182,88 @@ def parse_probe(probe: dict) -> dict:
         "audio_codec": (audio or {}).get("codec_name") or None,
         "width": _to_int(video.get("width")),
         "height": _to_int(video.get("height")),
+        "chapters": _chapters(probe.get("chapters") or []),
+        "audio_tracks": _tracks(streams, "audio"),
+        "embedded_subtitles": _tracks(streams, "subtitle"),
     }
+
+
+def _tags(stream: dict) -> dict:
+    return {str(k).lower(): v for k, v in (stream.get("tags") or {}).items()}
+
+
+def _tracks(streams: list, kind: str) -> list[dict]:
+    """The audio or subtitle tracks, numbered in order (the 2nd audio track is 1).
+
+    That number is what FFmpeg calls "a:1" / "s:1", used to pick a track.
+    """
+    found = []
+    for stream in (s for s in streams if s.get("codec_type") == kind):
+        tags = _tags(stream)
+        codec = stream.get("codec_name") or None
+        track = {
+            "index": len(found),
+            # "und" = undetermined: treat it as unknown.
+            "language": tags.get("language") if tags.get("language") not in (None, "", "und") else None,
+            "title": (tags.get("title") or None),
+            "codec": codec,
+            "default": bool((stream.get("disposition") or {}).get("default")),
+        }
+        if kind == "audio":
+            track["channels"] = _to_int(stream.get("channels"))
+        else:
+            track["supported"] = codec in TEXT_SUBTITLE_CODECS
+        found.append(track)
+    return found
+
+
+def _chapters(chapters: list) -> list[dict]:
+    result = []
+    for chapter in chapters:
+        start, end = _to_float(chapter.get("start_time")), _to_float(chapter.get("end_time"))
+        if start is None:
+            continue
+        title = (_tags(chapter).get("title") or "").strip() or f"Chapter {len(result) + 1}"
+        result.append({"title": title[:200], "start": start, "end": end})
+    return result
+
+
+def sidecar_subtitles(video: Path) -> list[dict]:
+    """Subtitle files next to a video: "Movie.srt", "Movie.en.srt", "Movie.English.forced.vtt".
+
+    Returned with their path inside the media folder, so the subtitle
+    endpoint can serve them (after checking the path again).
+    """
+    found = []
+    try:
+        siblings = sorted(video.parent.iterdir())
+    except OSError:
+        return found
+    stem = video.stem
+    for path in siblings:
+        if path.suffix.lower() not in SUBTITLE_EXTENSIONS or not path.name.startswith(stem):
+            continue
+        middle = path.name[len(stem) : -len(path.suffix)]
+        if middle and not middle.startswith("."):
+            continue  # "Movie 2.srt" belongs to another video
+        labels = [part for part in middle.split(".") if part]
+        found.append(
+            {
+                "file": path.name,
+                "language": labels[0] if labels else None,
+                "title": " ".join(labels) or None,
+                "codec": path.suffix.lower().lstrip("."),
+                "supported": True,
+            }
+        )
+    return found
+
+
+def subtitle_list(embedded: list[dict], sidecars: list[dict]) -> list[dict]:
+    """One list of subtitles: "e<n>" = inside the file, "x<n>" = a file next to it."""
+    return [{**track, "id": f"e{track['index']}", "kind": "embedded"} for track in embedded] + [
+        {**track, "id": f"x{n}", "kind": "external", "index": n} for n, track in enumerate(sidecars)
+    ]
 
 
 def title_from_filename(path: Path) -> str:
@@ -182,10 +277,19 @@ def scan_media(db: Session) -> dict:
 
     Each file is handled on its own: if one is damaged, it's listed under
     "errors" and counted as "skipped", and the scan carries on with the rest.
+    "unchanged" counts files skipped because they're the same as last time;
     "removed" counts catalog entries whose file is gone from the folder.
     """
     media_root = Path(MEDIA_DIR).resolve()
-    summary = {"files_found": 0, "added": 0, "updated": 0, "skipped": 0, "removed": 0, "errors": []}
+    summary = {
+        "files_found": 0,
+        "added": 0,
+        "updated": 0,
+        "unchanged": 0,
+        "skipped": 0,
+        "removed": 0,
+        "errors": [],
+    }
 
     if not media_root.is_dir():
         summary["errors"].append({"file": str(media_root), "error": "media folder not found"})
@@ -196,6 +300,7 @@ def scan_media(db: Session) -> dict:
     for folder in unreadable_folders:
         summary["errors"].append({"file": folder, "error": "couldn't open this folder"})
 
+    known = {item.file_path: item for item in db.scalars(select(MediaItem))}
     for path in files:
         relative_path = str(path.relative_to(media_root))
         if safe_text(relative_path) != relative_path:
@@ -207,26 +312,7 @@ def scan_media(db: Session) -> dict:
             )
             continue
         try:
-            facts = parse_probe(run_ffprobe(path))
-            values = {
-                "title": title_from_filename(path),
-                "file_size_bytes": path.stat().st_size,
-                "last_scanned_at": datetime.now(UTC),
-                **facts,
-            }
-
-            # A "savepoint" lets us undo just this one file's changes if
-            # saving it fails, without losing the files saved before it.
-            with db.begin_nested():
-                item = db.scalar(select(MediaItem).where(MediaItem.file_path == relative_path))
-                is_new = item is None
-                if is_new:
-                    db.add(MediaItem(file_path=relative_path, **values))
-                else:
-                    for key, value in values.items():
-                        setattr(item, key, value)
-            # Only counted once the row was saved without problems.
-            summary["added" if is_new else "updated"] += 1
+            _scan_one(db, path, relative_path, known.get(relative_path), summary)
         except subprocess.TimeoutExpired:
             summary["skipped"] += 1
             summary["errors"].append(
@@ -250,6 +336,62 @@ def scan_media(db: Session) -> dict:
 
     db.commit()
     return summary
+
+
+def _scan_one(db: Session, path: Path, relative_path: str, item: MediaItem | None, summary: dict) -> None:
+    """Add or update one file's catalog entry (ffprobe only if it's new or changed)."""
+    stat = path.stat()
+    now = datetime.now(UTC)
+    name = parse_path(relative_path)
+    names = {
+        "title": name.title,
+        "media_type": name.media_type,
+        "show_title": name.show_title,
+        "season_number": name.season_number,
+        "episode_number": name.episode_number,
+        "year": name.year,
+    }
+    sidecars = sidecar_subtitles(path)
+    unchanged = (
+        item is not None
+        and item.file_size_bytes == stat.st_size
+        and item.file_mtime == stat.st_mtime
+        and item.audio_tracks is not None  # read by this version of the scanner
+    )
+    if unchanged:
+        # Only the cheap parts can have changed: the name rules, and subtitle
+        # files next to it. Embedded subtitles stay as they were. If nothing
+        # differs, the database isn't touched at all, so re-checking a big
+        # library every few minutes costs almost nothing.
+        embedded = [t for t in item.subtitle_tracks or [] if t.get("kind") == "embedded"]
+        embedded = [{k: v for k, v in t.items() if k not in ("id", "kind")} for t in embedded]
+        values = {**names, "subtitle_tracks": subtitle_list(embedded, sidecars)}
+        if all(getattr(item, key) == value for key, value in values.items()):
+            summary["unchanged"] += 1
+            return
+    # A "savepoint" lets us undo just this one file's changes if saving it
+    # fails, without losing the files saved before it.
+    with db.begin_nested():
+        if unchanged:
+            values["last_scanned_at"] = now
+        else:
+            facts = parse_probe(run_ffprobe(path))
+            embedded = facts.pop("embedded_subtitles")
+            values = {
+                **names,
+                **facts,
+                "subtitle_tracks": subtitle_list(embedded, sidecars),
+                "file_size_bytes": stat.st_size,
+                "file_mtime": stat.st_mtime,
+                "last_scanned_at": now,
+            }
+        if item is None:
+            db.add(MediaItem(file_path=relative_path, added_at=now, **values))
+        else:
+            for key, value in values.items():
+                setattr(item, key, value)
+    # Only counted once the row was saved without problems.
+    summary["added" if item is None else "unchanged" if unchanged else "updated"] += 1
 
 
 def remove_missing_files(db: Session, files: list[Path], media_root: Path, summary: dict) -> None:
