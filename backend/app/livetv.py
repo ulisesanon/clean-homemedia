@@ -722,9 +722,28 @@ class OpenStream:
 # The relay only fetches addresses it handed out itself, for that channel,
 # for RELAY_TOKEN_SECONDS. And it refuses any that point into a private
 # network (your home network, this server, cloud metadata addresses), so a
-# provider's playlist can't use the server to reach other machines. The one
-# exception: the host of the channel's own address, which you chose (e.g. a
-# TV tuner box on your network).
+# provider's playlist can't use the server to reach other machines.
+#
+# Which hosts may be private (e.g. a TV tuner box on your network): only ones
+# you chose yourself. That's a channel's own host when the playlist is your
+# own local file (a remote provider's playlist chooses its channel hosts, so
+# those get the full check too, found by a Greptile security review), plus
+# any host listed in LIVE_TV_TRUSTED_HOSTS (for a remote playlist whose
+# channels are on a tuner at home, e.g. "192.168.1.20,hdhomerun.local").
+LIVE_TV_TRUSTED_HOSTS = {h.strip().lower() for h in os.environ.get("LIVE_TV_TRUSTED_HOSTS", "").split(",") if h.strip()}
+
+
+def playlist_is_local() -> bool:
+    """True when the channel list is your own file (a path or file://), not a provider's web address."""
+    return urlsplit(LIVE_TV_M3U_URL).scheme.lower() in ("", "file")
+
+
+def trusted_channel_host(stream_url: str) -> str | None:
+    """The channel's host if you chose it yourself (see above), else None (fully checked)."""
+    host = (urlsplit(stream_url).hostname or "").lower()
+    return host if host and playlist_is_local() else None
+
+
 RELAY_TOKEN_SECONDS = 10 * 60
 RELAY_MAX_TOKENS = 50_000
 _relay_tokens: dict[str, tuple[int, str, str | None, float]] = {}  # token -> (channel, address, channel host, expiry)
@@ -818,8 +837,8 @@ async def _send_relayed(
         target = httpx.URL(address)
         if target.scheme not in ("http", "https"):
             raise LiveTvError(502, "The channel's playlist points at an address the relay doesn't support.")
-        host = target.host
-        if channel_host and host == channel_host:
+        host = target.host.lower()
+        if (channel_host and host == channel_host) or host in LIVE_TV_TRUSTED_HOSTS:
             request = client.build_request("GET", target, headers=headers)
         else:
             port = target.port or (443 if target.scheme == "https" else 80)
@@ -842,7 +861,7 @@ async def _send_relayed(
 
 
 async def open_stream(
-    stream_url: str, channel_id: int, channel_host: str | None, relayed: bool = False, range_header: str | None = None
+    stream_url: str, channel_id: int, channel_host: str | None, range_header: str | None = None
 ) -> OpenStream:
     """Connect to a channel's stream and get it ready to relay to the browser.
 
@@ -852,8 +871,10 @@ async def open_stream(
     apply. For HLS channels the playlist's addresses become relay tokens too
     (see _rewrite_hls_playlist), so no provider address reaches the browser.
 
-    relayed=True: an address taken from a provider's playlist (via a token);
-    private-network destinations are refused, on every hop (_send_relayed).
+    Every fetch (the channel's own address, and addresses from its playlist
+    via relay tokens) goes through _send_relayed: private-network
+    destinations are refused on every hop, unless the host is one you chose
+    (channel_host, from trusted_channel_host; or LIVE_TV_TRUSTED_HOSTS).
     A byte range the player asks for (range_header) is passed on, and the
     provider's partial answer (206) is passed back.
 
@@ -867,19 +888,15 @@ async def open_stream(
     if urlsplit(stream_url).scheme.lower() not in ("http", "https"):
         raise LiveTvError(502, "This channel's stream address isn't http/https, which the relay doesn't support.")
 
-    # Redirects of relayed addresses are followed by _send_relayed, which checks each hop.
-    client = httpx.AsyncClient(timeout=TIMEOUTS, follow_redirects=not relayed, max_redirects=MAX_RELAY_REDIRECTS)
+    # Redirects are followed by _send_relayed, which checks each hop.
+    client = httpx.AsyncClient(timeout=TIMEOUTS, follow_redirects=False)
     # "identity" = please don't compress: continuous streams are passed on
     # byte for byte, and compressed bytes would reach the player unreadable.
     headers = {"Accept-Encoding": "identity"}
     if range_header and _RANGE.fullmatch(range_header.strip()):
         headers["Range"] = range_header.strip()
     try:
-        if relayed:
-            upstream, final_url = await _send_relayed(client, stream_url, headers, channel_host)
-        else:
-            upstream = await client.send(client.build_request("GET", stream_url, headers=headers), stream=True)
-            final_url = str(upstream.url)
+        upstream, final_url = await _send_relayed(client, stream_url, headers, channel_host)
     except LiveTvError:
         await client.aclose()
         raise

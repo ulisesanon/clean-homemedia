@@ -668,7 +668,7 @@ async def livetv_stream(channel_id: ChannelId, _adult: Adult) -> Response:
     if stream_url is None:
         raise HTTPException(status_code=404, detail="No Live TV channel with that id.")
     try:
-        opened = await livetv.open_stream(stream_url, channel_id, urlsplit(stream_url).hostname)
+        opened = await livetv.open_stream(stream_url, channel_id, livetv.trusted_channel_host(stream_url))
     except livetv.LiveTvError as error:
         livetv.remember_failure(channel_id, error)  # for GET .../last-error
         raise
@@ -695,7 +695,7 @@ async def livetv_relay(
         raise HTTPException(status_code=404, detail="This piece of the channel has expired. Reload the channel.")
     address, channel_host = target
     try:
-        opened = await livetv.open_stream(address, channel_id, channel_host, relayed=True, range_header=range_header)
+        opened = await livetv.open_stream(address, channel_id, channel_host, range_header=range_header)
     except livetv.LiveTvError as error:
         livetv.remember_failure(channel_id, error)
         raise

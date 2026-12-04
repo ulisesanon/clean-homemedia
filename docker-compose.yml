@@ -42,6 +42,10 @@ services:
       # address (http/https), a file:// address, or a file in /livetv or /media.
       LIVE_TV_M3U_URL: ${LIVE_TV_M3U_URL:-}
       LIVE_TV_XMLTV_URL: ${LIVE_TV_XMLTV_URL:-}
+      # Only with a provider's web playlist whose channels are on a tuner box at
+      # home: the tuner's address(es), e.g. "192.168.1.20". (Your own local
+      # playlist file may use home-network addresses without this.)
+      LIVE_TV_TRUSTED_HOSTS: ${LIVE_TV_TRUSTED_HOSTS:-}
       # How often the channel list and guide are refreshed automatically (seconds).
       GUIDE_REFRESH_SECONDS: ${GUIDE_REFRESH_SECONDS:-3600}
       # Watch Party: largest WebSocket message the backend accepts (bytes). The
