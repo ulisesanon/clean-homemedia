@@ -817,9 +817,11 @@ def _hls_info(
 
 # How many segments must exist before playback starts (about 8 seconds), and
 # the longest POST /hls waits for them before answering "still starting" (the
-# player asks again a few seconds later; nothing waits for the whole video).
+# player asks again 3 seconds later). Kept short: each waiting request holds
+# one of the server's ~40 worker threads (found in code review); it's
+# normally ready in 1-2 s.
 HLS_START_SEGMENTS = 2
-HLS_START_WAIT_SECONDS = 45
+HLS_START_WAIT_SECONDS = 8
 
 
 @dataclass
@@ -921,9 +923,19 @@ def _start_job(source: Path, video_dir: Path, fingerprint: dict, media_id: int, 
             "`docker volume rm clean-homemedia_transcode_cache`, then start again.",
         ) from error
     job = _Job(media_id=media_id, profile=profile, version=version, folder=folder, fingerprint=fingerprint)
+    # Recorded before the thread starts, so a job that ends at once still
+    # removes itself (see _run_job). If the thread can't start, the record is
+    # removed again; otherwise later requests would join a job that never
+    # runs (found in code review).
     with _jobs_guard:
         _jobs[(media_id, profile.name)] = job
-    threading.Thread(target=_run_job, args=(job, source), name=f"hls-{media_id}", daemon=True).start()
+    try:
+        threading.Thread(target=_run_job, args=(job, source), name=f"hls-{media_id}", daemon=True).start()
+    except BaseException:
+        with _jobs_guard:
+            _jobs.pop((media_id, profile.name), None)
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
     return job
 
 

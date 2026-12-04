@@ -125,6 +125,9 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
   // nothing is saved over it.
   const hlsConverting = useRef(false);
   const waitingToResume = useRef<number | null>(null);
+  // Safety net while waiting: if the length stops growing (the conversion
+  // ended) and the place still isn't reachable, stop waiting (see stopWaiting).
+  const waitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Overlapping-save guard: one save at a time. Saves requested meanwhile
   // are remembered, one per video (the newest wins for each), and sent
   // right after. One slot per video, so switching videos while a save is in
@@ -244,6 +247,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     resumePending.current = false;
     hlsConverting.current = false;
     waitingToResume.current = null;
+    if (waitTimer.current) clearTimeout(waitTimer.current);
     setError(null);
 
     async function load(video: HTMLVideoElement) {
@@ -290,6 +294,9 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
       }
       loaded.current = false;
       resumePending.current = false;
+      waitingToResume.current = null;
+      if (waitTimer.current) clearTimeout(waitTimer.current);
+      waitTimer.current = null;
       hls?.destroy();
       video.removeAttribute("src");
       video.load();
@@ -376,19 +383,41 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
       setStatus((s) => `${s} Resumed at ${formatDuration(target)}.`);
       return;
     }
-    if (target >= MIN_RESUME_SECONDS && hlsConverting.current) {
-      // Your place isn't converted yet: wait for it (handleDurationChange).
+    // Your place isn't converted yet: wait for it (handleDurationChange).
+    // Not for a place in the file's last few seconds: that's treated like a
+    // finished video (start from the beginning), as when nothing converts.
+    const fullLength = item.duration_seconds;
+    if (target >= MIN_RESUME_SECONDS && hlsConverting.current && (!fullLength || target < fullLength - MIN_RESUME_SECONDS)) {
       resumePending.current = true;
       waitingToResume.current = target;
+      armWaitTimer();
       setStatus(`Getting to where you left off (${formatDuration(target)})… that part is still being converted.`);
       return;
     }
     loaded.current = true;
   };
 
+  // Stop waiting for the saved place: play from here and save again as usual.
+  // Without this, an unreachable place would leave the player waiting, and
+  // saving nothing, for the rest of the session (found in code review).
+  const stopWaiting = () => {
+    if (waitTimer.current) clearTimeout(waitTimer.current);
+    waitTimer.current = null;
+    if (waitingToResume.current === null) return;
+    waitingToResume.current = null;
+    resumePending.current = false;
+    loaded.current = true;
+    setStatus("Couldn't get to where you left off; playing from the start.");
+  };
+  // The length grows every few seconds while converting; 15 s without growth
+  // means the conversion has ended.
+  const armWaitTimer = () => {
+    if (waitTimer.current) clearTimeout(waitTimer.current);
+    waitTimer.current = setTimeout(stopWaiting, 15_000);
+  };
+
   // A converting video's length grows as more is ready. Once your saved place
-  // is ready, jump there. If the whole video is ready and the place is right
-  // at the end, start from the beginning instead (as for a finished video).
+  // is ready, jump there.
   const handleDurationChange = () => {
     const video = videoRef.current;
     const target = waitingToResume.current;
@@ -397,12 +426,12 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     if (!duration) return;
     if (target < duration - MIN_RESUME_SECONDS) {
       waitingToResume.current = null;
+      if (waitTimer.current) clearTimeout(waitTimer.current);
+      waitTimer.current = null;
       video.currentTime = target; // resumePending stays true until "seeked"
       setStatus(`Resumed at ${formatDuration(target)}. The rest is still being converted.`);
-    } else if (item.duration_seconds && duration >= item.duration_seconds - 1) {
-      waitingToResume.current = null;
-      resumePending.current = false;
-      loaded.current = true;
+    } else {
+      armWaitTimer(); // still growing: keep waiting
     }
   };
 
