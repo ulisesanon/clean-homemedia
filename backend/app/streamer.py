@@ -1048,7 +1048,8 @@ def _run_attempts(source: Path, work_dir: Path, profile: Profile) -> subprocess.
             logger.warning("HLS: %s failed, trying the next way: %s", description, result.stderr.strip()[-300:])
             for leftover in work_dir.iterdir():
                 leftover.unlink(missing_ok=True)
-    assert result is not None
+    if result is None:  # no attempt ran (_attempts always returns at least one)
+        raise StreamError(500, "The conversion failed. Details are in the backend logs.")
     return result
 
 
