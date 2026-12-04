@@ -805,23 +805,27 @@ MAX_RELAY_REDIRECTS = 5
 _RANGE = re.compile(r"^bytes=\d*-\d*$", re.ASCII)
 
 
-async def _approved_address(host: str, port: int) -> str:
-    """The address to connect to for a relayed host: one that's on the public internet.
+async def _approved_addresses(host: str, port: int) -> list[str]:
+    """The addresses to connect to for a relayed host, all on the public internet.
 
     Every address the name resolves to must be public, and the connection is
     then made to exactly the address that was checked. Checking a name and
     then connecting by name would let a hostile provider answer "public" for
     the check and "private" a moment later ("DNS rebinding", found by a
     Greptile security review).
+
+    All checked addresses are returned, IPv4 first: Docker containers often
+    have no working IPv6, so a provider listing IPv6 first must still work
+    (the caller tries the next address when one can't be reached).
     """
     try:
         addresses = await anyio.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError as error:
         raise LiveTvError(502, "Couldn't look up the channel's video server.") from error
-    ips = [sockaddr[0] for *_, sockaddr in addresses]
+    ips = list(dict.fromkeys(sockaddr[0] for *_, sockaddr in addresses))  # unique, in order
     if not ips or not all(ipaddress.ip_address(ip).is_global for ip in ips):
         raise LiveTvError(403, "The channel's playlist points at a private network address, which isn't relayed.")
-    return ips[0]
+    return sorted(ips, key=lambda ip: ipaddress.ip_address(ip).version)  # IPv4 (4) before IPv6 (6)
 
 
 async def _send_relayed(
@@ -840,24 +844,40 @@ async def _send_relayed(
         host = target.host.lower()
         if (channel_host and host == channel_host) or host in LIVE_TV_TRUSTED_HOSTS:
             request = client.build_request("GET", target, headers=headers)
+            response = await client.send(request, stream=True)
         else:
             port = target.port or (443 if target.scheme == "https" else 80)
-            ip = await _approved_address(host, port)
-            # Connect to the checked address; keep the name for the Host
-            # header and for checking the HTTPS certificate ("sni_hostname").
-            request = client.build_request(
-                "GET",
-                target.copy_with(host=ip),
-                headers={**headers, "Host": target.netloc.decode("ascii")},
-                extensions={"sni_hostname": host},
-            )
-        response = await client.send(request, stream=True)
+            response = await _send_to_checked(client, target, headers, await _approved_addresses(host, port))
         if not response.is_redirect:
             return response, str(target)
         location = response.headers.get("location", "")
         await response.aclose()
         address = urljoin(str(target), location)
     raise LiveTvError(502, "The channel's server redirected too many times.")
+
+
+async def _send_to_checked(
+    client: httpx.AsyncClient, target: httpx.URL, headers: dict, ips: list[str]
+) -> httpx.Response:
+    """Connect to one of the checked addresses, trying the next if one can't be reached.
+
+    The name is kept for the Host header and for checking the HTTPS
+    certificate ("sni_hostname"). The name is never looked up again here.
+    """
+    last_error: httpx.HTTPError | None = None
+    for ip in ips:
+        request = client.build_request(
+            "GET",
+            target.copy_with(host=ip),
+            headers={**headers, "Host": target.netloc.decode("ascii")},
+            extensions={"sni_hostname": target.host},
+        )
+        try:
+            return await client.send(request, stream=True)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+            last_error = error  # e.g. IPv6 unreachable from the container: try the next address
+    assert last_error is not None  # ips is never empty (see _approved_addresses)
+    raise last_error
 
 
 async def open_stream(
