@@ -880,6 +880,11 @@ def prepare_hls(db: Session, media_id: int, profile: Profile = Profile()) -> dic
     try:
         with _jobs_guard:
             job = _jobs.get((media_id, profile.name))
+        if job is not None and job.fingerprint != fingerprint:
+            # The file was replaced while it's being converted: don't hand out
+            # the old one's playlist. The new version is converted once the
+            # running job ends; the player asks again meanwhile (code review).
+            raise StreamError(409, "This video changed while it was being converted. It'll be ready again soon.")
         if job is None:
             _clean_up(video_dir)
             current = _read_current(video_dir, profile)
@@ -948,7 +953,9 @@ def _wait_for_first_segments(job: _Job) -> None:
             if playlist.read_text(errors="replace").count("#EXTINF") >= HLS_START_SEGMENTS:
                 return
         job.done.wait(0.25)
-    if not job.done.is_set() and not playlist.is_file():
+    # Out of time with fewer segments than needed: not ready yet, even if the
+    # playlist exists (code review). A finished job is ready however short.
+    if not job.done.is_set():
         raise StreamError(409, "Still starting the conversion. It'll be ready in a moment.")
 
 

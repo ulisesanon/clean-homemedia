@@ -85,6 +85,16 @@ const MEDIA_ERRORS: Record<number, string> = {
 
 const finiteOrNull = (n: number) => (Number.isFinite(n) && n > 0 ? n : null);
 
+// How far into the video playback can go right now: its length, or, when the
+// browser reports the length as infinite (Safari, while a video is still
+// converting), the end of what it can seek to. null if it doesn't know.
+function reachableEnd(video: HTMLVideoElement): number | null {
+  const length = finiteOrNull(video.duration);
+  if (length !== null) return length;
+  const ranges = video.seekable;
+  return ranges.length > 0 ? finiteOrNull(ranges.end(ranges.length - 1)) : null;
+}
+
 export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, docked = false, onExpand }: Props) {
   const mediaId = item.id;
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -121,13 +131,14 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
   const resumePending = useRef(false);
   // HLS while the video is still being converted: the saved place may not be
   // converted yet. Then this holds that place until enough exists to jump to
-  // it (see handleDurationChange); meanwhile resumePending stays true, so
-  // nothing is saved over it.
+  // it (see checkResume); meanwhile resumePending stays true, so nothing is
+  // saved over it.
   const hlsConverting = useRef(false);
   const waitingToResume = useRef<number | null>(null);
-  // Safety net while waiting: if the length stops growing (the conversion
-  // ended) and the place still isn't reachable, stop waiting (see stopWaiting).
-  const waitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // While waiting: checked every second, and given up (stopWaiting) if the
+  // converted part stops growing for 15 s (the conversion has ended).
+  const waitTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastReachable = useRef({ end: 0, at: 0 });
   // Overlapping-save guard: one save at a time. Saves requested meanwhile
   // are remembered, one per video (the newest wins for each), and sent
   // right after. One slot per video, so switching videos while a save is in
@@ -247,7 +258,8 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     resumePending.current = false;
     hlsConverting.current = false;
     waitingToResume.current = null;
-    if (waitTimer.current) clearTimeout(waitTimer.current);
+    if (waitTimer.current) clearInterval(waitTimer.current);
+    waitTimer.current = null;
     setError(null);
 
     async function load(video: HTMLVideoElement) {
@@ -295,7 +307,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
       loaded.current = false;
       resumePending.current = false;
       waitingToResume.current = null;
-      if (waitTimer.current) clearTimeout(waitTimer.current);
+      if (waitTimer.current) clearInterval(waitTimer.current);
       waitTimer.current = null;
       hls?.destroy();
       video.removeAttribute("src");
@@ -376,21 +388,25 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
       return;
     }
     const target = resumeAt.current;
-    const duration = finiteOrNull(video.duration);
-    if (target >= MIN_RESUME_SECONDS && (!duration || target < duration - MIN_RESUME_SECONDS)) {
+    const end = reachableEnd(video);
+    // Jump now if the place is reachable, or if the length isn't known and
+    // nothing is converting (the browser sorts it out, as before).
+    if (target >= MIN_RESUME_SECONDS && (end !== null ? target < end - MIN_RESUME_SECONDS : !hlsConverting.current)) {
       resumePending.current = true;
       video.currentTime = target;
       setStatus((s) => `${s} Resumed at ${formatDuration(target)}.`);
       return;
     }
-    // Your place isn't converted yet: wait for it (handleDurationChange).
+    // Your place isn't converted yet: wait for it (checkResume).
     // Not for a place in the file's last few seconds: that's treated like a
     // finished video (start from the beginning), as when nothing converts.
     const fullLength = item.duration_seconds;
     if (target >= MIN_RESUME_SECONDS && hlsConverting.current && (!fullLength || target < fullLength - MIN_RESUME_SECONDS)) {
       resumePending.current = true;
       waitingToResume.current = target;
-      armWaitTimer();
+      lastReachable.current = { end: end ?? 0, at: Date.now() };
+      if (waitTimer.current) clearInterval(waitTimer.current);
+      waitTimer.current = setInterval(checkResume, 1000);
       setStatus(`Getting to where you left off (${formatDuration(target)})… that part is still being converted.`);
       return;
     }
@@ -400,38 +416,33 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
   // Stop waiting for the saved place: play from here and save again as usual.
   // Without this, an unreachable place would leave the player waiting, and
   // saving nothing, for the rest of the session (found in code review).
-  const stopWaiting = () => {
-    if (waitTimer.current) clearTimeout(waitTimer.current);
+  const stopWaiting = (message: string | null) => {
+    if (waitTimer.current) clearInterval(waitTimer.current);
     waitTimer.current = null;
     if (waitingToResume.current === null) return;
     waitingToResume.current = null;
+    if (message === null) return; // jumping to the place (see checkResume)
     resumePending.current = false;
     loaded.current = true;
-    setStatus("Couldn't get to where you left off; playing from the start.");
-  };
-  // The length grows every few seconds while converting; 15 s without growth
-  // means the conversion has ended.
-  const armWaitTimer = () => {
-    if (waitTimer.current) clearTimeout(waitTimer.current);
-    waitTimer.current = setTimeout(stopWaiting, 15_000);
+    setStatus(message);
   };
 
-  // A converting video's length grows as more is ready. Once your saved place
-  // is ready, jump there.
-  const handleDurationChange = () => {
+  // While waiting: once the saved place is converted, jump there. Runs every
+  // second and on "durationchange": Safari may report a growing video's
+  // length as infinite and not announce growth (code review).
+  const checkResume = () => {
     const video = videoRef.current;
     const target = waitingToResume.current;
     if (!video || target === null) return;
-    const duration = finiteOrNull(video.duration);
-    if (!duration) return;
-    if (target < duration - MIN_RESUME_SECONDS) {
-      waitingToResume.current = null;
-      if (waitTimer.current) clearTimeout(waitTimer.current);
-      waitTimer.current = null;
+    const end = reachableEnd(video) ?? 0;
+    if (target < end - MIN_RESUME_SECONDS) {
+      stopWaiting(null);
       video.currentTime = target; // resumePending stays true until "seeked"
       setStatus(`Resumed at ${formatDuration(target)}. The rest is still being converted.`);
-    } else {
-      armWaitTimer(); // still growing: keep waiting
+    } else if (end > lastReachable.current.end) {
+      lastReachable.current = { end, at: Date.now() };
+    } else if (Date.now() - lastReachable.current.at > 15_000) {
+      stopWaiting("Couldn't get to where you left off; playing from the start.");
     }
   };
 
@@ -527,7 +538,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
           x-webkit-airplay="allow"
           onLoadedMetadata={handleLoadedMetadata}
           onSeeked={handleSeeked}
-          onDurationChange={handleDurationChange}
+          onDurationChange={checkResume}
           onTimeUpdate={handleTimeUpdate}
           onPause={saveNow}
           onEnded={handleEnded}
