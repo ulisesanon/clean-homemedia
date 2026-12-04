@@ -529,9 +529,23 @@ def _set_current(video_dir: Path, version: str, fingerprint: dict, profile: Prof
     one; a rename is all-or-nothing, so readers see either the old or the
     new record, never half of one.
     """
+    # Resolve the video directory (following symlinks and ".." segments) so it
+    # can serve as the base that every file written below must stay inside.
+    base_real = os.path.realpath(video_dir)
     temporary = video_dir / f"{profile.record}.tmp"
+    temporary_real = os.path.realpath(temporary)
+    # Guard against path traversal: the temporary file must resolve to a
+    # location within the video directory before it is written.
+    if os.path.commonpath([base_real, temporary_real]) != base_real:
+        raise Exception("Invalid file path")
+    record_path = video_dir / profile.record
+    record_real = os.path.realpath(record_path)
+    # Same check for the final record path, which the temporary file is
+    # renamed onto, so neither the write nor the rename can escape video_dir.
+    if os.path.commonpath([base_real, record_real]) != base_real:
+        raise Exception("Invalid file path")
     temporary.write_text(json.dumps({"version": version, "source": fingerprint}))
-    os.replace(temporary, video_dir / profile.record)
+    os.replace(temporary, record_path)
 
 
 def _current_versions(video_dir: Path) -> set[str]:
