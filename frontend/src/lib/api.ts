@@ -347,7 +347,8 @@ export type LiveTvRefreshSummary = {
   errors: string[];
 };
 
-export const getLiveChannels = () => call<LiveChannelList>("/api/livetv/channels");
+export const getLiveChannels = (signal?: AbortSignal) =>
+  call<LiveChannelList>("/api/livetv/channels", { signal });
 export const refreshLiveTv = () => call<LiveTvRefreshSummary>("/api/livetv/refresh", { method: "POST" });
 export const liveStreamUrl = (channelId: number) => `${apiUrl()}/api/livetv/stream/${channelId}`;
 

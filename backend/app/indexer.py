@@ -199,7 +199,11 @@ def run_ffprobe(path: Path, fd: int | None = None) -> dict:
 
     timer = threading.Timer(FFPROBE_TIMEOUT_SECONDS, stop_for_timeout)
     timer.start()
+    output = b""
+    too_big = False
     try:
+        if process.stdout is None:
+            raise ValueError("ffprobe produced no output")
         # Read at most one byte more than the limit, so memory use stays small
         # however much ffprobe tries to print.
         output = process.stdout.read(FFPROBE_MAX_OUTPUT_BYTES + 1)
@@ -214,7 +218,8 @@ def run_ffprobe(path: Path, fd: int | None = None) -> dict:
         # the finished process so it doesn't linger as a zombie.
         timer.cancel()
         process.kill()  # no-op if it already finished
-        process.stdout.close()
+        if process.stdout is not None:
+            process.stdout.close()
         process.wait()
 
     # Check the problems in order of cause: a timeout or oversized answer also

@@ -143,7 +143,7 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **Hardware transcoding (Linux servers only):** set `TRANSCODE_HW_ACCEL=vaapi` (Intel/AMD, needs `/dev/dri` passed into the backend container) or `nvenc` (NVIDIA, needs the NVIDIA container runtime). Never on a Mac: containers there can't reach the GPU. These two options aren't tested yet.
 
 ### Live TV
-Setup steps are in `livetv/README.md`. The **Refresh Guide** summary on the page always says what went wrong; it's also in `docker compose logs backend` (lines starting `Live TV`).
+Setup steps are in `livetv/README.md`. The channels and guide load by themselves (when the backend starts, then every hour); if they don't appear, the reason is in `docker compose logs backend` (lines starting `Live TV`).
 - **`ModuleNotFoundError: No module named 'httpx'` (backend won't start):** the backend image was built before Live TV was added. Rebuild it: `docker compose up --build`.
 - **"Live TV isn't set up":** `LIVE_TV_M3U_URL` is empty. Add it to `.env` (next to `docker-compose.yml`) and restart the backend with `docker compose up -d backend`. Values in `.env` are only read when a container starts.
 - **"… local files must be inside /livetv, /media":** for safety, a playlist or guide file must be in the project's `livetv/` folder (use `/livetv/name.m3u`) or your media folder (`/media/...`). Paths elsewhere, or with `..` in them, are refused.
@@ -178,7 +178,7 @@ Setup steps are in `livetv/README.md`. The **Refresh Guide** summary on the page
 1. **Validate Compose Config:** `docker compose config`
 2. **Check Service Status & Logs:** `docker compose ps` and `docker compose logs -f`
 3. **Test Backend Health:** `curl -fsS http://localhost:8000/health` should print `{"status":"ok","transcode_hw_accel":"none","media_dir":"/media"}`
-4. **Open Web UI:** Visit `http://localhost:3000`, sign in (or create the first account), and confirm **Backend reachable (ok)** at the top and your test videos under Recently Added, without console errors. Copy a video into the media folder: it appears within seconds without pressing anything.
+4. **Open Web UI:** Visit `http://localhost:3000`, sign in (or create the first account), and confirm the **Library** tab shows your test videos under Recently Added, without console errors. Copy a video into the media folder: it appears within seconds without pressing anything.
    For the `curl` checks below, sign in first (see "Signing In" above) and add `-b cookies.txt` to each command.
 5. **Test Streaming:** `curl -sS -D - -o /dev/null -H 'Range: bytes=0-1023' http://localhost:8000/api/stream/1/direct` should show `206 Partial Content` and `Content-Range: bytes 0-1023/…` (use an id from `GET /api/media`). On the web page, click **Play**, then try **HLS (converted)**.
 6. **Test Watch Progress:** play a video for a while, pause, reload the page: the card should say **Resume from …**. Or by hand: `curl -X PUT -H 'Content-Type: application/json' -d '{"position_seconds": 30}' http://localhost:8000/api/progress/1`, then `curl http://localhost:8000/api/progress/1`.

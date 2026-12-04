@@ -17,14 +17,20 @@
 import type Hls from "hls.js";
 import { AlertTriangle, Info, Radio, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { DOCKED_FRAME, DockedBar } from "@/components/DockedBar";
 import { apiUrl, type LiveChannel, liveStreamProblem, liveStreamUrl } from "@/lib/api";
+import { cn } from "@/lib/utils";
 
 type Props = {
   channel: LiveChannel;
   onClose: () => void;
+  /** Shrunk to the corner while another tab is open (the channel keeps playing). */
+  docked?: boolean;
+  /** Back to the full player (from the corner). */
+  onExpand?: () => void;
 };
 
-export function LivePlayer({ channel, onClose }: Props) {
+export function LivePlayer({ channel, onClose, docked = false, onExpand }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -121,7 +127,10 @@ export function LivePlayer({ channel, onClose }: Props) {
   }, [channelId, isHls]);
 
   return (
-    <section id="live-player" className="space-y-4" aria-label="Live TV player">
+    <section id="live-player" className={docked ? DOCKED_FRAME : "space-y-4"} aria-label="Live TV player">
+      {docked ? (
+        <DockedBar label="Live TV" title={channel.name} onExpand={onExpand} onClose={onClose} />
+      ) : (
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="flex items-center gap-2 text-xs font-semibold tracking-widest text-rose-300 uppercase">
@@ -141,8 +150,9 @@ export function LivePlayer({ channel, onClose }: Props) {
           <X size={16} /> Stop watching
         </button>
       </div>
+      )}
 
-      <div className="overflow-hidden rounded-3xl bg-black shadow-2xl shadow-black/60 ring-1 ring-white/10">
+      <div className={cn("overflow-hidden bg-black", docked ? "rounded-xl" : "rounded-3xl shadow-2xl shadow-black/60 ring-1 ring-white/10")}>
         <video
           ref={videoRef}
           data-testid="live-player"
@@ -152,7 +162,7 @@ export function LivePlayer({ channel, onClose }: Props) {
         />
       </div>
 
-      {status && !error && (
+      {!docked && status && !error && (
         <p data-testid="live-player-status" className="flex items-center gap-2 text-sm text-white/50">
           <Info size={14} /> {status}
         </p>

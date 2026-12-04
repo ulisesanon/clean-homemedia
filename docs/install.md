@@ -87,9 +87,15 @@ Terminal keeps showing messages while the server runs. It's ready when you see
    ```
 
    (Later, add the rest of the household under **People**.)
-3. Your videos appear by themselves: the server notices files in the media
-   folder (and checks again every few minutes). There's no Scan button. If
-   you added nothing to `test-media`, the page says there are no videos yet.
+3. Your videos appear by themselves. There's no Scan button: the server
+   notices new files in the media folder within seconds (and checks the
+   whole folder again every few minutes). To add your test video, copy it
+   into `test-media` (or your own media folder); to make the server check
+   everything again right away, run `docker compose restart backend`. Then
+   open the **Movies** tab (the film-strip icon in the bar at the top; its
+   name shows when you point at it): your video is there. If you added
+   nothing to `test-media`, the page says there are no videos yet and shows
+   sample posters, which are only pictures.
 4. Open a video and press **Play**. It plays in **Direct stream** mode (the
    original file). If it won't play, switch to **HLS (converted)**: the
    server converts the video into a format every browser plays. The first

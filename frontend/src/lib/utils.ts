@@ -17,6 +17,18 @@ export function formatDuration(seconds: number | null | undefined): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
 }
 
+// An error message safe to show. Never a stack trace, and never a secret.
+// Only for error messages: never pass titles or other catalog text through
+// this, or a film called "Secret Window" would be hidden.
+export function plainError(err: unknown): string {
+  if (err instanceof DOMException && err.name === "AbortError") return "";
+  if (err instanceof Error && err.name === "AbortError") return "";
+  const raw = err instanceof Error ? err.message : "Something went wrong.";
+  if (/traceback|stack trace/i.test(raw)) return "Something went wrong. Details are in the server logs.";
+  if (/api[_-]?key|password|secret|token=/i.test(raw)) return "The server sent a response that couldn't be shown.";
+  return raw.length > 280 ? `${raw.slice(0, 277)}…` : raw;
+}
+
 // A friendly name for a picture size: 1920x1080 -> "1080p", 3840x2160 -> "4K".
 export function resolutionLabel(width: number | null, height: number | null): string {
   if (!width || !height) return "Unknown size";

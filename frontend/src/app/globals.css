@@ -2,24 +2,63 @@
    components (like "rounded-2xl" or "text-white/60"). */
 @import "tailwindcss";
 
-/* Colors in one place, tvOS-style: near-black background, soft white text,
-   and a blue accent. */
+/* Living-room dark, taken from the Apple TV screens used as reference:
+   a charcoal field, gray resting rows, and a white pill for the focused item.
+   The page sky behind that furniture shifts with the local time. */
 @theme {
-  --color-canvas: #07080b;
+  --color-canvas: #141416;
+  --color-field: #1c1c1e;
+  --color-row: #3a3a3c;
+  --color-poster: #2c2c2e;
+  --color-line: rgb(255 255 255 / 0.09);
+  /* Panels, cards and player controls. */
   --color-surface: rgb(255 255 255 / 0.06);
   --color-surface-strong: rgb(255 255 255 / 0.12);
   --color-accent: #4da3ff;
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, sans-serif;
 }
 
+@property --sky-top {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #0c1018;
+}
+@property --sky-mid {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #141820;
+}
+@property --sky-bottom {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #1a2230;
+}
+@property --sky-angle {
+  syntax: "<angle>";
+  inherits: true;
+  initial-value: 180deg;
+}
+
 :root {
   color-scheme: dark;
 }
 
+html {
+  min-height: 100%;
+  background: linear-gradient(var(--sky-angle), var(--sky-top) 0%, var(--sky-mid) 48%, var(--sky-bottom) 100%);
+  transition:
+    --sky-top 1.4s linear,
+    --sky-mid 1.4s linear,
+    --sky-bottom 1.4s linear,
+    --sky-angle 1.4s linear;
+}
+
+/* The search box has its own clear button; hide the browser's second one. */
+input[type="search"]::-webkit-search-cancel-button {
+  appearance: none;
+}
+
 body {
-  background:
-    radial-gradient(1200px 600px at 15% -10%, rgb(77 163 255 / 0.14), transparent 60%),
-    radial-gradient(900px 500px at 100% 0%, rgb(160 90 255 / 0.10), transparent 55%),
-    var(--color-canvas);
-  background-attachment: fixed;
+  background: transparent;
+  font-variant-numeric: tabular-nums;
 }
