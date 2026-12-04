@@ -668,11 +668,36 @@ async def livetv_stream(channel_id: ChannelId, _adult: Adult) -> Response:
     if stream_url is None:
         raise HTTPException(status_code=404, detail="No Live TV channel with that id.")
     try:
-        opened = await livetv.open_stream(stream_url)
+        opened = await livetv.open_stream(stream_url, channel_id, urlsplit(stream_url).hostname)
     except livetv.LiveTvError as error:
         livetv.remember_failure(channel_id, error)  # for GET .../last-error
         raise
     livetv.forget_failure(channel_id)
+    return _live_response(opened)
+
+
+@app.get("/api/livetv/stream/{channel_id}/relay/{token}")
+async def livetv_relay(channel_id: ChannelId, token: str, _adult: Adult) -> Response:
+    """One piece of an HLS channel (or a sub-playlist), fetched by the server.
+
+    The token stands for an address from the channel's playlist (see
+    livetv._rewrite_hls_playlist), so provider addresses, which often carry
+    the account's login, never reach the browser. 404 for an unknown or
+    expired token.
+    """
+    target = livetv.relay_target(channel_id, token)
+    if target is None:
+        raise HTTPException(status_code=404, detail="This piece of the channel has expired. Reload the channel.")
+    address, channel_host = target
+    try:
+        opened = await livetv.open_stream(address, channel_id, channel_host, relayed=True)
+    except livetv.LiveTvError as error:
+        livetv.remember_failure(channel_id, error)
+        raise
+    return _live_response(opened)
+
+
+def _live_response(opened: "livetv.OpenStream") -> Response:
     # Live content changes constantly, so it must never be cached. "nosniff":
     # the browser must use the type we send, never guess another one.
     headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}

@@ -58,9 +58,9 @@ export function LivePlayer({ channel, onClose }: Props) {
         const backend = apiUrl();
         const player = new HlsLibrary({
           liveDurationInfinity: true,
-          // The playlist comes from this server, which needs the sign-in
-          // cookie. The video pieces come straight from the provider: no
-          // cookie there (it would also change what the provider must allow).
+          // The playlist and its pieces come from this server (the backend
+          // relays them, so provider addresses and logins never reach the
+          // page), which needs the sign-in cookie. Anything else gets none.
           xhrSetup: (xhr, address) => {
             if (address.startsWith(backend)) xhr.withCredentials = true;
           },

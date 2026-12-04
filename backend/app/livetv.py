@@ -37,9 +37,11 @@ in the refresh summary instead of a crash.
 import contextlib
 import hashlib
 import io
+import ipaddress
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -702,37 +704,96 @@ class OpenStream:
     chunks: AsyncIterator[bytes] | None = None  # a continuous stream
 
 
-def _rewrite_hls_playlist(text: str, base_url: str) -> str:
-    """Make every address in an HLS playlist absolute.
+# HLS playlists are relayed piece by piece: every address in a playlist is
+# replaced by a short-lived token address on this server, and the server
+# fetches the real address when the player asks for the token.
+#
+# Why (found by a Greptile security review): IPTV providers usually put the
+# account's username and password in the channel address (e.g.
+# https://provider/live/john/s3cret/index.m3u8). The playlist's video pieces
+# sit under that same address, so handing the player their real addresses
+# would hand every viewer the account's login. With tokens, the provider's
+# addresses never leave the server.
+#
+# The relay only fetches addresses it handed out itself, for that channel,
+# for RELAY_TOKEN_SECONDS. And it refuses any that point into a private
+# network (your home network, this server, cloud metadata addresses), so a
+# provider's playlist can't use the server to reach other machines. The one
+# exception: the host of the channel's own address, which you chose (e.g. a
+# TV tuner box on your network).
+RELAY_TOKEN_SECONDS = 10 * 60
+RELAY_MAX_TOKENS = 50_000
+_relay_tokens: dict[str, tuple[int, str, str | None, float]] = {}  # token -> (channel, address, channel host, expiry)
 
-    The playlist arrives through the backend, so its relative addresses
-    (like "segment123.ts") would otherwise point at the backend, where they
-    don't exist. Making them absolute lets the player fetch segments straight
-    from the provider. The backend never fetches addresses taken from the
-    playlist itself, so the playlist can't make the server request other
-    places.
-    """
+
+def _relay_address(channel_id: int, address: str, channel_host: str | None) -> str:
+    """A token address on this server standing in for one playlist address."""
+    now = time.monotonic()
+    if len(_relay_tokens) >= RELAY_MAX_TOKENS:
+        for token, (*_, expires) in list(_relay_tokens.items()):
+            if expires < now:
+                del _relay_tokens[token]
+        while len(_relay_tokens) >= RELAY_MAX_TOKENS:  # still full: forget the oldest
+            del _relay_tokens[next(iter(_relay_tokens))]
+    token = secrets.token_urlsafe(18)
+    _relay_tokens[token] = (channel_id, address, channel_host, now + RELAY_TOKEN_SECONDS)
+    return f"/api/livetv/stream/{channel_id}/relay/{token}"
+
+
+def relay_target(channel_id: int, token: str) -> tuple[str, str | None] | None:
+    """The real address behind a token (and the channel's own host), if it's valid for this channel."""
+    found = _relay_tokens.get(token)
+    if found is None or found[0] != channel_id or found[3] < time.monotonic():
+        return None
+    return found[1], found[2]
+
+
+def _rewrite_hls_playlist(text: str, base_url: str, channel_id: int, channel_host: str | None) -> str:
+    """Replace every address in an HLS playlist with a relay token address (see above)."""
+
+    def relayed(address: str) -> str:
+        absolute = urljoin(base_url, address.strip())
+        if urlsplit(absolute).scheme.lower() not in ("http", "https"):
+            return address  # e.g. data: addresses carry no login and need no fetching
+        return _relay_address(channel_id, absolute, channel_host)
+
     lines = []
     for line in text.splitlines():
         stripped = line.strip()
         if stripped and not stripped.startswith("#"):
-            lines.append(urljoin(base_url, stripped))
+            lines.append(relayed(stripped))
         elif 'URI="' in line:
-            lines.append(re.sub(r'URI="([^"]*)"', lambda m: f'URI="{urljoin(base_url, m.group(1))}"', line))
+            lines.append(re.sub(r'URI="([^"]*)"', lambda m: f'URI="{relayed(m.group(1))}"', line))
         else:
             lines.append(line)
     return "\n".join(lines) + "\n"
 
 
-async def open_stream(stream_url: str) -> OpenStream:
+async def _refuse_private_destinations(request: httpx.Request, channel_host: str | None) -> None:
+    """For relayed addresses: refuse hosts in private networks (checked on every redirect too)."""
+    host = request.url.host
+    if channel_host and host == channel_host:
+        return  # the channel's own host, which you configured
+    try:
+        addresses = await anyio.getaddrinfo(host, request.url.port or (443 if request.url.scheme == "https" else 80))
+    except OSError as error:
+        raise LiveTvError(502, "Couldn't look up the channel's video server.") from error
+    for *_, sockaddr in addresses:
+        if not ipaddress.ip_address(sockaddr[0]).is_global:
+            raise LiveTvError(403, "The channel's playlist points at a private network address, which isn't relayed.")
+
+
+async def open_stream(stream_url: str, channel_id: int, channel_host: str | None, relayed: bool = False) -> OpenStream:
     """Connect to a channel's stream and get it ready to relay to the browser.
 
     Why the backend relays streams: the page asks this server, not the
     provider, so the channel's address (which often contains account
     credentials) isn't handed to the page, and the server's own protections
-    apply. For HLS channels only the playlist is relayed: the video pieces it
-    lists are fetched by the player straight from the provider, so those
-    addresses are visible in the browser (see _rewrite_hls_playlist).
+    apply. For HLS channels the playlist's addresses become relay tokens too
+    (see _rewrite_hls_playlist), so no provider address reaches the browser.
+
+    relayed=True: an address taken from a provider's playlist (via a token);
+    private-network destinations are refused (_refuse_private_destinations).
 
     Done safely:
       - Only http/https addresses from your own playlist are fetched.
@@ -744,12 +805,22 @@ async def open_stream(stream_url: str) -> OpenStream:
     if urlsplit(stream_url).scheme.lower() not in ("http", "https"):
         raise LiveTvError(502, "This channel's stream address isn't http/https, which the relay doesn't support.")
 
-    client = httpx.AsyncClient(timeout=TIMEOUTS, follow_redirects=True, max_redirects=5)
+    hooks = {}
+    if relayed:
+
+        async def check(request: httpx.Request) -> None:
+            await _refuse_private_destinations(request, channel_host)
+
+        hooks = {"request": [check]}
+    client = httpx.AsyncClient(timeout=TIMEOUTS, follow_redirects=True, max_redirects=5, event_hooks=hooks)
     # "identity" = please don't compress: continuous streams are passed on
     # byte for byte, and compressed bytes would reach the player unreadable.
     request = client.build_request("GET", stream_url, headers={"Accept-Encoding": "identity"})
     try:
         upstream = await client.send(request, stream=True)
+    except LiveTvError:
+        await client.aclose()
+        raise
     except httpx.TimeoutException as error:
         await client.aclose()
         raise LiveTvError(504, "The channel didn't answer in time; it may be offline.") from error
@@ -772,7 +843,7 @@ async def open_stream(stream_url: str) -> OpenStream:
                     raw.extend(chunk)
                     if len(raw) > MAX_PLAYLIST_BYTES:
                         raise LiveTvError(502, "The channel's HLS playlist is unexpectedly large.")
-            text = _rewrite_hls_playlist(_as_text(bytes(raw)), str(upstream.url))
+            text = _rewrite_hls_playlist(_as_text(bytes(raw)), str(upstream.url), channel_id, channel_host)
             return OpenStream(media_type="application/vnd.apple.mpegurl", body=text.encode())
         except (httpx.TimeoutException, TimeoutError) as error:
             raise LiveTvError(504, "The channel stopped answering.") from error

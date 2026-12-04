@@ -213,7 +213,7 @@ def parse_range(header: str | None, file_size: int) -> ByteRange | None:
         return None  # unknown unit: ignore (RFC 9110 §14.2 "MUST ignore")
     if "," in header or file_size == 0:
         return None  # several ranges, or an empty file: ignore, send it all
-    match = RANGE_HEADER.match("bytes=" + header[len("bytes="):])
+    match = RANGE_HEADER.match("bytes=" + header[len("bytes=") :])
     if not match:
         raise RangeNotSatisfiable
     start_text, end_text = match.groups()
@@ -351,28 +351,48 @@ def _video_options(accel: str, height: int | None = None) -> tuple[list[str], li
         # 4 s. Standard HLS practice; it also keeps segments aligned if more
         # quality levels are added later.
         return [], [
-            "-vf", _scale(height),
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", *limit,
-            "-sc_threshold", "0",
-            "-pix_fmt", "yuv420p",
+            "-vf",
+            _scale(height),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "23",
+            *limit,
+            "-sc_threshold",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
         ]
     if accel == "vaapi":
         # Intel/AMD graphics on Linux. The video is decoded by the processor,
         # then uploaded to the graphics chip for encoding.
         return ["-vaapi_device", VAAPI_DEVICE], [
-            "-vf", _scale(height, ",format=nv12,hwupload"),
-            "-c:v", "h264_vaapi", "-qp", "23", *limit,
+            "-vf",
+            _scale(height, ",format=nv12,hwupload"),
+            "-c:v",
+            "h264_vaapi",
+            "-qp",
+            "23",
+            *limit,
         ]
     if accel == "nvenc":
         # NVIDIA graphics on Linux: decoded by the processor, encoded by the GPU.
         return [], [
-            "-vf", _scale(height),
-            "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23", *limit,
-            "-pix_fmt", "yuv420p",
+            "-vf",
+            _scale(height),
+            "-c:v",
+            "h264_nvenc",
+            "-preset",
+            "p4",
+            "-cq",
+            "23",
+            *limit,
+            "-pix_fmt",
+            "yuv420p",
         ]
-    raise StreamError(
-        500, f'TRANSCODE_HW_ACCEL is "{TRANSCODE_HW_ACCEL}"; it must be "none", "vaapi" or "nvenc".'
-    )
+    raise StreamError(500, f'TRANSCODE_HW_ACCEL is "{TRANSCODE_HW_ACCEL}"; it must be "none", "vaapi" or "nvenc".')
 
 
 def _ffmpeg_command(source: Path, out_dir: Path, profile: Profile = Profile(), accel: str | None = None) -> list[str]:
@@ -383,28 +403,48 @@ def _ffmpeg_command(source: Path, out_dir: Path, profile: Profile = Profile(), a
     """
     input_options, video_options = _video_options(accel or effective_hw_accel(), profile.height)
     return [
-        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "ffmpeg",
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
         *input_options,
         # Only read local files (see the same option in indexer.run_ffprobe).
-        "-protocol_whitelist", "file",
-        "-i", str(source),
+        "-protocol_whitelist",
+        "file",
+        "-i",
+        str(source),
         # Use the first video track and, if there is one, the first audio track.
         # Capital "V" means "video, but not cover art": with a small "v", a
         # file whose cover picture comes first would convert the picture
         # instead of the movie (found by a Greptile review). This matches the
         # scanner, which also skips cover art.
-        "-map", "0:V:0", "-map", f"0:a:{profile.audio}?",
+        "-map",
+        "0:V:0",
+        "-map",
+        f"0:a:{profile.audio}?",
         *video_options,
         # Start a new keyframe every 4 seconds so segments split cleanly.
-        "-force_key_frames", f"expr:gte(t,n_forced*{HLS_SEGMENT_SECONDS})",
+        "-force_key_frames",
+        f"expr:gte(t,n_forced*{HLS_SEGMENT_SECONDS})",
         # Stereo AAC sound, which every browser plays.
-        "-c:a", "aac", "-b:a", "160k", "-ac", "2",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "160k",
+        "-ac",
+        "2",
         # Leave out subtitles for now.
         "-sn",
-        "-f", "hls",
-        "-hls_time", str(HLS_SEGMENT_SECONDS),
-        "-hls_playlist_type", "vod",
-        "-hls_segment_filename", str(out_dir / "seg_%03d.ts"),
+        "-f",
+        "hls",
+        "-hls_time",
+        str(HLS_SEGMENT_SECONDS),
+        "-hls_playlist_type",
+        "vod",
+        "-hls_segment_filename",
+        str(out_dir / "seg_%03d.ts"),
         str(out_dir / "index.m3u8"),
     ]
 
@@ -770,9 +810,10 @@ def _convert(source: Path, video_dir: Path, fingerprint: dict, profile: Profile 
                 504, f"Converting took longer than {HLS_TIMEOUT_SECONDS // 60} minutes and was stopped."
             ) from error
         if result.returncode != 0:
-            # FFmpeg explains what went wrong in its error output; show the end of it.
-            detail = result.stderr.strip()[-500:] or f"exit code {result.returncode}"
-            raise StreamError(500, f"FFmpeg couldn't convert this video: {detail}")
+            # FFmpeg's explanation goes to the backend log only: it contains
+            # internal paths the page has no need for (found by a Greptile review).
+            logger.warning("FFmpeg failed (exit code %s): %s", result.returncode, result.stderr.strip()[-1000:])
+            raise StreamError(500, "FFmpeg couldn't convert this video. Details are in the backend logs.")
         if not (work_dir / "index.m3u8").is_file():
             raise StreamError(500, "FFmpeg finished but made no playlist.")
 
@@ -875,11 +916,20 @@ def subtitle_file(db: Session, media_id: int, track_id: str) -> Path:
     try:
         result = subprocess.run(
             [
-                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-                "-protocol_whitelist", "file",
-                "-i", str(input_path),
+                "ffmpeg",
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-protocol_whitelist",
+                "file",
+                "-i",
+                str(input_path),
                 *selector,
-                "-f", "webvtt", str(temporary),
+                "-f",
+                "webvtt",
+                str(temporary),
             ],
             shell=False,
             capture_output=True,
@@ -889,7 +939,9 @@ def subtitle_file(db: Session, media_id: int, track_id: str) -> Path:
             check=False,
         )
         if result.returncode != 0 or not temporary.is_file():
-            raise StreamError(500, f"Couldn't convert the subtitles: {result.stderr.strip()[-300:]}")
+            # The details go to the backend log only (they contain internal paths).
+            logger.warning("Subtitle conversion failed: %s", result.stderr.strip()[-1000:])
+            raise StreamError(500, "Couldn't convert the subtitles. Details are in the backend logs.")
         os.replace(temporary, cached)  # all at once, so a half-written file is never served
     except subprocess.TimeoutExpired as error:
         raise StreamError(504, "Converting the subtitles took too long.") from error
