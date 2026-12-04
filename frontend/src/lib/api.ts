@@ -90,6 +90,7 @@ export type HlsInfo = {
   playlist_url: string;
   segment_count: number;
   cached: boolean;
+  converting: boolean; // true while the rest is still being converted (watch meanwhile)
   audio_track: number;
   max_height: number | null;
 };

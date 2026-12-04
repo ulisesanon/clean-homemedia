@@ -35,7 +35,7 @@ import threading
 import time
 import uuid
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 # anyio comes with FastAPI/Starlette (no separate install). It reads files
@@ -134,7 +134,9 @@ def get_media_file(db: Session, media_id: int) -> tuple[MediaItem, Path]:
         raise StreamError(404, f"No video with id {media_id} in the catalog.")
     path = resolve_inside(media_root(), item.file_path)
     if not path.is_file():
-        raise StreamError(404, "The video file is missing. Is the drive connected? The library checks again on its own.")
+        raise StreamError(
+            404, "The video file is missing. Is the drive connected? The library checks again on its own."
+        )
     return item, path
 
 
@@ -395,13 +397,97 @@ def _video_options(accel: str, height: int | None = None) -> tuple[list[str], li
     raise StreamError(500, f'TRANSCODE_HW_ACCEL is "{TRANSCODE_HW_ACCEL}"; it must be "none", "vaapi" or "nvenc".')
 
 
-def _ffmpeg_command(source: Path, out_dir: Path, profile: Profile = Profile(), accel: str | None = None) -> list[str]:
+# Pixel formats browsers play in H.264 (8-bit, 4:2:0). 10-bit ("High 10")
+# and 4:2:2/4:4:4 H.264 must be converted.
+_COPYABLE_PIXEL_FORMATS = {"yuv420p", "yuvj420p"}
+PROBE_TIMEOUT_SECONDS = 30
+
+
+def _probe_stream(source: Path, selector: str, entries: str) -> dict:
+    """One track's details from ffprobe, e.g. ("V:0", "codec_name,pix_fmt"); {} if it can't tell."""
+    try:
+        result = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file",
+                "-select_streams",
+                selector,
+                "-show_entries",
+                f"stream={entries}",
+                "-of",
+                "json",
+                str(source),
+            ],
+            shell=False,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=PROBE_TIMEOUT_SECONDS,
+            check=False,
+        )
+        streams = json.loads(result.stdout or "{}").get("streams") or []
+        return streams[0] if streams and isinstance(streams[0], dict) else {}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+
+
+def can_copy_audio(source: Path, profile: Profile = Profile()) -> bool:
+    """True if the chosen sound track can be kept as it is: AAC, mono or stereo.
+
+    Every browser plays that, and converting sound is surprisingly slow
+    (measured: 16 s for a 3-minute film, while copying the picture took 0.3 s).
+    Surround AAC is still converted to stereo, as before.
+    """
+    info = _probe_stream(source, f"a:{profile.audio}", "codec_name,channels")
+    channels = info.get("channels")
+    return info.get("codec_name") == "aac" and isinstance(channels, int) and 1 <= channels <= 2
+
+
+def can_copy_video(source: Path, profile: Profile = Profile()) -> bool:
+    """True if the picture can be kept as it is ("remuxing"), with only the sound converted.
+
+    Most videos are already H.264, which every browser plays. Copying it
+    instead of encoding it again is many times faster and uses almost no
+    processor or graphics card, and the picture stays exactly as it was.
+    Only for the original size: a lower quality needs a real conversion.
+    """
+    if profile.height is not None:
+        return False
+    info = _probe_stream(source, "V:0", "codec_name,pix_fmt")
+    return info.get("codec_name") == "h264" and info.get("pix_fmt") in _COPYABLE_PIXEL_FORMATS
+
+
+def _ffmpeg_command(
+    source: Path,
+    out_dir: Path,
+    profile: Profile = Profile(),
+    accel: str | None = None,
+    copy_video: bool = False,
+    copy_audio: bool = False,
+) -> list[str]:
     """Build the FFmpeg command as a list of separate words.
 
     Passing a list (not one long text line through a shell) means a strange
     file name can never be misread as an extra command.
+
+    copy_video: keep the picture as it is (see can_copy_video). Segments then
+    split at the video's own keyframes, so they're about HLS_SEGMENT_SECONDS
+    long rather than exactly. copy_audio: keep the sound as it is (see
+    can_copy_audio).
     """
-    input_options, video_options = _video_options(accel or effective_hw_accel(), profile.height)
+    # Stereo AAC sound, which every browser plays. "fast" is FFmpeg's quicker
+    # AAC method: several times faster, and still good for stereo at 160k.
+    audio = ["-c:a", "copy"] if copy_audio else ["-c:a", "aac", "-aac_coder", "fast", "-b:a", "160k", "-ac", "2"]
+    if copy_video:
+        input_options, video_options = [], ["-c:v", "copy"]
+        keyframes: list[str] = []
+    else:
+        input_options, video_options = _video_options(accel or effective_hw_accel(), profile.height)
+        # Start a new keyframe every 4 seconds so segments split cleanly.
+        keyframes = ["-force_key_frames", f"expr:gte(t,n_forced*{HLS_SEGMENT_SECONDS})"]
     return [
         "ffmpeg",
         "-nostdin",
@@ -425,24 +511,22 @@ def _ffmpeg_command(source: Path, out_dir: Path, profile: Profile = Profile(), a
         "-map",
         f"0:a:{profile.audio}?",
         *video_options,
-        # Start a new keyframe every 4 seconds so segments split cleanly.
-        "-force_key_frames",
-        f"expr:gte(t,n_forced*{HLS_SEGMENT_SECONDS})",
-        # Stereo AAC sound, which every browser plays.
-        "-c:a",
-        "aac",
-        "-b:a",
-        "160k",
-        "-ac",
-        "2",
+        *keyframes,
+        *audio,
         # Leave out subtitles for now.
         "-sn",
         "-f",
         "hls",
         "-hls_time",
         str(HLS_SEGMENT_SECONDS),
+        # A playlist that grows while converting, so playback can start
+        # right away (it ends with #EXT-X-ENDLIST when done). temp_file: each
+        # segment and playlist update is written under another name first and
+        # then renamed, so a half-written file is never served.
         "-hls_playlist_type",
-        "vod",
+        "event",
+        "-hls_flags",
+        "temp_file",
         "-hls_segment_filename",
         str(out_dir / "seg_%03d.ts"),
         str(out_dir / "index.m3u8"),
@@ -572,7 +656,10 @@ def _clean_up(video_dir: Path) -> None:
     """
     if not video_dir.is_dir():
         return
-    current = _current_versions(video_dir)
+    # Versions being converted right now aren't "current" yet; keep them.
+    current = _current_versions(video_dir) | (
+        _running_versions(int(video_dir.name)) if video_dir.name.isdigit() else set()
+    )
     now = time.time()
     for child in video_dir.iterdir():
         name = child.name
@@ -668,7 +755,7 @@ def _remove_least_recently_used(keep_media_id: int) -> None:
     for _listed_last_used, media_id, folder, size in sorted(videos):  # oldest first
         if total <= TRANSCODE_CACHE_MAX_BYTES:
             break
-        if media_id == keep_media_id:
+        if media_id == keep_media_id or is_converting(media_id):
             continue
         lock = _lock_for(media_id)
         if not lock.acquire(blocking=False):
@@ -696,12 +783,16 @@ def _remove_least_recently_used(keep_media_id: int) -> None:
         )
 
 
-def _hls_info(media_id: int, version: str, cached: bool, profile: Profile = Profile()) -> dict:
+def _hls_info(
+    media_id: int, version: str, cached: bool, profile: Profile = Profile(), converting: bool = False
+) -> dict:
     version_dir = resolve_inside(hls_dir(media_id), version)
     return {
         "media_id": media_id,
         "ready": True,
         "cached": cached,
+        # True while the rest is still being converted (the playlist grows).
+        "converting": converting,
         "version": version,
         "playlist_url": f"/api/stream/{media_id}/hls/{version}/index.m3u8",
         "segment_count": len(list(version_dir.glob("seg_*.ts"))),
@@ -711,135 +802,235 @@ def _hls_info(media_id: int, version: str, cached: bool, profile: Profile = Prof
     }
 
 
-def prepare_hls(db: Session, media_id: int, profile: Profile = Profile()) -> dict:
-    """Make sure HLS files exist for a video, converting it if needed.
+# ---------------------------------------------------------------------------
+# Converting while you watch
+#
+# A conversion runs in the background (a "job"). FFmpeg writes the playlist
+# as it goes (an HLS "EVENT" playlist that grows, then ends), so playback
+# starts as soon as the first segments exist, instead of after the whole
+# video. POST /hls waits only for those first segments.
+#
+# A job converts into its own version folder (see "HLS conversion versions"),
+# which only becomes "current" (used for later requests) once it's complete.
+# While it runs, everyone asking for the same video and choice joins it.
+# ---------------------------------------------------------------------------
 
-    The conversion is written to a temporary folder first and only becomes
-    the current version when FFmpeg finishes successfully, so a half-finished
-    conversion is never served. If the source file has changed since the
-    last conversion, it's converted again into a new version; the old one
-    stays available for anyone still watching it (see "HLS conversion
-    versions" above).
+# How many segments must exist before playback starts (about 8 seconds), and
+# the longest POST /hls waits for them before answering "still starting" (the
+# player asks again a few seconds later; nothing waits for the whole video).
+HLS_START_SEGMENTS = 2
+HLS_START_WAIT_SECONDS = 45
+
+
+@dataclass
+class _Job:
+    media_id: int
+    profile: Profile
+    version: str
+    folder: Path
+    fingerprint: dict
+    done: threading.Event = field(default_factory=threading.Event)
+    error: StreamError | None = None
+
+
+_jobs: dict[tuple[int, str], _Job] = {}
+_jobs_guard = threading.Lock()
+
+
+def _running_versions(media_id: int) -> set[str]:
+    with _jobs_guard:
+        return {job.version for job in _jobs.values() if job.media_id == media_id}
+
+
+def is_converting(media_id: int) -> bool:
+    return bool(_running_versions(media_id))
+
+
+def prepare_hls(db: Session, media_id: int, profile: Profile = Profile()) -> dict:
+    """Make sure HLS files exist for a video, starting a conversion if needed.
+
+    Answers as soon as playback can start: right away for a finished
+    conversion, or once the first segments of a running one exist. A
+    half-finished conversion is never recorded as current (it only becomes
+    current when FFmpeg finishes), and if the source file has changed, it's
+    converted again into a new version; the old one stays available for
+    anyone still watching it (see "HLS conversion versions" above).
     """
     item, source = get_media_file(db, media_id)
     if profile.audio and profile.audio >= len(item.audio_tracks or []):
         raise StreamError(422, "This video doesn't have that audio track.")
     if profile.height is not None and profile.height not in QUALITY_HEIGHTS:
         raise StreamError(422, f"Quality must be one of {sorted(QUALITY_HEIGHTS)} or original.")
-    # Hand the database connection back now. A conversion can take many
-    # minutes, and requests waiting for it would otherwise each keep a
-    # connection from the shared pool; enough of them would block library
-    # reads and progress saves (found by a Greptile review).
+    # Hand the database connection back now: waiting for the first segments
+    # shouldn't keep a connection from the shared pool (found by a Greptile review).
     db.close()
     video_dir = hls_dir(media_id)
     fingerprint = _source_fingerprint(source)
+
+    # This video's lock is only held for a moment here (to look up or start a
+    # job), never for a conversion: requests waiting on conversions used to
+    # tie up the server's worker threads (found by a Greptile review). Tidying
+    # up and the cache size check take the same lock, so a video can't be
+    # handed to a viewer and deleted at the same time.
     lock = _lock_for(media_id)
-
-    # Take this video's lock, but never wait for a conversion.
-    #
-    # Why (context for future changes; found by a Greptile review): waiting for
-    # a conversion kept one of the server's ~40 worker threads busy for the
-    # whole conversion (up to 2 hours). About 40 waiting requests froze the
-    # entire backend: /health, the library and streaming stopped answering.
-    # That was measured: with 45 requests waiting, /health gave no answer for
-    # 10 s. So if someone is converting, the answer is 409 at once and the
-    # player asks again in a few seconds.
-    #
-    # An already-converted video still takes the lock, briefly (only tidying
-    # up or the cache size check can hold it then, for a moment). Marking it as
-    # used while holding the lock means the cache size check can't delete it
-    # while it's being handed to a viewer (also found by a Greptile review).
-    # Reading current.json itself needs no lock (it's replaced in one step).
-    current = _read_current(video_dir, profile)
-    already_converted = bool(current and current.get("source") == fingerprint)
-    got_lock = lock.acquire(timeout=CACHED_LOCK_WAIT_SECONDS) if already_converted else lock.acquire(blocking=False)
-    if not got_lock:
-        raise StreamError(409, "This video is already being converted. It'll be ready soon.")
+    if not lock.acquire(timeout=CACHED_LOCK_WAIT_SECONDS):
+        raise StreamError(409, "This video is busy for a moment. It'll be ready soon.")
     try:
-        # Check again now that the lock is held (it may have been finished,
-        # or removed by the cache size check, just now).
-        _clean_up(video_dir)
-        current = _read_current(video_dir, profile)
-        if current and current.get("source") == fingerprint:
-            _mark_used(video_dir)
-            return _hls_info(media_id, current["version"], cached=True, profile=profile)
-
-        if not _conversion_slots.acquire(blocking=False):
-            raise StreamError(
-                503,
-                f"Already converting {MAX_PARALLEL_CONVERSIONS} videos. "
-                "Try again when one finishes, or use Direct stream.",
-            )
-        try:
-            version = _convert(source, video_dir, fingerprint, profile)
-        except PermissionError as error:
-            # Happens if the cache volume was created by an older version that
-            # ran as another user (the backend now runs as user 1000, "app").
-            raise StreamError(
-                500,
-                "The transcode cache folder isn't writable. Run `docker compose down`, then "
-                "`docker volume rm clean-homemedia_transcode_cache`, then start again.",
-            ) from error
-        finally:
-            _conversion_slots.release()
-
+        with _jobs_guard:
+            job = _jobs.get((media_id, profile.name))
+        if job is None:
+            _clean_up(video_dir)
+            current = _read_current(video_dir, profile)
+            if current and current.get("source") == fingerprint:
+                _mark_used(video_dir)
+                return _hls_info(media_id, current["version"], cached=True, profile=profile)
+            if not _conversion_slots.acquire(blocking=False):
+                raise StreamError(
+                    503,
+                    f"Already converting {MAX_PARALLEL_CONVERSIONS} videos. "
+                    "Try again when one finishes, or use Direct stream.",
+                )
+            try:
+                job = _start_job(source, video_dir, fingerprint, media_id, profile)
+            except BaseException:
+                _conversion_slots.release()
+                raise
         _mark_used(video_dir)
-        _enforce_cache_limit(keep_media_id=media_id)
-        return _hls_info(media_id, version, cached=False, profile=profile)
     finally:
         lock.release()
 
+    _wait_for_first_segments(job)
+    if job.error is not None:
+        raise job.error
+    return _hls_info(media_id, job.version, cached=False, profile=profile, converting=not job.done.is_set())
 
-def _convert(source: Path, video_dir: Path, fingerprint: dict, profile: Profile = Profile()) -> str:
-    """Convert into a new version folder and make it current. Returns the version name.
 
-    FFmpeg writes into "<version>.tmp"; only a complete conversion is
-    renamed to "<version>" and recorded as current. The version it replaces
-    is marked "replaced" and kept for a while for anyone still watching it.
-    """
-    video_dir.mkdir(parents=True, exist_ok=True)
-    version = uuid.uuid4().hex[:16]
-    work_dir = resolve_inside(video_dir, f"{version}.tmp")
-    work_dir.mkdir()
+def _start_job(source: Path, video_dir: Path, fingerprint: dict, media_id: int, profile: Profile) -> _Job:
+    """Start converting in the background (holding this video's lock and a conversion slot)."""
+    try:
+        video_dir.mkdir(parents=True, exist_ok=True)
+        version = uuid.uuid4().hex[:16]
+        folder = resolve_inside(video_dir, version)
+        folder.mkdir()
+    except PermissionError as error:
+        # Happens if the cache volume was created by an older version that
+        # ran as another user (the backend now runs as user 1000, "app").
+        raise StreamError(
+            500,
+            "The transcode cache folder isn't writable. Run `docker compose down`, then "
+            "`docker volume rm clean-homemedia_transcode_cache`, then start again.",
+        ) from error
+    job = _Job(media_id=media_id, profile=profile, version=version, folder=folder, fingerprint=fingerprint)
+    with _jobs_guard:
+        _jobs[(media_id, profile.name)] = job
+    threading.Thread(target=_run_job, args=(job, source), name=f"hls-{media_id}", daemon=True).start()
+    return job
+
+
+def _wait_for_first_segments(job: _Job) -> None:
+    """Wait (at most HLS_START_WAIT_SECONDS) until playback can start, or the job ends."""
+    playlist = job.folder / "index.m3u8"
+    deadline = time.monotonic() + HLS_START_WAIT_SECONDS
+    while not job.done.is_set() and time.monotonic() < deadline:
+        with contextlib.suppress(OSError):
+            if playlist.read_text(errors="replace").count("#EXTINF") >= HLS_START_SEGMENTS:
+                return
+        job.done.wait(0.25)
+    if not job.done.is_set() and not playlist.is_file():
+        raise StreamError(409, "Still starting the conversion. It'll be ready in a moment.")
+
+
+def _run_job(job: _Job, source: Path) -> None:
+    """The background part of a conversion: run FFmpeg, then make the result current (or clean up)."""
+    video_dir = job.folder.parent
     try:
         try:
-            result = _run_ffmpeg(_ffmpeg_command(source, work_dir, profile))
-            if result.returncode != 0 and effective_hw_accel() != "none":
-                # The graphics card couldn't do it (not visible to the
-                # container, driver missing...). Use the processor instead, now
-                # and for later conversions, so playback still works.
-                global _hardware_failed
-                _hardware_failed = True
-                logger.warning(
-                    "Hardware conversion (%s) failed, using the processor instead: %s",
-                    TRANSCODE_HW_ACCEL,
-                    result.stderr.strip()[-300:],
-                )
-                for leftover in work_dir.iterdir():
-                    leftover.unlink(missing_ok=True)
-                result = _run_ffmpeg(_ffmpeg_command(source, work_dir, profile, accel="none"))
-        except subprocess.TimeoutExpired as error:
+            result = _run_attempts(source, job.folder, job.profile)
+        except subprocess.TimeoutExpired:
             # subprocess.run has already stopped FFmpeg at this point.
-            raise StreamError(
+            job.error = StreamError(
                 504, f"Converting took longer than {HLS_TIMEOUT_SECONDS // 60} minutes and was stopped."
-            ) from error
-        if result.returncode != 0:
-            # FFmpeg's explanation goes to the backend log only: it contains
-            # internal paths the page has no need for (found by a Greptile review).
-            logger.warning("FFmpeg failed (exit code %s): %s", result.returncode, result.stderr.strip()[-1000:])
-            raise StreamError(500, "FFmpeg couldn't convert this video. Details are in the backend logs.")
-        if not (work_dir / "index.m3u8").is_file():
-            raise StreamError(500, "FFmpeg finished but made no playlist.")
-
-        work_dir.rename(resolve_inside(video_dir, version))
-        previous = (_read_current(video_dir, profile) or {}).get("version")
-        _set_current(video_dir, version, fingerprint, profile)
-        if previous:
-            # Start the old version's grace period (see _clean_up).
-            resolve_inside(video_dir, previous, "replaced").touch()
+            )
+        else:
+            if result.returncode != 0:
+                # FFmpeg's explanation goes to the backend log only: it contains
+                # internal paths the page has no need for (found by a Greptile review).
+                logger.warning("FFmpeg failed (exit code %s): %s", result.returncode, result.stderr.strip()[-1000:])
+                job.error = StreamError(500, "FFmpeg couldn't convert this video. Details are in the backend logs.")
+            elif not (job.folder / "index.m3u8").is_file():
+                job.error = StreamError(500, "FFmpeg finished but made no playlist.")
+        with _lock_for(job.media_id):
+            if job.error is None:
+                previous = (_read_current(video_dir, job.profile) or {}).get("version")
+                _set_current(video_dir, job.version, job.fingerprint, job.profile)
+                if previous and previous != job.version:
+                    # Start the old version's grace period (see _clean_up).
+                    resolve_inside(video_dir, previous, "replaced").touch()
+            else:
+                shutil.rmtree(job.folder, ignore_errors=True)
+    except Exception:
+        logger.exception("HLS conversion of video %d failed unexpectedly", job.media_id)
+        job.error = job.error or StreamError(500, "The conversion failed. Details are in the backend logs.")
+        shutil.rmtree(job.folder, ignore_errors=True)
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)  # no-op after a successful rename
-    return version
+        with _jobs_guard:
+            if _jobs.get((job.media_id, job.profile.name)) is job:
+                del _jobs[(job.media_id, job.profile.name)]
+        _conversion_slots.release()
+        job.done.set()
+    if job.error is None:
+        _enforce_cache_limit(keep_media_id=job.media_id)
+
+
+def _attempts(source: Path, profile: Profile) -> list[tuple[str, dict]]:
+    """The ways to try converting, fastest first: (description, _ffmpeg_command options).
+
+    1. Copy the picture as it is, if it's already browser-ready H.264.
+    2. Convert with the configured hardware (graphics card).
+    3. Convert with the processor, if 2 used a graphics card.
+    The sound is kept as it is when it's already stereo AAC; a last attempt
+    converts it too, in case that was the problem.
+    """
+    attempts: list[tuple[str, dict]] = []
+    copy_audio = can_copy_audio(source, profile)
+    if can_copy_video(source, profile):
+        attempts.append(("copying the picture", {"copy_video": True, "copy_audio": copy_audio}))
+    accel = effective_hw_accel()
+    attempts.append((f"converting ({accel})", {"accel": accel, "copy_audio": copy_audio}))
+    if accel != "none":
+        attempts.append(("converting (processor)", {"accel": "none", "copy_audio": copy_audio}))
+    if copy_audio:
+        # Last resort: convert the sound too, in case copying it was the problem.
+        attempts.append(("converting picture and sound (processor)", {"accel": "none"}))
+    return attempts
+
+
+def _run_attempts(source: Path, work_dir: Path, profile: Profile) -> subprocess.CompletedProcess:
+    """Run the attempts in order until one works; returns the last result."""
+    attempts = _attempts(source, profile)
+    result: subprocess.CompletedProcess | None = None
+    for index, (description, options) in enumerate(attempts):
+        result = _run_ffmpeg(_ffmpeg_command(source, work_dir, profile, **options))
+        if result.returncode == 0:
+            if index:
+                logger.info("HLS: %s worked after an earlier way failed", description)
+            return result
+        if options.get("accel", "none") != "none":
+            # The graphics card couldn't do it (not visible to the container,
+            # driver missing...). Use the processor from now on, so playback
+            # still works, until the backend restarts.
+            global _hardware_failed
+            _hardware_failed = True
+        if (work_dir / "index.m3u8").exists():
+            # It failed part-way: segments are out and may be playing, so
+            # starting over in this folder would mix two conversions. Report it.
+            return result
+        if index + 1 < len(attempts):
+            logger.warning("HLS: %s failed, trying the next way: %s", description, result.stderr.strip()[-300:])
+            for leftover in work_dir.iterdir():
+                leftover.unlink(missing_ok=True)
+    assert result is not None
+    return result
 
 
 def _run_ffmpeg(command: list[str]) -> subprocess.CompletedProcess:

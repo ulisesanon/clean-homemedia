@@ -21,3 +21,7 @@ watchfiles>=1.0
 # resolver cannot select an older release affected by known security
 # vulnerabilities (fixed in 1.0.1).
 starlette>=1.0.1
+# Safe XML reading for the Live TV guide (XMLTV comes from outside, so it
+# must not be able to use XML tricks like entity expansion). Imported by
+# livetv.py.
+defusedxml>=0.7.1
