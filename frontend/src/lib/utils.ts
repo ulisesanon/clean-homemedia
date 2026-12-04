@@ -17,15 +17,9 @@ export function formatDuration(seconds: number | null | undefined): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
 }
 
-// A clock time for a guide listing, or null when the server didn't send one.
-export function formatClock(value: string | null | undefined): string | null {
-  if (!value) return null;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return null;
-  return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date);
-}
-
-// A message safe to show. Never a stack trace, and never a secret.
+// An error message safe to show. Never a stack trace, and never a secret.
+// Only for error messages: never pass titles or other catalog text through
+// this, or a film called "Secret Window" would be hidden.
 export function plainError(err: unknown): string {
   if (err instanceof DOMException && err.name === "AbortError") return "";
   if (err instanceof Error && err.name === "AbortError") return "";

@@ -59,7 +59,7 @@ export function TaskbarSearch({ onOpenLibraryHit }: Props) {
         data-testid="search-open"
         onClick={() => setOpen((o) => !o)}
         className={cn(
-          "group relative cursor-pointer rounded-full px-2.5 py-2 text-white/60 transition-colors outline-none sm:px-3",
+          "group relative cursor-pointer rounded-full px-2 py-2 text-white/60 transition-colors outline-none min-[400px]:px-2.5 sm:px-3",
           "hover:text-white focus-visible:ring-2 focus-visible:ring-white",
           open && "bg-white/10 text-white",
         )}

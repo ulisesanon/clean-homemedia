@@ -53,7 +53,7 @@ export function NavBar({ items, className, onSelect, activeName, trailing }: Nav
               }}
               aria-current={isActive ? "page" : undefined}
               className={cn(
-                "group relative cursor-pointer rounded-full px-2.5 py-2 transition-colors outline-none sm:px-3",
+                "group relative cursor-pointer rounded-full px-2 py-2 transition-colors outline-none min-[400px]:px-2.5 sm:px-3",
                 "text-white/60 hover:text-white focus-visible:ring-2 focus-visible:ring-white",
                 isActive && "text-white",
               )}
