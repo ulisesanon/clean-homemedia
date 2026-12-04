@@ -452,7 +452,11 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
               entries={movieEntries}
               showHidden={showHidden}
               onShowHiddenChange={setShowHidden}
-              emptyText="No movies yet. Until there are, these sample posters show how this shelf will look."
+              emptyText={
+                noMovies
+                  ? "No movies yet. Until there are, these sample posters show how this shelf will look."
+                  : "All your movies are hidden. Tick “Show hidden” to see them."
+              }
             />
             {noMovies && (
               <MediaRow title="Sample posters" testId="sample-movies">
