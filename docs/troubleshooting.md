@@ -130,6 +130,7 @@ Setup steps are in `livetv/README.md`. The **Refresh Guide** summary on the page
 - **WebSocket refused with 403:** it was opened from a page other than the media server's own (`http://localhost:3000`). That's deliberate: browsers don't protect WebSockets with CORS, so the backend checks the page's address itself. Tools without an Origin header (scripts, apps) are allowed.
 - **WebSocket closed with code 1009:** a message was over 64 KB (`UVICORN_WS_MAX_SIZE`); real messages are tiny.
 - **"Too many messages; slow down":** more than 20 messages in 5 seconds from one connection. Players should send a seek when the user stops dragging, and a heartbeat every few seconds at most.
+- **The same person listed twice:** they opened the room in two tabs (or reconnected while the old connection was still open). Each open connection is its own member; the extra one disappears when that tab closes.
 - **Someone still listed after closing their tab:** a connection that vanishes without saying goodbye is noticed by the server's ping within about 40 seconds.
 - **Rooms after a restart:** rooms and their playback state are saved in PostgreSQL, so they survive restarts; everyone just reconnects.
 - **Only one backend process:** live connections are tracked in the backend's memory. Don't run several backend processes (e.g. uvicorn `--workers`) until a shared message channel is added.

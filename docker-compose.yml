@@ -11,6 +11,10 @@ services:
     # devices on your network.
     ports:
       - "127.0.0.1:5432:5432"
+    # Programs in this container can't gain extra rights (e.g. through
+    # "setuid" programs), even if something inside were compromised.
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -55,6 +59,14 @@ services:
       - transcode_cache:/tmp/transcode-cache
     ports:
       - "127.0.0.1:8000:8000"
+    # The backend runs as an ordinary user and needs none of the special
+    # Linux powers ("capabilities") containers get by default, so all are
+    # removed, and it can't gain new rights later. If ffprobe/FFmpeg were ever
+    # tricked by a booby-trapped video file, this limits what it could do.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8000/health || exit 1"]
       interval: 10s
@@ -77,6 +89,8 @@ services:
       - frontend_node_modules:/app/node_modules
     ports:
       - "127.0.0.1:3000:3000"
+    security_opt:
+      - no-new-privileges:true
     command: >
       sh -c "if [ ! -f package.json ]; then
         echo 'Missing frontend/package.json — scaffold Next.js first';

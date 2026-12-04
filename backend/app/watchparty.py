@@ -339,11 +339,19 @@ def touch_member(db: Session, room_code: str, member_id: int) -> None:
         db.commit()
 
 
-def join_room(db: Session, code: str | None, display_name: str | None, member_id: int | None) -> dict:
-    """Add someone to a room (or welcome back an existing member). Returns the member."""
+def join_room(
+    db: Session, code: str | None, display_name: str | None, member_id: int | None, connected: set[int]
+) -> dict:
+    """Add someone to a room (or welcome back an existing member). Returns the member.
+
+    An existing member id is only reused if no open connection is using it.
+    Otherwise (say, the same link open in two tabs) the newcomer gets their
+    own member: two connections sharing one would delete it when the first
+    one left, removing the other, still-connected one from the room.
+    """
     room = _find_room(db, code)
     now = utcnow()
-    member = db.get(WatchPartyMember, member_id) if member_id else None
+    member = db.get(WatchPartyMember, member_id) if member_id and member_id not in connected else None
     if member is None or member.room_id != room.id:
         member = WatchPartyMember(room_id=room.id, display_name=clean_name(display_name, "Guest"), last_seen_at=now)
         db.add(member)
@@ -501,7 +509,7 @@ async def handle_websocket(
     code = normalize_code(room_code)
     await websocket.accept()
     try:
-        member = await run_db(join_room, code, display_name, member_id)
+        member = await run_db(join_room, code, display_name, member_id, hub.connected_member_ids(code))
     except WatchPartyError as error:
         # Accept-then-close, so the client gets a readable reason and a clear
         # close code instead of an anonymous refused connection.
@@ -514,12 +522,26 @@ async def handle_websocket(
     hub.join(code, connection)
     logger.info("Watch party %s: %s joined (%d connected)", code, member["display_name"], hub.connection_count(code))
     try:
-        state = await run_db(get_room_state, code, hub.connected_member_ids(code))
-        await hub.send(code, connection, {"type": "snapshot", "you": member, "room": state})
+        # The snapshot must be the first thing this viewer receives. Holding
+        # this connection's send lock while it's prepared makes any broadcast
+        # that happens meanwhile wait, and arrive after it (with a state_version
+        # the player can compare). Joining the hub before taking the snapshot
+        # means no change can be missed in between.
+        async with connection.send_lock:
+            state = await run_db(get_room_state, code, hub.connected_member_ids(code))
+            try:
+                with anyio.fail_after(SEND_TIMEOUT_SECONDS):
+                    await websocket.send_json({"type": "snapshot", "you": member, "room": state})
+            except Exception:
+                return  # gone already (or too slow); tidied up below
         await hub.broadcast(code, {"type": "member_joined", "member": member, "room": state}, exclude=connection)
         await _conversation(code, connection)
     except WebSocketDisconnect:
         pass  # they left; tidied up below
+    except Exception:
+        # Anything unexpected ends only this viewer's connection, never the
+        # backend; the details go to the log.
+        logger.exception("Watch party %s: connection of %s failed", code, member["display_name"])
     finally:
         # Shielded: this clean-up must finish even if the server is stopping
         # or the connection was cancelled mid-way.

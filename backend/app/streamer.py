@@ -398,7 +398,22 @@ CACHED_LOCK_WAIT_SECONDS = 5
 
 # Largest the whole transcode cache may get, in gigabytes (set
 # TRANSCODE_CACHE_MAX_GB to change it). See _enforce_cache_limit.
-TRANSCODE_CACHE_MAX_BYTES = int(float(os.environ.get("TRANSCODE_CACHE_MAX_GB", "50")) * 1e9)
+
+
+def _cache_max_bytes() -> int:
+    """TRANSCODE_CACHE_MAX_GB in bytes; a typo falls back to 50 GB instead of stopping the backend."""
+    value = os.environ.get("TRANSCODE_CACHE_MAX_GB", "").strip() or "50"
+    try:
+        gigabytes = float(value)
+        if gigabytes > 0 and gigabytes != float("inf"):
+            return int(gigabytes * 1e9)
+    except ValueError:
+        pass
+    logger.warning("TRANSCODE_CACHE_MAX_GB=%r isn't a positive number; using 50", value)
+    return int(50e9)
+
+
+TRANSCODE_CACHE_MAX_BYTES = _cache_max_bytes()
 
 # Files of the older single-folder layout (before versions existed).
 _LEGACY_FILES = re.compile(r"^(index\.m3u8|seg_\d{3,6}\.ts|source\.json)$", re.ASCII)
