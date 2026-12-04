@@ -677,7 +677,12 @@ async def livetv_stream(channel_id: ChannelId, _adult: Adult) -> Response:
 
 
 @app.get("/api/livetv/stream/{channel_id}/relay/{token}")
-async def livetv_relay(channel_id: ChannelId, token: str, _adult: Adult) -> Response:
+async def livetv_relay(
+    channel_id: ChannelId,
+    token: str,
+    _adult: Adult,
+    range_header: str | None = Header(default=None, alias="Range"),
+) -> Response:
     """One piece of an HLS channel (or a sub-playlist), fetched by the server.
 
     The token stands for an address from the channel's playlist (see
@@ -690,7 +695,7 @@ async def livetv_relay(channel_id: ChannelId, token: str, _adult: Adult) -> Resp
         raise HTTPException(status_code=404, detail="This piece of the channel has expired. Reload the channel.")
     address, channel_host = target
     try:
-        opened = await livetv.open_stream(address, channel_id, channel_host, relayed=True)
+        opened = await livetv.open_stream(address, channel_id, channel_host, relayed=True, range_header=range_header)
     except livetv.LiveTvError as error:
         livetv.remember_failure(channel_id, error)
         raise
@@ -700,10 +705,12 @@ async def livetv_relay(channel_id: ChannelId, token: str, _adult: Adult) -> Resp
 def _live_response(opened: "livetv.OpenStream") -> Response:
     # Live content changes constantly, so it must never be cached. "nosniff":
     # the browser must use the type we send, never guess another one.
-    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", **opened.headers}
     if opened.body is not None:
         return Response(content=opened.body, media_type=opened.media_type, headers=headers)
-    return ClosingStreamingResponse(opened.chunks, media_type=opened.media_type, headers=headers)
+    return ClosingStreamingResponse(
+        opened.chunks, status_code=opened.status_code, media_type=opened.media_type, headers=headers
+    )
 
 
 @app.get("/api/livetv/channels/{channel_id}/last-error")

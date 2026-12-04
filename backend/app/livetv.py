@@ -42,6 +42,7 @@ import logging
 import os
 import re
 import secrets
+import socket
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -702,6 +703,9 @@ class OpenStream:
     media_type: str
     body: bytes | None = None  # an HLS playlist (already rewritten)
     chunks: AsyncIterator[bytes] | None = None  # a continuous stream
+    # 206 when the provider sent just the requested part (a byte range).
+    status_code: int = 200
+    headers: dict[str, str] = field(default_factory=dict)
 
 
 # HLS playlists are relayed piece by piece: every address in a playlist is
@@ -741,10 +745,17 @@ def _relay_address(channel_id: int, address: str, channel_host: str | None) -> s
 
 
 def relay_target(channel_id: int, token: str) -> tuple[str, str | None] | None:
-    """The real address behind a token (and the channel's own host), if it's valid for this channel."""
+    """The real address behind a token (and the channel's own host), if it's valid for this channel.
+
+    Each use renews the token's time: a live channel's sub-playlist is asked
+    for again every few seconds under the same token, and must keep working
+    for as long as someone watches (found by a Greptile review).
+    """
     found = _relay_tokens.get(token)
-    if found is None or found[0] != channel_id or found[3] < time.monotonic():
+    now = time.monotonic()
+    if found is None or found[0] != channel_id or found[3] < now:
         return None
+    _relay_tokens[token] = (*found[:3], now + RELAY_TOKEN_SECONDS)
     return found[1], found[2]
 
 
@@ -769,21 +780,70 @@ def _rewrite_hls_playlist(text: str, base_url: str, channel_id: int, channel_hos
     return "\n".join(lines) + "\n"
 
 
-async def _refuse_private_destinations(request: httpx.Request, channel_host: str | None) -> None:
-    """For relayed addresses: refuse hosts in private networks (checked on every redirect too)."""
-    host = request.url.host
-    if channel_host and host == channel_host:
-        return  # the channel's own host, which you configured
+MAX_RELAY_REDIRECTS = 5
+# A partial request ("bytes=0-1023") is passed on to the provider; anything
+# else in the Range header is ignored.
+_RANGE = re.compile(r"^bytes=\d*-\d*$", re.ASCII)
+
+
+async def _approved_address(host: str, port: int) -> str:
+    """The address to connect to for a relayed host: one that's on the public internet.
+
+    Every address the name resolves to must be public, and the connection is
+    then made to exactly the address that was checked. Checking a name and
+    then connecting by name would let a hostile provider answer "public" for
+    the check and "private" a moment later ("DNS rebinding", found by a
+    Greptile security review).
+    """
     try:
-        addresses = await anyio.getaddrinfo(host, request.url.port or (443 if request.url.scheme == "https" else 80))
+        addresses = await anyio.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError as error:
         raise LiveTvError(502, "Couldn't look up the channel's video server.") from error
-    for *_, sockaddr in addresses:
-        if not ipaddress.ip_address(sockaddr[0]).is_global:
-            raise LiveTvError(403, "The channel's playlist points at a private network address, which isn't relayed.")
+    ips = [sockaddr[0] for *_, sockaddr in addresses]
+    if not ips or not all(ipaddress.ip_address(ip).is_global for ip in ips):
+        raise LiveTvError(403, "The channel's playlist points at a private network address, which isn't relayed.")
+    return ips[0]
 
 
-async def open_stream(stream_url: str, channel_id: int, channel_host: str | None, relayed: bool = False) -> OpenStream:
+async def _send_relayed(
+    client: httpx.AsyncClient, address: str, headers: dict, channel_host: str | None
+) -> tuple[httpx.Response, str]:
+    """Fetch an address from a provider's playlist, checking every hop (redirects too).
+
+    Returns the response and the final address (by name, for resolving the
+    playlist's relative addresses). The channel's own host, which you
+    configured, is connected to normally.
+    """
+    for _hop in range(MAX_RELAY_REDIRECTS + 1):
+        target = httpx.URL(address)
+        if target.scheme not in ("http", "https"):
+            raise LiveTvError(502, "The channel's playlist points at an address the relay doesn't support.")
+        host = target.host
+        if channel_host and host == channel_host:
+            request = client.build_request("GET", target, headers=headers)
+        else:
+            port = target.port or (443 if target.scheme == "https" else 80)
+            ip = await _approved_address(host, port)
+            # Connect to the checked address; keep the name for the Host
+            # header and for checking the HTTPS certificate ("sni_hostname").
+            request = client.build_request(
+                "GET",
+                target.copy_with(host=ip),
+                headers={**headers, "Host": target.netloc.decode("ascii")},
+                extensions={"sni_hostname": host},
+            )
+        response = await client.send(request, stream=True)
+        if not response.is_redirect:
+            return response, str(target)
+        location = response.headers.get("location", "")
+        await response.aclose()
+        address = urljoin(str(target), location)
+    raise LiveTvError(502, "The channel's server redirected too many times.")
+
+
+async def open_stream(
+    stream_url: str, channel_id: int, channel_host: str | None, relayed: bool = False, range_header: str | None = None
+) -> OpenStream:
     """Connect to a channel's stream and get it ready to relay to the browser.
 
     Why the backend relays streams: the page asks this server, not the
@@ -793,7 +853,9 @@ async def open_stream(stream_url: str, channel_id: int, channel_host: str | None
     (see _rewrite_hls_playlist), so no provider address reaches the browser.
 
     relayed=True: an address taken from a provider's playlist (via a token);
-    private-network destinations are refused (_refuse_private_destinations).
+    private-network destinations are refused, on every hop (_send_relayed).
+    A byte range the player asks for (range_header) is passed on, and the
+    provider's partial answer (206) is passed back.
 
     Done safely:
       - Only http/https addresses from your own playlist are fetched.
@@ -805,19 +867,19 @@ async def open_stream(stream_url: str, channel_id: int, channel_host: str | None
     if urlsplit(stream_url).scheme.lower() not in ("http", "https"):
         raise LiveTvError(502, "This channel's stream address isn't http/https, which the relay doesn't support.")
 
-    hooks = {}
-    if relayed:
-
-        async def check(request: httpx.Request) -> None:
-            await _refuse_private_destinations(request, channel_host)
-
-        hooks = {"request": [check]}
-    client = httpx.AsyncClient(timeout=TIMEOUTS, follow_redirects=True, max_redirects=5, event_hooks=hooks)
+    # Redirects of relayed addresses are followed by _send_relayed, which checks each hop.
+    client = httpx.AsyncClient(timeout=TIMEOUTS, follow_redirects=not relayed, max_redirects=MAX_RELAY_REDIRECTS)
     # "identity" = please don't compress: continuous streams are passed on
     # byte for byte, and compressed bytes would reach the player unreadable.
-    request = client.build_request("GET", stream_url, headers={"Accept-Encoding": "identity"})
+    headers = {"Accept-Encoding": "identity"}
+    if range_header and _RANGE.fullmatch(range_header.strip()):
+        headers["Range"] = range_header.strip()
     try:
-        upstream = await client.send(request, stream=True)
+        if relayed:
+            upstream, final_url = await _send_relayed(client, stream_url, headers, channel_host)
+        else:
+            upstream = await client.send(client.build_request("GET", stream_url, headers=headers), stream=True)
+            final_url = str(upstream.url)
     except LiveTvError:
         await client.aclose()
         raise
@@ -835,7 +897,7 @@ async def open_stream(stream_url: str, channel_id: int, channel_host: str | None
         raise LiveTvError(502, f"The channel's server answered HTTP {status}; it may be offline.")
 
     media_type = upstream.headers.get("content-type", "application/octet-stream").split(";")[0].strip().lower()
-    if "mpegurl" in media_type or is_hls_url(str(upstream.url)):
+    if "mpegurl" in media_type or is_hls_url(final_url):
         try:
             with anyio.fail_after(PLAYLIST_DEADLINE_SECONDS):
                 raw = bytearray()
@@ -843,7 +905,7 @@ async def open_stream(stream_url: str, channel_id: int, channel_host: str | None
                     raw.extend(chunk)
                     if len(raw) > MAX_PLAYLIST_BYTES:
                         raise LiveTvError(502, "The channel's HLS playlist is unexpectedly large.")
-            text = _rewrite_hls_playlist(_as_text(bytes(raw)), str(upstream.url), channel_id, channel_host)
+            text = _rewrite_hls_playlist(_as_text(bytes(raw)), final_url, channel_id, channel_host)
             return OpenStream(media_type="application/vnd.apple.mpegurl", body=text.encode())
         except (httpx.TimeoutException, TimeoutError) as error:
             raise LiveTvError(504, "The channel stopped answering.") from error
@@ -858,7 +920,18 @@ async def open_stream(stream_url: str, channel_id: int, channel_host: str | None
     # this server's address.
     if not media_type.startswith(("video/", "audio/")):
         media_type = "application/octet-stream"
-    return OpenStream(media_type=media_type, chunks=_relay(upstream, client))
+    # A partial answer to a byte range: pass on the status and which part it is.
+    passed_on = {}
+    if upstream.status_code == 206:
+        passed_on = {k: upstream.headers[k] for k in ("content-range", "content-length") if k in upstream.headers}
+    if "accept-ranges" in upstream.headers:
+        passed_on["accept-ranges"] = upstream.headers["accept-ranges"]
+    return OpenStream(
+        media_type=media_type,
+        chunks=_relay(upstream, client),
+        status_code=206 if upstream.status_code == 206 else 200,
+        headers=passed_on,
+    )
 
 
 async def _relay(upstream: httpx.Response, client: httpx.AsyncClient) -> AsyncIterator[bytes]:
