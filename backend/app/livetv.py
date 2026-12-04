@@ -46,6 +46,7 @@ import socket
 import threading
 import time
 import xml.etree.ElementTree as ET
+import defusedxml.ElementTree as DefusedET  # hardened XML parsing for untrusted input
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -370,7 +371,9 @@ def parse_xmltv(data: bytes) -> ParsedGuide:
     skipped = 0
     root: ET.Element | None = None
     try:
-        for event, element in ET.iterparse(io.BytesIO(data), events=("start", "end")):
+        # Use defusedxml's iterparse: XMLTV data is untrusted, and this blocks XML
+        # attacks such as entity expansion (billion laughs) and external entities.
+        for event, element in DefusedET.iterparse(io.BytesIO(data), events=("start", "end")):
             if root is None:  # the very first event is the main element starting
                 root = element
                 if root.tag != "tv":
