@@ -1,0 +1,294 @@
+"use client";
+
+// Watch Party: watch one video together, in step.
+//
+// Start one from a video's details ("Watch Party"), then share the 6-letter
+// code; others type it here. Play, pause and jumps by anyone are sent to the
+// server (WebSocket) and everyone's player follows.
+//
+// Avoiding echo loops (see backend/app/watchparty.py): when this page applies
+// someone else's change, the video fires its own play/pause/seeked events.
+// Those must not be sent back, or the change would bounce around for ever.
+// So: when this page applies a remote change it notes which events that will
+// cause (a "seeked", a "play" or a "pause") and swallows exactly those; any
+// other event is the viewer's own action and is sent. Messages caused by this
+// page itself are ignored, older changes (lower state_version) are ignored,
+// and the position is only corrected when it's more than 1.5 seconds off.
+
+import type Hls from "hls.js";
+import { Copy, LogIn, Play, Users } from "lucide-react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { directStreamUrl, getParty, type MediaItem, type PartyRoom, partySocketUrl } from "@/lib/api";
+import { displayTitle } from "@/lib/library";
+import { attachHls } from "@/lib/playback";
+import { cn } from "@/lib/utils";
+
+const DRIFT_SECONDS = 1.5;
+const HEARTBEAT_MS = 10_000;
+// An expected event that never comes (e.g. the browser skipped it) stops
+// being expected after this long, so a later real action isn't swallowed.
+const EXPECT_MS = 5_000;
+
+type VideoEvent = "play" | "pause" | "seek";
+
+type Props = {
+  library: MediaItem[];
+  // Set when a party was just started from a video's details.
+  started: { code: string; memberId: number } | null;
+};
+
+export function WatchPartyView({ library, started }: Props) {
+  const [code, setCode] = useState(started?.code ?? "");
+  const [joined, setJoined] = useState<{ code: string; memberId: number | null } | null>(
+    started ? { code: started.code, memberId: started.memberId } : null,
+  );
+  const [error, setError] = useState<string | null>(null);
+
+  async function join(event: FormEvent) {
+    event.preventDefault();
+    setError(null);
+    try {
+      const room = await getParty(code.trim());
+      setJoined({ code: room.room_code, memberId: null });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  return (
+    <section aria-label="Watch Party" className="space-y-5">
+      <h2 className="flex items-center gap-2 text-2xl font-bold tracking-tight text-white">
+        <Users size={22} /> Watch Party
+      </h2>
+      {joined ? (
+        <PartyRoomView key={joined.code} code={joined.code} memberId={joined.memberId} library={library} onLeave={() => setJoined(null)} />
+      ) : (
+        <form onSubmit={join} className="flex flex-wrap items-center gap-3 rounded-2xl bg-surface p-4 ring-1 ring-white/10">
+          <p className="w-full text-sm text-white/60">
+            To start one, open a video and press &quot;Watch Party&quot;. To join, type the code someone shared with you.
+          </p>
+          <input
+            data-testid="party-code"
+            value={code}
+            onChange={(e) => setCode(e.target.value.toUpperCase())}
+            placeholder="Code, e.g. K7QM2D"
+            maxLength={6}
+            className="rounded-xl bg-white/5 px-4 py-2 font-mono tracking-widest text-white uppercase ring-1 ring-white/10"
+          />
+          <button type="submit" className="flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-semibold text-black">
+            <LogIn size={16} /> Join
+          </button>
+          {error && <p className="w-full text-sm text-rose-300">{error}</p>}
+        </form>
+      )}
+    </section>
+  );
+}
+
+function PartyRoomView({ code, memberId, library, onLeave }: { code: string; memberId: number | null; library: MediaItem[]; onLeave: () => void }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const socket = useRef<WebSocket | null>(null);
+  const me = useRef<number | null>(memberId);
+  const clientId = useRef(`tab-${Math.random().toString(36).slice(2, 10)}`);
+  const version = useRef(-1);
+  // Events this page caused itself by applying a remote change (not to be sent).
+  const expected = useRef<Record<VideoEvent, number>>({ play: 0, pause: 0, seek: 0 });
+  // The first room state, applied once the video can play.
+  const pending = useRef<{ state: PartyRoom; receivedAt: number } | null>(null);
+  const [room, setRoom] = useState<PartyRoom | null>(null);
+  const [connection, setConnection] = useState<"connecting" | "connected" | "closed">("connecting");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [needsClick, setNeedsClick] = useState(false);
+  const [mode, setMode] = useState<"direct" | "hls">("direct");
+  const mediaId = room?.media.id ?? null;
+  const item = library.find((i) => i.id === mediaId) ?? null;
+
+  // Make the local video match the room (only if it's noticeably off).
+  const apply = useCallback((state: PartyRoom, receivedAt: number) => {
+    const video = videoRef.current;
+    if (!video || state.state_version < version.current) return;
+    version.current = state.state_version;
+    const elapsed = state.is_playing ? (performance.now() - receivedAt) / 1000 : 0;
+    const target = state.current_position_seconds + elapsed;
+    const until = performance.now() + EXPECT_MS;
+    if (Math.abs(video.currentTime - target) > DRIFT_SECONDS) {
+      expected.current.seek = until;
+      video.currentTime = target;
+    }
+    if (state.is_playing && video.paused) {
+      expected.current.play = until;
+      video.play().then(
+        () => setNeedsClick(false),
+        () => {
+          // The browser wants a click before playing with sound. No "play"
+          // event is coming, so stop expecting one (the click must be sent).
+          expected.current.play = 0;
+          setNeedsClick(true);
+        },
+      );
+    } else if (!state.is_playing && !video.paused) {
+      expected.current.pause = until;
+      video.pause();
+    }
+  }, []);
+
+  // The connection to the room.
+  useEffect(() => {
+    let closedByUs = false;
+    const ws = new WebSocket(partySocketUrl(code, memberId, clientId.current));
+    socket.current = ws;
+    ws.onopen = () => setConnection("connected");
+    ws.onclose = (event) => {
+      setConnection("closed");
+      if (!closedByUs) setNotice(event.reason || "The connection to the party closed.");
+    };
+    ws.onmessage = (event) => {
+      const receivedAt = performance.now();
+      const message = JSON.parse(event.data as string);
+      if (message.room) setRoom(message.room);
+      if (message.type === "snapshot") {
+        me.current = message.you.id;
+        pending.current = { state: message.room, receivedAt };
+      } else if (message.type === "state" || message.type === "sync") {
+        // Our own change coming back is never re-applied.
+        if (message.source_member_id === me.current && message.client_id === clientId.current) return;
+        apply(message.room, receivedAt);
+      } else if (message.type === "ack" && message.room) {
+        version.current = Math.max(version.current, message.room.state_version);
+      } else if (message.type === "member_joined") {
+        setNotice(`${message.member.display_name} joined`);
+      } else if (message.type === "member_left") {
+        setNotice(`${message.member.display_name} left`);
+      } else if (message.type === "error") {
+        setNotice(message.detail);
+      }
+    };
+    const heartbeat = setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "heartbeat" }));
+    }, HEARTBEAT_MS);
+    return () => {
+      closedByUs = true;
+      clearInterval(heartbeat);
+      ws.close();
+    };
+  }, [code, memberId, apply]);
+
+  // Load the video (direct, or the converted HLS copy).
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || mediaId === null) return;
+    let cancelled = false;
+    let hls: Hls | null = null;
+    if (mode === "direct") {
+      video.src = directStreamUrl(mediaId);
+    } else {
+      void attachHls(video, mediaId, 0, "original", {
+        onStatus: () => undefined,
+        onBusy: () => undefined,
+        onError: setNotice,
+        isCancelled: () => cancelled,
+      })
+        .then((result) => {
+          if (cancelled) result?.hls?.destroy();
+          else hls = result?.hls ?? null;
+        })
+        .catch((err: unknown) => {
+          // e.g. both conversion slots busy, FFmpeg failed, backend unreachable.
+          if (!cancelled) setNotice(err instanceof Error ? err.message : String(err));
+        });
+    }
+    return () => {
+      cancelled = true;
+      hls?.destroy();
+      video.removeAttribute("src");
+      video.load();
+    };
+  }, [mediaId, mode]);
+
+  const send = (type: VideoEvent) => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (expected.current[type] > performance.now()) {
+      expected.current[type] = 0; // caused by applying a remote change: swallow it, once
+      return;
+    }
+    if (socket.current?.readyState === WebSocket.OPEN) {
+      socket.current.send(JSON.stringify({ type, position_seconds: video.currentTime, client_id: clientId.current }));
+    }
+  };
+
+  const onCanPlay = () => {
+    if (pending.current) {
+      const { state, receivedAt } = pending.current;
+      pending.current = null;
+      apply(state, receivedAt);
+    }
+  };
+
+  return (
+    <div className="space-y-4" data-testid="party-room">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="text-sm text-white/60">
+            Code{" "}
+            <button
+              type="button"
+              data-testid="party-room-code"
+              onClick={() => void navigator.clipboard?.writeText(code)}
+              className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2 py-0.5 font-mono tracking-widest text-white"
+              title="Copy the code"
+            >
+              {code} <Copy size={12} />
+            </button>{" "}
+            · <span className={cn(connection === "connected" ? "text-emerald-300" : "text-amber-300")}>{connection}</span>
+          </p>
+          <h3 className="text-xl font-semibold text-white">{item ? displayTitle(item) : (room?.media.title ?? "Loading…")}</h3>
+        </div>
+        <div className="flex gap-2">
+          <button type="button" onClick={() => setMode(mode === "direct" ? "hls" : "direct")} className="rounded-full bg-white/10 px-3 py-1.5 text-sm text-white">
+            {mode === "direct" ? "Use converted copy" : "Use original file"}
+          </button>
+          <button type="button" onClick={onLeave} className="rounded-full bg-white/10 px-3 py-1.5 text-sm text-white">
+            Leave
+          </button>
+        </div>
+      </div>
+
+      <div className="relative overflow-hidden rounded-3xl bg-black ring-1 ring-white/10">
+        <video
+          ref={videoRef}
+          data-testid="party-player"
+          controls
+          playsInline
+          className="aspect-video w-full bg-black"
+          onCanPlay={onCanPlay}
+          onPlay={() => send("play")}
+          onPause={() => send("pause")}
+          onSeeked={() => send("seek")}
+        />
+        {needsClick && (
+          <button
+            type="button"
+            onClick={() => {
+              setNeedsClick(false);
+              void videoRef.current?.play();
+            }}
+            className="absolute inset-0 flex items-center justify-center gap-2 bg-black/60 text-lg font-semibold text-white"
+          >
+            <Play size={24} /> Join playback
+          </button>
+        )}
+      </div>
+
+      {notice && <p className="text-sm text-white/60" data-testid="party-notice">{notice}</p>}
+      <ul className="flex flex-wrap gap-2" aria-label="In this party" data-testid="party-members">
+        {room?.members.map((m) => (
+          <li key={m.id} className={cn("rounded-full px-3 py-1 text-sm", m.connected ? "bg-emerald-400/20 text-emerald-100" : "bg-white/10 text-white/50")}>
+            {m.display_name}
+            {m.id === me.current ? " (you)" : ""}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

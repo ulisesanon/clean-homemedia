@@ -1,0 +1,652 @@
+"""Watch Party: several people watch the same video in step.
+
+How it fits together:
+
+1. A room (POST /api/watchparty/rooms) is created for one video and gets a
+   short invite code like "K7QM2D". Anyone with the code can join.
+
+2. Room state is saved in PostgreSQL (the watch_party_rooms table), not just
+   in memory, so it survives a backend restart and the plain HTTP endpoints
+   can read it. The state is stored as "at <updated_at> the video was at
+   <position_seconds>, playing or paused". While it's playing, the current
+   spot is worked out as position + time since updated_at, so nothing has to
+   be saved every second; only actual changes (play, pause, seek) are saved.
+
+3. Live updates go over a WebSocket (WS /api/watchparty/ws/{code}): a
+   connection that stays open, so the server can push changes to everyone
+   the moment they happen. The RoomHub below remembers which connections are
+   in which room. When someone presses play, pause or seeks, the server saves
+   the new state, then "broadcasts" it: sends it to every other connection in
+   that room. A connection that has gone away, or stops answering, is
+   dropped from the room without affecting anyone else (uvicorn's ping
+   notices a silent one within about 40 seconds).
+
+4. Plain HTTP fallback (POST /api/watchparty/rooms/{code}/state) does the
+   same as a WebSocket message, for clients that can't keep a WebSocket open.
+
+The server is the referee: every change gets the server's own timestamp
+(clients' clocks can be wrong) and a state_version number that goes up by
+one each time, so players can ignore a change that arrives late.
+
+Note for players (the future web page): avoid echo loops. When a player
+applies a change from the server (e.g. jumps to 12:30), its video element
+fires its own "seeked"/"play" events. If the player reported those back as
+new changes, every client would bounce the same change around for ever. So a
+player should:
+  - ignore messages it caused itself (source_member_id is its own id),
+  - not report events that happened because it applied a server change,
+  - only correct its position when it's off by more than a small threshold
+    (say 1.5 seconds), using current_position_seconds and server_timestamp,
+  - ignore any state whose state_version is lower than one it already has.
+
+Limit: connections are tracked in this backend process's memory, so this
+works with one backend process (as in docker-compose.yml). Several backend
+processes would need a shared message channel (e.g. Redis) to broadcast.
+"""
+
+import asyncio
+import contextlib
+import json
+import logging
+import math
+import re
+import secrets
+import time
+import unicodedata
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import anyio
+from fastapi import WebSocket
+from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+from starlette.websockets import WebSocketDisconnect
+
+from app.db import SessionLocal
+from app.models import MediaItem, WatchPartyMember, WatchPartyRoom
+
+logger = logging.getLogger("uvicorn.error")
+
+# Invite codes: 6 characters without look-alikes (no 0/O, 1/I/L), so they're
+# easy to read out loud. 31^6 is about 890 million possible codes, and codes
+# are picked at random, so they can't be guessed by counting.
+CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+CODE_LENGTH = 6
+_CODE_PATTERN = re.compile(f"^[{CODE_ALPHABET}]{{{CODE_LENGTH}}}$")
+
+EVENT_TYPES = ("play", "pause", "seek", "heartbeat")
+NAME_MAX_LENGTH = 50
+
+# Someone counts as "active" if heard from in the last minute (or connected).
+ACTIVE_SECONDS = 60
+# Member rows not heard from for an hour (and not connected) are tidied away.
+FORGET_MEMBERS_AFTER = timedelta(hours=1)
+# A room nobody has used for this long is deleted (checked whenever a room is
+# made), so old rooms don't pile up in the database.
+FORGET_ROOMS_AFTER = timedelta(days=1)
+# One person may start at most this many rooms per hour.
+MAX_ROOMS_PER_HOUR = 20
+# Heartbeats update "last seen" in the database at most this often.
+LAST_SEEN_WRITE_SECONDS = 15
+# A connection that can't take a message within this time is dropped, so one
+# slow viewer can't hold up everyone else. (A backstop: in practice uvicorn
+# queues outgoing messages rather than making a send wait, and its built-in
+# ping, every 20 s with 20 s to answer, closes a frozen or vanished viewer
+# within about 40 s. Measured: a silent viewer was dropped after 40 s.)
+SEND_TIMEOUT_SECONDS = 5
+# Biggest message accepted from a client (they're small JSON objects).
+MAX_MESSAGE_CHARS = 4096
+# At most this many messages per connection in RATE_WINDOW_SECONDS; more are
+# refused (players should send a seek when dragging stops, not on every pixel).
+RATE_LIMIT_MESSAGES = 20
+RATE_WINDOW_SECONDS = 5
+
+# WebSocket close codes (4000-4999 are free for applications to use).
+CLOSE_ROOM_NOT_FOUND = 4404
+
+
+class WatchPartyError(Exception):
+    """A problem to report to the client, with the HTTP status to use."""
+
+    def __init__(self, status_code: int, message: str):
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+
+
+ROOM_NOT_FOUND = "No watch party with that code."
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def iso(moment: datetime) -> str:
+    """A UTC timestamp in ISO format, e.g. "2026-12-04T18:30:05.123456+00:00"."""
+    return moment.astimezone(UTC).isoformat()
+
+
+def normalize_code(raw: str) -> str | None:
+    """Tidy a typed invite code ("k7qm2d " -> "K7QM2D"); None if it can't be one."""
+    code = raw.strip().upper()
+    return code if _CODE_PATTERN.match(code) else None
+
+
+def new_code() -> str:
+    return "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
+
+
+def clean_name(raw: str | None, default: str | None) -> str | None:
+    """A display name safe to store and show: no control characters, trimmed."""
+    if raw is None:
+        return default
+    text = "".join(ch for ch in raw if not unicodedata.category(ch).startswith("C"))
+    text = " ".join(text.split())[:NAME_MAX_LENGTH]
+    return text or default
+
+
+def clean_position(value: Any) -> float:
+    """A playback position: a real, non-negative number of seconds."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise WatchPartyError(422, "position_seconds must be a number of seconds.")
+    number = float(value)
+    if not math.isfinite(number):
+        raise WatchPartyError(422, "position_seconds must be a real number.")
+    return max(0.0, number)
+
+
+def _clamp(position: float, duration: float | None) -> float:
+    position = max(0.0, position)
+    return min(position, duration) if duration else position
+
+
+def current_position(room: WatchPartyRoom, duration: float | None, now: datetime) -> float:
+    """Where playback is right now: the saved spot, plus time elapsed if playing."""
+    position = room.position_seconds
+    if room.is_playing:
+        position += max(0.0, (now - room.updated_at).total_seconds())
+    return _clamp(position, duration)
+
+
+# ---------------------------------------------------------------------------
+# Database work (plain functions; the async code runs them in a thread)
+# ---------------------------------------------------------------------------
+
+
+def _find_room(db: Session, code: str | None, lock: bool = False) -> WatchPartyRoom:
+    if code is None:
+        raise WatchPartyError(404, ROOM_NOT_FOUND)
+    query = select(WatchPartyRoom).where(WatchPartyRoom.room_code == code)
+    if lock:
+        # "FOR UPDATE": other changes to this room wait until we've saved, so
+        # two people pressing play at the same moment can't mix up state_version.
+        query = query.with_for_update()
+    room = db.scalar(query)
+    if room is None:
+        raise WatchPartyError(404, ROOM_NOT_FOUND)
+    return room
+
+
+def _forget_old_members(db: Session, room_id: int, keep: set[int]) -> None:
+    query = delete(WatchPartyMember).where(
+        WatchPartyMember.room_id == room_id,
+        WatchPartyMember.last_seen_at < utcnow() - FORGET_MEMBERS_AFTER,
+    )
+    if keep:
+        query = query.where(WatchPartyMember.id.not_in(keep))
+    db.execute(query)
+
+
+def room_state(db: Session, room: WatchPartyRoom, connected: set[int]) -> dict:
+    """Everything a client needs to know about a room, ready to send as JSON."""
+    now = utcnow()
+    media = db.get(MediaItem, room.media_id)
+    duration = media.duration_seconds if media else None
+    active_since = now - timedelta(seconds=ACTIVE_SECONDS)
+    members = db.scalars(
+        select(WatchPartyMember).where(WatchPartyMember.room_id == room.id).order_by(WatchPartyMember.id)
+    )
+    return {
+        "room_code": room.room_code,
+        "media": {
+            "id": room.media_id,
+            "title": media.title if media else None,
+            "duration_seconds": duration,
+        },
+        "host_label": room.host_label,
+        "is_playing": room.is_playing,
+        # The spot saved at updated_at...
+        "position_seconds": room.position_seconds,
+        "updated_at": iso(room.updated_at),
+        # ...and where that means playback is at server_timestamp. Players
+        # compare this with their own position to decide whether to correct.
+        "current_position_seconds": current_position(room, duration, now),
+        "server_timestamp": iso(now),
+        "state_version": room.state_version,
+        "members": [
+            {
+                "id": m.id,
+                "display_name": m.display_name,
+                "last_seen_at": iso(m.last_seen_at),
+                "connected": m.id in connected,
+            }
+            for m in members
+            if m.id in connected or m.last_seen_at >= active_since
+        ],
+    }
+
+
+_rooms_started: dict[int, deque[float]] = {}
+
+
+def check_room_allowance(user_id: int) -> None:
+    """Count one new room for this person; 429 if they've started too many this hour."""
+    cutoff = time.monotonic() - 3600
+    started = _rooms_started.setdefault(user_id, deque())
+    while started and started[0] <= cutoff:
+        started.popleft()
+    if len(started) >= MAX_ROOMS_PER_HOUR:
+        raise WatchPartyError(429, "You've started a lot of watch parties this hour. Reuse one, or wait a while.")
+    started.append(time.monotonic())
+
+
+def _forget_idle_rooms(db: Session, now: datetime) -> None:
+    """Delete rooms with no playback change and no one around for FORGET_ROOMS_AFTER.
+
+    Their member lists go with them (the database's ON DELETE CASCADE).
+    Someone still connected is "seen" every few seconds, so their room stays.
+    """
+    cutoff = now - FORGET_ROOMS_AFTER
+    recently_seen = select(WatchPartyMember.id).where(
+        WatchPartyMember.room_id == WatchPartyRoom.id, WatchPartyMember.last_seen_at >= cutoff
+    )
+    db.execute(
+        delete(WatchPartyRoom)
+        .where(WatchPartyRoom.updated_at < cutoff, ~recently_seen.exists())
+        .execution_options(synchronize_session=False)
+    )
+
+
+def create_room(db: Session, media_id: int, host_label: str | None, display_name: str | None) -> tuple[dict, dict]:
+    """Make a room (and its first member). Returns (room state, that member)."""
+    media = db.get(MediaItem, media_id)
+    if media is None:
+        raise WatchPartyError(404, "No video with that id in the catalog.")
+    name = clean_name(display_name, "Host")
+    label = clean_name(host_label, None) or clean_name(display_name, None)
+    now = utcnow()
+    _forget_idle_rooms(db, now)
+    for _attempt in range(10):
+        room = WatchPartyRoom(
+            room_code=new_code(),
+            media_id=media_id,
+            position_seconds=0.0,
+            is_playing=False,
+            host_label=label,
+            state_version=0,
+            updated_at=now,
+        )
+        try:
+            with db.begin_nested():  # a "savepoint": undo just this if the code is taken
+                db.add(room)
+                db.flush()
+            break
+        except IntegrityError:
+            continue  # someone else has this code (very unlikely); pick another
+    else:
+        raise WatchPartyError(503, "Couldn't find a free room code. Try again.")
+    member = WatchPartyMember(room_id=room.id, display_name=name, last_seen_at=now)
+    db.add(member)
+    db.commit()
+    return room_state(db, room, set()), {"id": member.id, "display_name": member.display_name}
+
+
+def get_room_state(db: Session, code: str | None, connected: set[int]) -> dict:
+    room = _find_room(db, code)
+    _forget_old_members(db, room.id, connected)
+    db.commit()
+    return room_state(db, room, connected)
+
+
+def apply_event(
+    db: Session,
+    code: str | None,
+    event_type: str,
+    position: float | None,
+    is_playing: bool | None,
+    member_id: int | None,
+    connected: set[int],
+) -> tuple[dict, bool]:
+    """Apply a playback event. Returns (room state, whether the state changed).
+
+    play:      starts playing (from position_seconds, or from where it is).
+    pause:     pauses (at position_seconds, or where it is).
+    seek:      jumps to position_seconds; keeps playing/paused unless
+               is_playing says otherwise.
+    heartbeat: "I'm still here". Changes nothing; the answer lets the sender
+               check it's in step. (So that players don't fight over the
+               position, only real actions move it.)
+    """
+    if event_type not in EVENT_TYPES:
+        raise WatchPartyError(422, f"event_type must be one of: {', '.join(EVENT_TYPES)}.")
+    if event_type == "seek" and position is None:
+        raise WatchPartyError(422, "A seek needs position_seconds.")
+    room = _find_room(db, code, lock=event_type != "heartbeat")
+    now = utcnow()
+    if member_id is not None:
+        _touch(db, room.id, member_id, now)
+    if event_type == "heartbeat":
+        db.commit()
+        return room_state(db, room, connected), False
+
+    media = db.get(MediaItem, room.media_id)
+    duration = media.duration_seconds if media else None
+    target = _clamp(position, duration) if position is not None else current_position(room, duration, now)
+    room.position_seconds = target
+    if event_type == "play":
+        room.is_playing = True
+    elif event_type == "pause":
+        room.is_playing = False
+    elif is_playing is not None:
+        room.is_playing = is_playing
+    room.updated_at = now
+    room.state_version += 1
+    db.commit()
+    return room_state(db, room, connected), True
+
+
+def _touch(db: Session, room_id: int, member_id: int, now: datetime) -> None:
+    member = db.get(WatchPartyMember, member_id)
+    if member is not None and member.room_id == room_id:
+        member.last_seen_at = now
+
+
+def touch_member(db: Session, room_code: str, member_id: int) -> None:
+    room = db.scalar(select(WatchPartyRoom.id).where(WatchPartyRoom.room_code == room_code))
+    if room is not None:
+        _touch(db, room, member_id, utcnow())
+        db.commit()
+
+
+def join_room(
+    db: Session, code: str | None, display_name: str | None, member_id: int | None, connected: set[int]
+) -> dict:
+    """Add someone to a room (or welcome back an existing member). Returns the member.
+
+    An existing member id is only reused if no open connection is using it.
+    Otherwise (say, the same link open in two tabs) the newcomer gets their
+    own member: two connections sharing one would delete it when the first
+    one left, removing the other, still-connected one from the room.
+    """
+    room = _find_room(db, code)
+    now = utcnow()
+    member = db.get(WatchPartyMember, member_id) if member_id and member_id not in connected else None
+    if member is None or member.room_id != room.id:
+        member = WatchPartyMember(room_id=room.id, display_name=clean_name(display_name, "Guest"), last_seen_at=now)
+        db.add(member)
+    else:
+        member.last_seen_at = now
+        member.display_name = clean_name(display_name, member.display_name)
+    db.commit()
+    return {"id": member.id, "display_name": member.display_name}
+
+
+def leave_room(db: Session, member_id: int) -> None:
+    db.execute(delete(WatchPartyMember).where(WatchPartyMember.id == member_id))
+    db.commit()
+
+
+def _in_session(work, *args):
+    """Run one piece of database work in its own short session."""
+    with SessionLocal() as db:
+        return work(db, *args)
+
+
+async def run_db(work, *args):
+    """Run database work in a worker thread, so the server keeps answering meanwhile."""
+    return await anyio.to_thread.run_sync(_in_session, work, *args)
+
+
+# ---------------------------------------------------------------------------
+# Live connections: who is in which room, and sending to them
+# ---------------------------------------------------------------------------
+
+
+@dataclass(eq=False)
+class Connection:
+    """One open WebSocket in a room."""
+
+    websocket: WebSocket
+    member_id: int
+    display_name: str
+    client_id: str | None = None
+    last_seen_written: float = field(default_factory=time.monotonic)
+    recent_messages: deque = field(default_factory=deque)
+    # Only one message is written to a connection at a time (a broadcast and
+    # a direct reply could otherwise overlap).
+    send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+class RoomHub:
+    """Keeps track of the open connections in each room and sends to them."""
+
+    def __init__(self) -> None:
+        self._rooms: dict[str, set[Connection]] = {}
+
+    def join(self, code: str, connection: Connection) -> None:
+        self._rooms.setdefault(code, set()).add(connection)
+
+    def leave(self, code: str, connection: Connection) -> bool:
+        """Remove a connection. Returns False if it was already gone."""
+        connections = self._rooms.get(code)
+        if not connections or connection not in connections:
+            return False
+        connections.discard(connection)
+        if not connections:
+            del self._rooms[code]
+        return True
+
+    def connected_member_ids(self, code: str | None) -> set[int]:
+        return {c.member_id for c in self._rooms.get(code or "", ())}
+
+    def connection_count(self, code: str) -> int:
+        return len(self._rooms.get(code, ()))
+
+    async def send(self, code: str, connection: Connection, message: dict) -> bool:
+        """Send to one connection. If it fails or takes too long, drop the connection."""
+        try:
+            with anyio.fail_after(SEND_TIMEOUT_SECONDS):
+                async with connection.send_lock:
+                    await connection.websocket.send_json(message)
+            return True
+        except Exception:  # gone, broken, or too slow: all handled the same way
+            if self.leave(code, connection):
+                logger.info("Watch party %s: dropped an unresponsive connection", code)
+            with anyio.move_on_after(1, shield=True), contextlib.suppress(Exception):
+                await connection.websocket.close()
+            return False
+
+    async def broadcast(self, code: str, message: dict, exclude: Connection | None = None) -> None:
+        """Send to everyone in the room (except `exclude`), all at once.
+
+        Sending in parallel means one slow viewer doesn't delay the others;
+        each send has its own time limit (see send).
+        """
+        targets = [c for c in self._rooms.get(code, ()) if c is not exclude]
+        if targets:
+            await asyncio.gather(*(self.send(code, c, message) for c in targets))
+
+
+hub = RoomHub()
+
+
+# ---------------------------------------------------------------------------
+# The WebSocket conversation
+# ---------------------------------------------------------------------------
+
+
+def _within_rate_limit(connection: Connection) -> bool:
+    now = time.monotonic()
+    recent = connection.recent_messages
+    while recent and now - recent[0] > RATE_WINDOW_SECONDS:
+        recent.popleft()
+    if len(recent) >= RATE_LIMIT_MESSAGES:
+        return False
+    recent.append(now)
+    return True
+
+
+def _read_event(text: str) -> tuple[str, float | None, bool | None, str | None]:
+    """Check a client message. Returns (event_type, position, is_playing, client_id)."""
+    if len(text) > MAX_MESSAGE_CHARS:
+        raise WatchPartyError(413, "Message too large.")
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        raise WatchPartyError(400, 'Messages must be JSON, e.g. {"type": "play", "position_seconds": 12.5}.') from error
+    if not isinstance(data, dict):
+        raise WatchPartyError(400, "Messages must be JSON objects.")
+    event_type = data.get("type", data.get("event_type"))
+    if event_type not in EVENT_TYPES:
+        raise WatchPartyError(422, f'"type" must be one of: {", ".join(EVENT_TYPES)}.')
+    position = data.get("position_seconds")
+    position = None if position is None else clean_position(position)
+    is_playing = data.get("is_playing")
+    if is_playing is not None and not isinstance(is_playing, bool):
+        raise WatchPartyError(422, "is_playing must be true or false.")
+    client_id = data.get("client_id")
+    client_id = client_id[:64] if isinstance(client_id, str) else None
+    return event_type, position, is_playing, client_id
+
+
+async def handle_websocket(
+    websocket: WebSocket, room_code: str, display_name: str | None, member_id: int | None, client_id: str | None
+) -> None:
+    """Look after one viewer's live connection, from joining until leaving.
+
+    Messages the server sends (all JSON, all with "type"):
+      snapshot       right after connecting: the room, and who "you" are
+      state          someone else played, paused or seeked (with the new room state)
+      ack            your own change was saved (with the new room state)
+      sync           answer to your heartbeat (the room state, to check you're in step)
+      member_joined / member_left
+      error          something was wrong with your last message (connection stays open)
+
+    Messages a client sends: {"type": "play" | "pause" | "seek" | "heartbeat",
+    "position_seconds": 12.5, "is_playing": true (optional), "client_id": "..." (optional)}
+    """
+    code = normalize_code(room_code)
+    await websocket.accept()
+    try:
+        member = await run_db(join_room, code, display_name, member_id, hub.connected_member_ids(code))
+    except WatchPartyError as error:
+        # Accept-then-close, so the client gets a readable reason and a clear
+        # close code instead of an anonymous refused connection.
+        with contextlib.suppress(Exception):
+            await websocket.send_json({"type": "error", "detail": error.message})
+            await websocket.close(code=CLOSE_ROOM_NOT_FOUND, reason=error.message)
+        return
+
+    connection = Connection(websocket, member["id"], member["display_name"], (client_id or "")[:64] or None)
+    hub.join(code, connection)
+    logger.info("Watch party %s: %s joined (%d connected)", code, member["display_name"], hub.connection_count(code))
+    try:
+        # The snapshot must be the first thing this viewer receives. Holding
+        # this connection's send lock while it's prepared makes any broadcast
+        # that happens meanwhile wait, and arrive after it (with a state_version
+        # the player can compare). Joining the hub before taking the snapshot
+        # means no change can be missed in between.
+        async with connection.send_lock:
+            state = await run_db(get_room_state, code, hub.connected_member_ids(code))
+            try:
+                with anyio.fail_after(SEND_TIMEOUT_SECONDS):
+                    await websocket.send_json({"type": "snapshot", "you": member, "room": state})
+            except Exception:
+                return  # gone already (or too slow); tidied up below
+        await hub.broadcast(code, {"type": "member_joined", "member": member, "room": state}, exclude=connection)
+        await _conversation(code, connection)
+    except WebSocketDisconnect:
+        pass  # they left; tidied up below
+    except Exception:
+        # Anything unexpected ends only this viewer's connection, never the
+        # backend; the details go to the log.
+        logger.exception("Watch party %s: connection of %s failed", code, member["display_name"])
+    finally:
+        # Shielded: this clean-up must finish even if the server is stopping
+        # or the connection was cancelled mid-way.
+        with anyio.CancelScope(shield=True):
+            hub.leave(code, connection)
+            try:
+                await run_db(leave_room, connection.member_id)
+                if hub.connection_count(code):
+                    state = await run_db(get_room_state, code, hub.connected_member_ids(code))
+                    await hub.broadcast(code, {"type": "member_left", "member": member, "room": state})
+            except WatchPartyError:
+                pass  # the room itself was deleted meanwhile (its video left the catalog)
+            except Exception:
+                logger.exception("Watch party %s: problem while tidying up after %s", code, member["display_name"])
+            logger.info("Watch party %s: %s left", code, member["display_name"])
+
+
+async def _conversation(code: str, connection: Connection) -> None:
+    """Read messages from one viewer until they disconnect."""
+    websocket = connection.websocket
+    while True:
+        message = await websocket.receive()
+        if message["type"] == "websocket.disconnect":
+            return
+        text = message.get("text")
+        try:
+            if text is None:
+                raise WatchPartyError(400, "Send text messages (JSON), not binary data.")
+            if not _within_rate_limit(connection):
+                raise WatchPartyError(429, "Too many messages; slow down (send seeks when dragging stops).")
+            event_type, position, is_playing, client_id = _read_event(text)
+            state, changed = await run_db(
+                apply_event, code, event_type, position, is_playing, None, hub.connected_member_ids(code)
+            )
+        except WatchPartyError as error:
+            if error.status_code == 404:  # the room was deleted while they were in it
+                await hub.send(code, connection, {"type": "error", "detail": error.message})
+                with contextlib.suppress(Exception):
+                    await websocket.close(code=CLOSE_ROOM_NOT_FOUND, reason=error.message)
+                return
+            await hub.send(code, connection, {"type": "error", "detail": error.message})
+            continue
+        except Exception:
+            # Never let one bad moment (say, the database restarting) end the
+            # backend or the connection; log it and tell the viewer.
+            logger.exception("Watch party %s: couldn't handle a message", code)
+            await hub.send(
+                code, connection, {"type": "error", "detail": "The server couldn't save that change. Try again."}
+            )
+            continue
+
+        await _note_seen(code, connection)
+        if not changed:
+            await hub.send(code, connection, {"type": "sync", "room": state})
+            continue
+        details = {
+            "event_type": event_type,
+            "source_member_id": connection.member_id,
+            "client_id": client_id or connection.client_id,
+            "room": state,
+        }
+        await hub.send(code, connection, {"type": "ack", **details})
+        await hub.broadcast(code, {"type": "state", **details}, exclude=connection)
+
+
+async def _note_seen(code: str, connection: Connection) -> None:
+    """Record that this viewer is still here (in the database at most every 15 s)."""
+    now = time.monotonic()
+    if now - connection.last_seen_written >= LAST_SEEN_WRITE_SECONDS:
+        connection.last_seen_written = now
+        await run_db(touch_member, code, connection.member_id)

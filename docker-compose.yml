@@ -11,6 +11,10 @@ services:
     # devices on your network.
     ports:
       - "127.0.0.1:5432:5432"
+    # Programs in this container can't gain extra rights (e.g. through
+    # "setuid" programs), even if something inside were compromised.
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -31,15 +35,70 @@ services:
       MEDIA_DIR: /media
       TRANSCODE_CACHE_DIR: /tmp/transcode-cache
       TRANSCODE_HW_ACCEL: ${TRANSCODE_HW_ACCEL:-none}
+      # Largest the HLS conversion cache may get (least recently used videos
+      # are removed first; they're converted again if needed).
+      TRANSCODE_CACHE_MAX_GB: ${TRANSCODE_CACHE_MAX_GB:-50}
+      # Live TV (optional). Leave empty to turn Live TV off. Each can be a web
+      # address (http/https), a file:// address, or a file in /livetv or /media.
+      LIVE_TV_M3U_URL: ${LIVE_TV_M3U_URL:-}
+      LIVE_TV_XMLTV_URL: ${LIVE_TV_XMLTV_URL:-}
+      # Only with a provider's web playlist whose channels are on a tuner box at
+      # home: the tuner's address(es), e.g. "192.168.1.20". (Your own local
+      # playlist file may use home-network addresses without this.)
+      LIVE_TV_TRUSTED_HOSTS: ${LIVE_TV_TRUSTED_HOSTS:-}
+      # How often the channel list and guide are refreshed automatically (seconds).
+      GUIDE_REFRESH_SECONDS: ${GUIDE_REFRESH_SECONDS:-3600}
+      # Watch Party: largest WebSocket message the backend accepts (bytes). The
+      # messages are tiny; the default (16 MB) would let one client make the
+      # server hold a huge message in memory.
+      UVICORN_WS_MAX_SIZE: "65536"
+      # The library updates by itself (no Scan button): when files change, and
+      # every LIBRARY_RESCAN_SECONDS as a safety net for drives that don't
+      # report changes (network shares, Windows drives under WSL2/Docker Desktop).
+      LIBRARY_RESCAN_SECONDS: ${LIBRARY_RESCAN_SECONDS:-600}
+      # Posters, descriptions, cast, ratings, trailers, and searching for titles
+      # you don't have yet (free key from themoviedb.org). Optional.
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+      TMDB_REGION: ${TMDB_REGION:-US}
+      # "Request title" sends movies to Radarr and shows to Sonarr. Optional.
+      RADARR_URL: ${RADARR_URL:-}
+      RADARR_API_KEY: ${RADARR_API_KEY:-}
+      RADARR_ROOT_FOLDER: ${RADARR_ROOT_FOLDER:-}
+      RADARR_QUALITY_PROFILE: ${RADARR_QUALITY_PROFILE:-}
+      SONARR_URL: ${SONARR_URL:-}
+      SONARR_API_KEY: ${SONARR_API_KEY:-}
+      SONARR_ROOT_FOLDER: ${SONARR_ROOT_FOLDER:-}
+      SONARR_QUALITY_PROFILE: ${SONARR_QUALITY_PROFILE:-}
+      # Lets Sonarr/Radarr say "a download finished" so the library checks at
+      # once (a long random password you also put in their webhook). Optional.
+      LIBRARY_WEBHOOK_TOKEN: ${LIBRARY_WEBHOOK_TOKEN:-}
+      # Watching from other devices at home (phone, TV, laptop): the names or
+      # addresses you'll type in their browsers, e.g. "192.168.1.50,razer".
+      # Also set BIND_ADDRESS=0.0.0.0 (see "ports" below).
+      PUBLIC_HOSTNAMES: ${PUBLIC_HOSTNAMES:-}
+      # true when the site is served over https (e.g. Tailscale or a reverse proxy).
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
     # ":ro" = read-only: the backend can read its code and your videos but
     # never change them (the code mount was writable before; tightened after a
     # Greptile security review).
     volumes:
       - ./backend:/app:ro
       - ${MEDIA_HOST_PATH:-./test-media}:/media:ro
+      # Your own Live TV playlist/guide files (read-only), see livetv/README.md.
+      - ./livetv:/livetv:ro
       - transcode_cache:/tmp/transcode-cache
+    # BIND_ADDRESS: 127.0.0.1 = only this computer (the default, safest);
+    # 0.0.0.0 = also other devices on your home network (sign-in protects it).
     ports:
-      - "127.0.0.1:8000:8000"
+      - "${BIND_ADDRESS:-127.0.0.1}:8000:8000"
+    # The backend runs as an ordinary user and needs none of the special
+    # Linux powers ("capabilities") containers get by default, so all are
+    # removed, and it can't gain new rights later. If ffprobe/FFmpeg were ever
+    # tricked by a booby-trapped video file, this limits what it could do.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8000/health || exit 1"]
       interval: 10s
@@ -54,21 +113,34 @@ services:
     image: node:22-alpine
     working_dir: /app
     environment:
-      NEXT_PUBLIC_API_URL: http://localhost:8000
+      # "auto" = the backend is at the same address as the page, port 8000
+      # (so it also works when the page is opened from a phone or TV).
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-auto}
+      # Names other devices use to open the page (allowed by the dev server).
+      PUBLIC_HOSTNAMES: ${PUBLIC_HOSTNAMES:-}
+      # development (default; reloads when code changes) or production
+      # (faster; use it on the Razer, see docs/install-razer.md).
+      FRONTEND_MODE: ${FRONTEND_MODE:-development}
       # Don't send anonymous usage statistics to the Next.js developers.
       NEXT_TELEMETRY_DISABLED: "1"
     volumes:
       - ./frontend:/app
       - frontend_node_modules:/app/node_modules
     ports:
-      - "127.0.0.1:3000:3000"
+      - "${BIND_ADDRESS:-127.0.0.1}:3000:3000"
+    security_opt:
+      - no-new-privileges:true
     command: >
       sh -c "if [ ! -f package.json ]; then
         echo 'Missing frontend/package.json — scaffold Next.js first';
         sleep infinity;
       fi && if [ ! -d node_modules/.bin ]; then
         npm install;
-      fi && exec npm run dev -- -H 0.0.0.0"
+      fi && if [ "$${FRONTEND_MODE}" = production ]; then
+        npm run build && exec npm start -- -H 0.0.0.0;
+      else
+        exec npm run dev -- -H 0.0.0.0;
+      fi"
     depends_on:
       backend:
         condition: service_healthy

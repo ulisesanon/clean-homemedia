@@ -1,0 +1,26 @@
+# Add-on for a computer with an NVIDIA graphics card (e.g. the Razer):
+# video conversion (HLS) runs on the graphics card instead of the processor,
+# which is many times faster and leaves the processor free.
+#
+# Use it together with the main file:
+#   docker compose -f docker-compose.yml -f docker-compose.nvidia.yml up -d --build
+#
+# Needs: an up-to-date NVIDIA driver, and Docker with GPU support (Docker
+# Desktop on Windows with the WSL 2 engine has it built in; on Linux install
+# the "NVIDIA Container Toolkit"). See docs/install-razer.md.
+#
+# If the card isn't reachable for some reason, conversions automatically fall
+# back to the processor (and the backend log says so), so playback still works.
+services:
+  backend:
+    environment:
+      TRANSCODE_HW_ACCEL: nvenc
+      # Lets the container use the card's video encoder (NVENC), not just compute.
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu, video]

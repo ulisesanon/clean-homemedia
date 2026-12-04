@@ -1,4 +1,4 @@
-# Troubleshooting Reference: Vertical Slice 1 (Docker, Fedora 45, FastAPI & Next.js)
+# Troubleshooting Reference (Docker, Fedora 45, FastAPI & Next.js, Live TV, Watch Party)
 
 Use this guide when something fails to build, start, or connect during Vertical Slice 1 setup on macOS (M5 MacBook Pro + OrbStack/Docker CLI) or Linux containers.
 
@@ -48,11 +48,11 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **What to Check If It Fails:** `docker compose logs backend` shows the Python error. `docker compose ps` shows the frontend stuck as "Created" while it waits.
 
 ### "Invalid host header" (400) or "Requests from other websites aren't allowed" (403)
-- **Why:** the backend has no login yet, so it protects itself two ways: it only answers requests addressed to `localhost` or `127.0.0.1` (this blocks a trick called DNS rebinding, where a malicious website could read your library), and it refuses changes (scan, convert, save progress) coming from any website other than the media server's own page at `http://localhost:3000` or `http://127.0.0.1:3000`.
+- **Why:** the backend has no login yet, so it protects itself two ways: it only answers requests addressed to `localhost` or `127.0.0.1` (this blocks a trick called DNS rebinding, where a malicious website could read your library), and it refuses requests made by any website other than the media server's own page at `http://localhost:3000` or `http://127.0.0.1:3000`: changes (scan, convert, save progress), and also videos embedded in another site's page (which could otherwise play your videos and reveal what's in your library). Apps and tools that aren't web pages (curl, later Infuse) aren't affected.
 - **What to Do:** open the web page at `http://localhost:3000` (not another address). If you later reach the backend by another name, add it to the `ALLOWED_HOSTS` environment variable (comma-separated, for example `localhost,127.0.0.1,mediaserver.local`). Plain `curl` commands keep working.
 
 ### "The transcode cache folder isn't writable" / Permission Denied
-- **Why:** for safety, the backend runs as a normal user (`app`), not as root, and its code folder is mounted read-only. A transcode cache created by an older version (which ran as root) belongs to root, so HLS conversion can't write to it.
+- **Why:** for safety, the backend runs as a normal user (`app`, user ID 1000), not as root, and its code folder is mounted read-only. A transcode cache created by an older version (which ran as root, or as user ID 10001) belongs to that other user, so HLS conversion can't write to it.
 - **What to Do:** run `docker compose down`, then `docker volume rm clean-homemedia_transcode_cache`, then `docker compose up --build`. Only converted HLS copies are deleted; your videos, catalog and watch progress are untouched.
 - **Videos not found on a Linux server:** the `app` user must be able to read your media files. They usually are (readable by everyone); if not, make them readable with `chmod -R a+rX /path/to/videos`.
 
@@ -77,20 +77,57 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **Issue:** The backend sees `./test-media` as `/media` (read-only). If the folder is empty, there's nothing to index or play.
 - **What to Check If It Fails:** Put a short `.mp4` or `.mkv` in `test-media/`; `test-media/README.md` has an FFmpeg command that makes a 2-second test clip. To use a real library, start with `MEDIA_HOST_PATH=/path/to/videos docker compose up`.
 
-### Scan Skips a File or Finds Nothing
-- **How the scan works:** `POST /api/index/scan` (the **Scan Media** button) looks for `.mp4`, `.mkv`, `.avi`, `.mov`, `.m4v` and `.webm` files in the media folder, reads each with `ffprobe` (15-second limit per file), and saves one row per file in PostgreSQL. It ignores hidden files (names starting with `.`, such as macOS `._*` and `.DS_Store`) and shortcuts pointing outside the media folder.
-- **A file is "skipped":** the scan result lists it under `errors` with the reason, for example *ffprobe could not read this file* (damaged or not really a video), *no video track found*, or *ffprobe took longer than 15 seconds*. The rest of the scan still finishes.
-- **"files_found": 0:** the folder is empty, or the videos have another extension. Check `docker compose exec backend ls -la /media`.
-- **Deleted videos:** a scan removes catalog entries for videos no longer in the folder (your files are never touched). **Safety rule:** if a scan finds no videos at all, nothing is removed and the result says the entries were kept, because an empty folder usually means a drive isn't connected. Reconnect it and scan again.
-- **"file name has unusual characters; rename it to add it":** the name contains bytes that aren't valid text (it happens with files copied from old Linux or Windows drives). Rename the file and scan again.
-- **"couldn't open this folder":** a subfolder couldn't be read (permissions, or a network drive dropped out). As a precaution, that scan removes nothing from the catalog. Fix access and scan again.
-- **"A scan is already running":** only one scan runs at a time; wait for the first to finish.
-- **Database errors on scan:** run `docker compose logs backend db`. The catalog table is created automatically when the backend starts.
+### A Video Doesn't Appear in the Library
+- **How it works:** there's no Scan button. The backend checks the media folder by itself (library.py): at startup, a few seconds after files change, and every `LIBRARY_RESCAN_SECONDS` (default 600) as a safety net. It looks for `.mp4`, `.mkv`, `.avi`, `.mov`, `.m4v` and `.webm` files, skips files it has already read and that haven't changed, and reads new ones with `ffprobe`. Hidden files (names starting with `.`) are ignored. `GET /api/library/status` (signed in) shows the last check and its summary.
+- **Windows drives, network drives (NAS):** they don't report changes, so new files appear at the next timed check (up to 10 minutes). Lower `LIBRARY_RESCAN_SECONDS` (e.g. 120) for quicker pickup.
+- **A file is "skipped":** the last check's summary (`last_summary.errors` in `/api/library/status`) gives the reason, e.g. *ffprobe could not read this file* (damaged or not a video), *no video track found*, *ffprobe took longer than 15 seconds*. The backend log has it too: `docker compose logs backend | grep Library`.
+- **Movie or show?** Files named like `Show Name - S01E02 - Title.mkv`, `Show.Name.S01E02.mkv`, `1x02`, or kept in `Show Name/Season 1/` folders are episodes; everything else is a movie. Names like `Movie Name (2020).mkv` give the year too.
+- **Deleted videos:** catalog entries for files no longer in the folder are removed (your files are never touched). **Safety rule:** if the folder looks empty, or a subfolder can't be opened, nothing is removed (an unplugged drive must not wipe your library and watch progress). Reconnect it; the next check picks everything up.
+- **"file name has unusual characters; rename it to add it":** the name contains bytes that aren't valid text. Rename the file.
+- **`LIBRARY_WATCH=false`:** turns off file watching (only the timer), e.g. if the system's limit on watched folders is reached with a very large library.
+
+### Signing In, Profiles and the Kids' Lock
+- **First start:** the page asks you to create the first account (the administrator), with a **setup code** from the server's log: `docker compose logs backend | grep "setup code"`. Only someone who can read the server's log can create this account. "Wrong setup code": the backend restarted and made a new code, so look in the log again (use the newest one).
+- **Adding people:** the administrator uses **People**. Each person has their own progress, watched marks and hidden videos.
+- **"Too many wrong passwords. Wait 15 minutes":** 10 wrong passwords in 15 minutes for one account from one address pause sign-in for it. (With Docker Desktop all devices may appear as one address, so a wrong-password spree on one device also pauses the others for that account.)
+- **Forgotten password:** an administrator resets it under **People**. If the only administrator forgot theirs, reset it in the database: ask for help with a command, it's a one-liner.
+- **Kids' profiles see almost nothing:** a kid only sees titles with a known age rating at or below their level, and ratings come from TMDB. Without `TMDB_API_KEY`, nothing has a rating, so kids see nothing. Kids also can't use Live TV or request titles.
+- **Command-line checks need sign-in:** sign in once and keep the cookie, then pass it with `-b`: `curl -c cookies.txt -H 'Origin: http://localhost:3000' -H 'Content-Type: application/json' -d '{"username":"you","password":"your-password"}' http://localhost:8000/api/auth/login`, then e.g. `curl -b cookies.txt http://localhost:8000/api/media`.
+
+### Posters, Details and Trailers (TMDB)
+- **No posters:** set `TMDB_API_KEY` in `.env` (free from themoviedb.org: Settings → API; either the long "Read Access Token" or the short "API Key" works), then `docker compose up -d backend`. Details are fetched in the background in batches; new videos get them within a minute or so.
+- **Wrong match:** matching uses the file name (and year, if present). Renaming the file to `Title (Year).ext` usually fixes it.
+- **"TMDB refused the key":** the key is wrong or was copied with spaces. The backend log has `Metadata:` lines.
+- **Posters load from image.tmdb.org** directly in the browser; if a network blocks it, the coloured placeholders are shown instead.
+
+### Search and "Request title"
+- **No "Not in your library" results:** searching for titles you don't have needs `TMDB_API_KEY`.
+- **"Requested (waiting for a download app)":** Radarr/Sonarr aren't connected. Set `RADARR_URL`, `RADARR_API_KEY` (movies) and `SONARR_URL`, `SONARR_API_KEY` (shows) in `.env` and restart the backend; request the title again to send it.
+- **"Couldn't reach Radarr…" / "refused the API key":** check the address (from inside Docker, an app on the same computer is `http://host.docker.internal:7878`, not `localhost`) and the key (Settings → General in the app).
+- **Downloaded but never "available":** the download app must save into the same folder the server reads (`MEDIA_HOST_PATH`). Once the file is in the library and matched on TMDB, the request turns "available".
+
+### Player Extras
+- **Subtitles:** the list shows tracks inside the file and `.srt`/`.vtt` files next to the video with the same name (`Movie.srt`, `Movie.en.srt`). Picture-based subtitles (Blu-ray PGS, DVD) can't be shown in a browser and aren't listed.
+- **Audio language:** choosing a track other than the first switches to the converted copy (browsers can't switch audio tracks in the original file). The first conversion for each choice takes a while.
+- **Quality:** for slow connections, pick 720p or 480p (in converted mode). Each quality is converted once and kept.
+- **Skip intro:** appears when the file has a chapter named like "Intro", "Opening" or "Recap". Files without chapters don't get it.
+- **Next episode:** at the end of an episode, the next one starts after a 10-second countdown (Cancel stops it).
+- **AirPlay:** Safari shows its AirPlay button on the video. The Apple TV must be able to reach the server's address (see "Other devices" below).
+
+### Other Devices at Home (Phones, Tablets, TVs)
+- Set `BIND_ADDRESS=0.0.0.0` and `PUBLIC_HOSTNAMES` to the address you'll type (e.g. `192.168.1.50`), restart, and open `http://192.168.1.50:3000` on the device. Use `FRONTEND_MODE=production` for speed. See docs/install-razer.md.
+- **"Invalid host header" (400) from another device:** its address isn't in `PUBLIC_HOSTNAMES`.
+- **Page loads but says it can't reach the backend:** a firewall blocks port 8000 (Windows: allow ports 3000 and 8000 on private networks).
+
+### Graphics Card (NVIDIA) on the Razer
+- Start with `docker compose -f docker-compose.yml -f docker-compose.nvidia.yml up -d --build`. The status pill says "HW accel: nvenc" once conversions use the card.
+- **It says "none":** the card wasn't usable, and conversions fell back to the processor (they still work, just slower). `docker compose logs backend | grep -i hardware` says why. Check `docker run --rm --gpus all nvidia/cuda:12.6.3-base-ubuntu24.04 nvidia-smi` works, update the NVIDIA driver, and restart the backend.
 
 ### Watch Progress
 - **How it works:** while a video plays, the player saves your position every ~10 seconds, and also when you pause, reach the end, or switch videos (`PUT /api/progress/{id}`). It's stored in PostgreSQL, so it survives restarts. Reaching 95% marks a video **Watched**; watched videos start from the beginning.
 - **It doesn't resume:** positions in the first 5 seconds, or the last 5 seconds, aren't resumed. Check what's saved with `curl http://localhost:8000/api/progress/1` (use the video's id from `GET /api/media`).
 - **"Couldn't save your place":** the backend or database isn't reachable; check `docker compose ps`. Playback continues; the next save tries again.
+- **Two tabs or devices playing the same video:** the one opened (or reloaded) most recently "wins": saves from an older tab are ignored until that tab is reloaded. This is what stops a slow save from an old tab overwriting your newer position.
 - **Progress disappeared:** progress belongs to a catalog entry. If a video is removed from the catalog (its file was deleted or renamed), its progress goes too. Renaming a file counts as a new video. `docker compose down -v` erases all progress.
 - **Backend log says "Database not ready yet (try N of 10)":** normal on first start; the backend waits for PostgreSQL and tries again.
 
@@ -99,10 +136,40 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **HLS takes a long time to start:** the first time, FFmpeg converts the whole video before playback starts, using the processor only on a Mac (`TRANSCODE_HW_ACCEL=none`). A long movie can take many minutes. The result is cached, so the next time is instant. Conversions longer than 2 hours are stopped.
 - **"FFmpeg couldn't convert this video: …":** the end of FFmpeg's own error message is shown. Usually the file is damaged. `docker compose logs backend` has more detail.
 - **"Already converting 2 videos…":** at most two HLS conversions run at once, so the server stays responsive. Wait for one to finish, or use Direct stream. (A conversion keeps going even if you switch to another video, and its result is saved for next time.)
+- **"Converting for HLS… (already in progress, checking again every few seconds)":** this video is already being converted (by an earlier click or another viewer). The player checks back every 3 seconds and starts playing when it's ready; nothing to do. Behind the scenes the backend answers "409, already being converted" instead of making each request wait, so many requests can't tie up the server.
 - **"Something went wrong on the server. Details are in the backend logs.":** an unexpected error. Run `docker compose logs backend` and look for "Unexpected error"; paste the lines after it when asking for help. A common cause is the database not running (`docker compose ps`).
 - **`Module not found: Can't resolve 'hls.js'`:** the frontend was started before the HLS player was added, so its package wasn't installed. Run `docker compose run --rm frontend npm install`, then `docker compose restart frontend`.
-- **HLS cache:** converted files are kept in the `transcode_cache` Docker volume and reused. A video that changes is converted again automatically. The cache isn't cleaned up automatically yet; to empty it, run `docker compose down` and then `docker volume rm clean-homemedia_transcode_cache` (your videos and catalog are not affected).
+- **HLS cache:** converted files are kept in the `transcode_cache` Docker volume and reused. A video that changes is converted again automatically into a new "version"; anyone still watching the old one keeps watching it undisturbed, and old versions are deleted 6 hours after being replaced. The whole cache is limited to `TRANSCODE_CACHE_MAX_GB` (default 50 GB): when it's over, the least recently used videos' conversions are removed (they're converted again if needed), but never one used in the last 6 hours. To change the limit, start with for example `TRANSCODE_CACHE_MAX_GB=100 docker compose up`. To empty the cache completely, run `docker compose down` and then `docker volume rm clean-homemedia_transcode_cache` (your videos, catalog and watch progress are not affected).
 - **Hardware transcoding (Linux servers only):** set `TRANSCODE_HW_ACCEL=vaapi` (Intel/AMD, needs `/dev/dri` passed into the backend container) or `nvenc` (NVIDIA, needs the NVIDIA container runtime). Never on a Mac: containers there can't reach the GPU. These two options aren't tested yet.
+
+### Live TV
+Setup steps are in `livetv/README.md`. The **Refresh Guide** summary on the page always says what went wrong; it's also in `docker compose logs backend` (lines starting `Live TV`).
+- **`ModuleNotFoundError: No module named 'httpx'` (backend won't start):** the backend image was built before Live TV was added. Rebuild it: `docker compose up --build`.
+- **"Live TV isn't set up":** `LIVE_TV_M3U_URL` is empty. Add it to `.env` (next to `docker-compose.yml`) and restart the backend with `docker compose up -d backend`. Values in `.env` are only read when a container starts.
+- **"… local files must be inside /livetv, /media":** for safety, a playlist or guide file must be in the project's `livetv/` folder (use `/livetv/name.m3u`) or your media folder (`/media/...`). Paths elsewhere, or with `..` in them, are refused.
+- **"… file not found":** use the path *inside the container*: `/livetv/my-channels.m3u`, not the path on your Mac.
+- **"… timed out" / "couldn't connect" / "the server answered HTTP 404" / "took longer than 120 s to download":** the playlist or guide address didn't work (addresses in these messages hide user names, passwords and anything after `?`, as IPTV addresses often contain your account details). Open it in your browser to check it. The previous channel list or guide is kept, so nothing disappears because of a failed refresh (status "partial").
+- **"A Live TV refresh is already running":** one refresh at a time (the automatic one runs at startup and every `GUIDE_REFRESH_SECONDS`, default 3600). Try again in a moment.
+- **"Now" and "Next" say "No guide info":** either no guide is set (`LIVE_TV_XMLTV_URL`), or the guide's channel ids don't match the playlist. A programme matches a channel when the guide's `channel="…"` equals the playlist's `tvg-id="…"` (or, if a channel has no `tvg-id`, its name equals one of the guide's `<display-name>`s). The summary says how many programmes didn't match. Guide times are stored in UTC and shown in your own time zone.
+- **Refreshing twice doesn't add copies:** a channel is recognised by its `tvg-id`, group and name together, so HD/SD versions that share a `tvg-id` are all kept, and a provider changing the token in its stream addresses doesn't create "new" channels. Each refresh replaces the guide of the channels it covers, so a programme the provider changed doesn't linger next to its replacement.
+- **A channel's id changed after updating:** the way channels are recognised changed once (to keep HD/SD versions), so the first refresh after updating replaces them with new ids. Nothing to do.
+- **"Couldn't reach the channel … it may be offline" (502) / "The channel didn't answer in time" (504):** the channel's own server is down, refused, or sent nothing for 15 seconds. The player shows this after at most about 15 seconds; it never hangs. (The page asks the backend why the channel failed, `GET /api/livetv/channels/{id}/last-error`, rather than connecting to the channel again, since many providers allow only one connection per account.)
+- **"Ready: press play ▶ to start":** your browser didn't let the channel start with sound by itself. Press play once.
+- **Backend log says "expat_… is older than 2.7.2":** the XML library the guide reader uses is out of date; rebuild the backend image (`docker compose build --pull backend`) to get the latest Fedora packages. Try again later, or check the channel works in VLC.
+- **"This channel's video format can't be played in this browser":** the channel works, but sends a continuous MPEG-TS stream, which most browsers can't decode. Channels with an `.m3u8` (HLS) address play in every browser. (Converting MPEG-TS for the browser isn't built yet.)
+- **HLS channel loads the playlist, then fails ("This channel stopped playing…"):** the backend relays the playlist and every piece of video (so your provider's addresses, which often contain your login, never reach the browser). Check `docker compose logs backend` for the reason; "points at a private network address" means a channel or its pieces are on a home-network address, which the relay refuses for safety when the channel list comes from a provider's web address (so a provider can't use your server to reach other devices at home). Your own local playlist file (in `livetv/`) may use home-network addresses, e.g. a tuner box. With a provider's playlist and a tuner at home, list the tuner's address in `LIVE_TV_TRUSTED_HOSTS` in `.env`.
+
+### Watch Party (backend only so far)
+- **Start a room:** `curl -X POST -H 'Origin: http://localhost:3000' -H 'Content-Type: application/json' -d '{"media_id": 1, "display_name": "Ana"}' http://localhost:8000/api/watchparty/rooms` (use an id from `GET /api/media`). The answer has the invite code (`room_code`) and your `member` id. `GET /api/watchparty/rooms/CODE` shows the room.
+- **"No video with that id in the catalog" (404):** scan first, then use an id from `GET /api/media`.
+- **"No watch party with that code" (404, or WebSocket closed with code 4404):** the code is mistyped (codes never contain 0, O, 1, I or L; lowercase is fine), or the room's video left the catalog: deleting a video deletes its rooms.
+- **WebSocket refused with 403:** it was opened from a page other than the media server's own (`http://localhost:3000`). That's deliberate: browsers don't protect WebSockets with CORS, so the backend checks the page's address itself. Tools without an Origin header (scripts, apps) are allowed.
+- **WebSocket closed with code 1009:** a message was over 64 KB (`UVICORN_WS_MAX_SIZE`); real messages are tiny.
+- **"Too many messages; slow down":** more than 20 messages in 5 seconds from one connection. Players should send a seek when the user stops dragging, and a heartbeat every few seconds at most.
+- **The same person listed twice:** they opened the room in two tabs (or reconnected while the old connection was still open). Each open connection is its own member; the extra one disappears when that tab closes.
+- **Someone still listed after closing their tab:** a connection that vanishes without saying goodbye is noticed by the server's ping within about 40 seconds.
+- **Rooms after a restart:** rooms and their playback state are saved in PostgreSQL, so they survive restarts; everyone just reconnects.
+- **Only one backend process:** live connections are tracked in the backend's memory. Don't run several backend processes (e.g. uvicorn `--workers`) until a shared message channel is added.
 
 ---
 
@@ -111,7 +178,10 @@ Use this guide when something fails to build, start, or connect during Vertical 
 1. **Validate Compose Config:** `docker compose config`
 2. **Check Service Status & Logs:** `docker compose ps` and `docker compose logs -f`
 3. **Test Backend Health:** `curl -fsS http://localhost:8000/health` should print `{"status":"ok","transcode_hw_accel":"none","media_dir":"/media"}`
-4. **Open Web UI:** Visit `http://localhost:3000` and confirm it shows **Backend: Reachable (ok)**, the hardware transcoding setting, and the media folder, without console errors. Click **Scan Media** and confirm your test videos are listed; a second scan should report them as "updated", not "added".
+4. **Open Web UI:** Visit `http://localhost:3000`, sign in (or create the first account), and confirm **Backend reachable (ok)** at the top and your test videos under Recently Added, without console errors. Copy a video into the media folder: it appears within seconds without pressing anything.
+   For the `curl` checks below, sign in first (see "Signing In" above) and add `-b cookies.txt` to each command.
 5. **Test Streaming:** `curl -sS -D - -o /dev/null -H 'Range: bytes=0-1023' http://localhost:8000/api/stream/1/direct` should show `206 Partial Content` and `Content-Range: bytes 0-1023/…` (use an id from `GET /api/media`). On the web page, click **Play**, then try **HLS (converted)**.
 6. **Test Watch Progress:** play a video for a while, pause, reload the page: the card should say **Resume from …**. Or by hand: `curl -X PUT -H 'Content-Type: application/json' -d '{"position_seconds": 30}' http://localhost:8000/api/progress/1`, then `curl http://localhost:8000/api/progress/1`.
-7. **Save Checkpoint When Green:** Once everything works, commit your changes to git before starting the next slice.
+7. **Test Live TV (optional):** `curl -X POST -H 'Origin: http://localhost:3000' http://localhost:8000/api/livetv/refresh` should print a summary (`"status":"not_configured"` if Live TV isn't set up). Run it twice: `channels_count` and `guide_entries_count` stay the same. `curl http://localhost:8000/api/livetv/channels` lists the channels with `now`/`next`.
+8. **Test Watch Party (optional):** create a room (see "Watch Party" above), then `curl -X POST -H 'Origin: http://localhost:3000' -H 'Content-Type: application/json' -d '{"event_type": "play", "position_seconds": 10}' http://localhost:8000/api/watchparty/rooms/CODE/state` and `GET` the room: `is_playing` is true and `state_version` went up.
+9. **Save Checkpoint When Green:** Once everything works, commit your changes to git before starting the next slice.

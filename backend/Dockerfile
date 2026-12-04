@@ -24,13 +24,21 @@ RUN pip install --no-cache-dir -r requirements.txt
 # (Found by a Greptile security review; keep it.)
 # The transcode cache folder is created here, owned by "app", so the Docker
 # volume mounted on it starts out writable for that user.
-RUN useradd --system --uid 10001 --home-dir /app --shell /sbin/nologin app \
+# The user is created with the fixed UID 1000 (instead of the previous 10001),
+# and ownership of /app and the cache folder is given to UID/GID 1000 using
+# numeric IDs, so it does not depend on name lookups. This is done in a single
+# RUN step to keep the image layers small.
+RUN useradd --system --uid 1000 --home-dir /app --shell /sbin/nologin app \
     && mkdir -p /tmp/transcode-cache \
-    && chown app:app /tmp/transcode-cache
+    && chown -R 1000:1000 /app /tmp/transcode-cache
 
 COPY . .
 
-USER app
+# Drop root privileges: everything after this line, including the running
+# server (CMD), executes as UID 1000 ("app"). Using the numeric UID lets
+# container runtimes verify the container is non-root. Keep this USER
+# instruction as the last one, right before CMD.
+USER 1000
 
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
