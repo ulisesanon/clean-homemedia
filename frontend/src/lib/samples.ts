@@ -16,6 +16,7 @@ export type GuideBlock = {
   id: string;
   title: string;
   startLabel: string;
+  offsetMinutes: number; // from the first guide clock mark
   minutes: number;
   poster: string; // "" = no picture
   blurb: string;
@@ -54,8 +55,8 @@ export const sampleGuide: GuideRow[] = [
     number: "04",
     name: "City Desk",
     blocks: [
-      { id: "news", title: "Evening Edition", startLabel: "7:00", minutes: 60, poster: "/posters/guide-news.jpg", blurb: "The day's headlines, read straight through." },
-      { id: "weather", title: "Night Weather", startLabel: "8:00", minutes: 30, poster: "/posters/guide-coast.jpg", blurb: "Coastal forecast from dusk to midnight." },
+      { id: "news", title: "Evening Edition", startLabel: "7:00", offsetMinutes: 0, minutes: 60, poster: "/posters/guide-news.jpg", blurb: "The day's headlines, read straight through." },
+      { id: "weather", title: "Night Weather", startLabel: "8:00", offsetMinutes: 60, minutes: 30, poster: "/posters/guide-coast.jpg", blurb: "Coastal forecast from dusk to midnight." },
     ],
   },
   {
@@ -63,7 +64,7 @@ export const sampleGuide: GuideRow[] = [
     number: "12",
     name: "Open Air",
     blocks: [
-      { id: "coast", title: "Blue Hour Coast", startLabel: "7:00", minutes: 90, poster: "/posters/guide-coast.jpg", blurb: "A slow look along the rocks and the lighthouse." },
+      { id: "coast", title: "Blue Hour Coast", startLabel: "7:00", offsetMinutes: 0, minutes: 90, poster: "/posters/guide-coast.jpg", blurb: "A slow look along the rocks and the lighthouse." },
     ],
   },
   {
@@ -71,8 +72,8 @@ export const sampleGuide: GuideRow[] = [
     number: "18",
     name: "Stage",
     blocks: [
-      { id: "stage", title: "Empty House", startLabel: "7:00", minutes: 45, poster: "/posters/guide-stage.jpg", blurb: "One spotlight, then the room goes quiet." },
-      { id: "harbor-night", title: "Harbor Light", startLabel: "7:45", minutes: 75, poster: "/posters/wide-harbor.jpg", blurb: "Night boats and the lamps along the pier." },
+      { id: "stage", title: "Empty House", startLabel: "7:00", offsetMinutes: 0, minutes: 45, poster: "/posters/guide-stage.jpg", blurb: "One spotlight, then the room goes quiet." },
+      { id: "harbor-night", title: "Harbor Light", startLabel: "7:45", offsetMinutes: 45, minutes: 75, poster: "/posters/wide-harbor.jpg", blurb: "Night boats and the lamps along the pier." },
     ],
   },
 ];

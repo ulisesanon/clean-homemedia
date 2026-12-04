@@ -2,8 +2,7 @@
 
 // The Live TV section: a guide with a preview window (see TvGuide). Picking
 // a program shows it in the preview; "Play channel" plays it in the
-// LivePlayer above. There's no Refresh button: the backend reloads the
-// channels and guide by itself (at start, then every GUIDE_REFRESH_SECONDS: an hour by default).
+// LivePlayer above. The page checks for channels and guide data while this tab is open.
 // Until channels exist, a sample guide shows what it will look like.
 
 import { TvGuide } from "@/components/TvGuide";
@@ -16,15 +15,16 @@ const HALF_HOUR_MS = 30 * 60 * 1000;
 const clock = (value: string | number) =>
   new Date(value).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
-const minutesBetween = (from: number, to: number) => Math.max(0, Math.round((to - from) / 60_000));
-
-function block(channel: LiveChannel, key: string, entry: GuideEntry, start: number, fallbackBlurb: string): GuideBlock {
+function block(channel: LiveChannel, key: string, entry: GuideEntry, start: number, fallbackBlurb: string): GuideBlock | null {
   const begins = Math.max(new Date(entry.start_time).getTime(), start);
+  const ends = new Date(entry.end_time).getTime();
+  if (!(ends > begins)) return null;
   return {
     id: `${channel.id}-${key}`,
     title: entry.title,
     startLabel: clock(entry.start_time),
-    minutes: minutesBetween(begins, new Date(entry.end_time).getTime()) || 30,
+    offsetMinutes: (begins - start) / 60_000,
+    minutes: (ends - begins) / 60_000,
     poster: "",
     blurb: entry.description ?? fallbackBlurb,
   };
@@ -35,14 +35,16 @@ export function guideRows(channels: LiveChannel[], now = Date.now()): { rows: Gu
   const start = Math.floor(now / HALF_HOUR_MS) * HALF_HOUR_MS;
   const marks = Array.from({ length: 5 }, (_, i) => clock(start + i * HALF_HOUR_MS));
   const rows = channels.map((channel) => {
-    const blocks: GuideBlock[] = [];
-    if (channel.now) blocks.push(block(channel, "now", channel.now, start, channel.group_title ? `${channel.group_title} · on now` : "On now"));
-    if (channel.next) blocks.push(block(channel, "next", channel.next, start, "Up next"));
+    const blocks = [
+      channel.now && block(channel, "now", channel.now, start, channel.group_title ? `${channel.group_title} · on now` : "On now"),
+      channel.next && block(channel, "next", channel.next, start, "Up next"),
+    ].filter((entry) => entry !== null);
     if (blocks.length === 0) {
       blocks.push({
         id: `${channel.id}-none`,
         title: channel.name,
         startLabel: "Now",
+        offsetMinutes: 0,
         minutes: 60,
         poster: "",
         blurb: "No guide information for this channel.",
@@ -77,7 +79,7 @@ export function LiveTvView({ list, loadError, playingId, onPlay }: Props) {
         {list && (
           <span data-testid="livetv-status" className="text-sm text-white/45">
             {list.m3u_configured
-              ? `${channels.length} channel${channels.length === 1 ? "" : "s"} · guide ${list.xmltv_configured ? "on" : "not set up"} · updates by itself`
+              ? `${channels.length} channel${channels.length === 1 ? "" : "s"} · guide ${list.xmltv_configured ? "on" : "not set up"}`
               : "Not set up"}
           </span>
         )}
@@ -88,12 +90,12 @@ export function LiveTvView({ list, loadError, playingId, onPlay }: Props) {
       {list && !list.m3u_configured && (
         <p className="rounded-xl bg-surface p-4 text-sm text-white/60 ring-1 ring-white/10">
           Live TV isn&apos;t set up yet. Add your channel playlist (<code>LIVE_TV_M3U_URL</code>) and, optionally, a
-          guide (<code>LIVE_TV_XMLTV_URL</code>) to the <code>.env</code> file and restart the backend: the channels
-          load by themselves. The steps are in <code>livetv/README.md</code>.
+          guide (<code>LIVE_TV_XMLTV_URL</code>) to the <code>.env</code> file and restart the backend.
+          The steps are in <code>livetv/README.md</code>.
         </p>
       )}
       {list?.m3u_configured && channels.length === 0 && (
-        <p className="text-white/50">No channels yet. They load by themselves a moment after the backend starts.</p>
+        <p className="text-white/50">No channels yet. We’ll check again while this tab is open.</p>
       )}
 
       {real ? (
@@ -107,7 +109,7 @@ export function LiveTvView({ list, loadError, playingId, onPlay }: Props) {
           }}
         />
       ) : (
-        list && (
+        (list || loadError) && (
           <div className="space-y-4" data-testid="sample-guide">
             <p className="text-sm text-white/50">Sample guide: this is how your channels will look.</p>
             <TvGuide rows={sampleGuide} marks={sampleGuideMarks} playingId={null} />

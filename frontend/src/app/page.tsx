@@ -18,15 +18,15 @@
 // and a sample guide fill the shelves; they don't play anything.
 //
 // The library updates by itself: the backend notices new files, and this
-// page checks every 15 seconds whether anything changed (no Scan button, and
-// no Refresh button for the Live TV guide either).
+// page checks every 15 seconds whether anything changed (no Scan button).
+// Live TV checks for new guide data while its tab is open.
 //
 // "use client" means this runs in your browser. All calls to the backend
 // are in src/lib/api.ts; the library logic (shows, Continue Watching...) is
 // in src/lib/library.ts.
 
 import { Clapperboard, Film, Inbox, Library, MonitorPlay, Tv, UserCog, Users } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { AuthScreen } from "@/components/AuthScreen";
 import { DetailPanel } from "@/components/DetailPanel";
 import { type GridEntry, LibraryGrid } from "@/components/LibraryGrid";
@@ -43,7 +43,7 @@ import { SamplePreview } from "@/components/SamplePreview";
 import { ShowDetail } from "@/components/ShowDetail";
 import { TaskbarSearch } from "@/components/TaskbarSearch";
 import { DotLoader } from "@/components/ui/dot-loader";
-import { NavBar, type NavItem } from "@/components/ui/tubelight-navbar";
+import { NavBar, tabId, type NavItem } from "@/components/ui/tubelight-navbar";
 import { WatchPartyView } from "@/components/WatchPartyView";
 import {
   createParty,
@@ -79,6 +79,7 @@ import { plainError } from "@/lib/utils";
 
 type View = "home" | "movies" | "shows" | "live" | "party" | "requests" | "people";
 const LIBRARY_POLL_MS = 15_000;
+const LIVE_TV_POLL_MS = 30_000;
 // Error messages pass through plainError (no stack traces or secrets on screen).
 // Titles and other catalog text are shown as they are.
 const errorText = (err: unknown) => plainError(err) || "Something went wrong.";
@@ -155,18 +156,13 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
     }
   }, []);
 
-  // On start: health, library, and (for adults) Live TV. Then keep checking
+  // On start: health and library. Then keep checking
   // whether the library changed (new files are noticed by the backend).
   useEffect(() => {
     getHealth()
       .then(setHealth)
       .catch((err: unknown) => setHealthError(errorText(err)));
     void loadMedia();
-    if (!user.is_kid) {
-      getLiveChannels()
-        .then(setLive)
-        .catch((err: unknown) => setLiveError(errorText(err)));
-    }
     let generation: number | null = null;
     const poll = async () => {
       try {
@@ -181,7 +177,31 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
     void poll();
     const timer = setInterval(poll, LIBRARY_POLL_MS);
     return () => clearInterval(timer);
-  }, [loadMedia, user.is_kid]);
+  }, [loadMedia]);
+
+  useEffect(() => {
+    if (user.is_kid || view !== "live") return;
+
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const list = await getLiveChannels(controller.signal);
+        if (controller.signal.aborted) return;
+        setLive(list);
+        setLiveError(null);
+      } catch (err) {
+        if (!controller.signal.aborted) setLiveError(errorText(err));
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(poll, LIVE_TV_POLL_MS);
+      }
+    };
+    void poll();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [user.is_kid, view]);
 
   // Something plays on another tab than the one it started on: it's in the corner.
   const playerDocked = (playing !== null && view !== playView) || (watching !== null && view !== watchView);
@@ -263,13 +283,13 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
   }
 
   const nav: (NavItem & { view: View })[] = [
-    { name: "Library", url: "#library", icon: Library, view: "home" },
-    { name: "Movies", url: "#movies", icon: Film, view: "movies" },
-    { name: "Shows", url: "#shows", icon: Clapperboard, view: "shows" },
-    ...(!user.is_kid ? [{ name: "Live TV", url: "#live", icon: Tv, view: "live" as View }] : []),
-    { name: "Party", url: "#party", icon: Users, view: "party" },
-    ...(!user.is_kid ? [{ name: "Requests", url: "#requests", icon: Inbox, view: "requests" as View }] : []),
-    ...(user.is_admin ? [{ name: "People", url: "#people", icon: UserCog, view: "people" as View }] : []),
+    { name: "Library", panelId: "library", icon: Library, view: "home" },
+    { name: "Movies", panelId: "movies", icon: Film, view: "movies" },
+    { name: "Shows", panelId: "shows", icon: Clapperboard, view: "shows" },
+    ...(!user.is_kid ? [{ name: "Live TV", panelId: "live", icon: Tv, view: "live" as View }] : []),
+    { name: "Party", panelId: "party", icon: Users, view: "party" },
+    ...(!user.is_kid ? [{ name: "Requests", panelId: "requests", icon: Inbox, view: "requests" as View }] : []),
+    ...(user.is_admin ? [{ name: "People", panelId: "people", icon: UserCog, view: "people" as View }] : []),
   ];
 
   const progressOf = (i: MediaItem) => (i.duration_seconds ? i.position_seconds / i.duration_seconds : 0);
@@ -407,67 +427,63 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
           />
         )}
 
-        {view === "home" && (
-          <>
-            {media && media.length === 0 && (
-              <>
-                <p className="rounded-3xl bg-surface p-8 text-center text-white/60 ring-1 ring-white/10" data-testid="empty-library">
-                  No videos yet. Put videos in your media folder: they appear here by themselves within seconds (on
-                  network drives, within a few minutes). Until then, these sample posters show how the shelves will look.
-                </p>
-                <MediaRow title="Continue Watching" testId="sample-continue">
-                  {sampleContinue.map(sampleCard)}
-                </MediaRow>
-                <MediaRow title="Movies" testId="sample-movies">
-                  {sampleMovies.map(sampleCard)}
-                </MediaRow>
-              </>
-            )}
-            {resume.length > 0 && (
-              <MediaRow title="Continue Watching" testId="continue-watching">
-                {resume.map(card)}
+        <TabPanel id="library" active={view === "home"}>
+          {media && media.length === 0 && (
+            <>
+              <p className="rounded-3xl bg-surface p-8 text-center text-white/60 ring-1 ring-white/10" data-testid="empty-library">
+                No videos yet. Put videos in your media folder: they appear here by themselves within seconds (on
+                network drives, within a few minutes). Until then, these sample posters show how the shelves will look.
+              </p>
+              <MediaRow title="Continue Watching" testId="sample-continue">
+                {sampleContinue.map(sampleCard)}
               </MediaRow>
-            )}
-            {recent.length > 0 && (
-              <MediaRow title="Recently Added" testId="recently-added">
-                {recent.map(card)}
-              </MediaRow>
-            )}
-            {because && (
-              <MediaRow
-                title={`Because you watched ${because.source.media_type === "episode" ? showName(because.source) : displayTitle(because.source)}`}
-                testId="because-you-watched"
-              >
-                {because.picks.map(card)}
-              </MediaRow>
-            )}
-            {items.length > 0 && <PickForMe items={unhidden} onOpen={open} onPlay={play} />}
-          </>
-        )}
-
-        {view === "movies" && (
-          <>
-            <LibraryGrid
-              title="Movies"
-              entries={movieEntries}
-              showHidden={showHidden}
-              onShowHiddenChange={setShowHidden}
-              emptyText={
-                noMovies
-                  ? "No movies yet. Until there are, these sample posters show how this shelf will look."
-                  : "All your movies are hidden. Tick “Show hidden” to see them."
-              }
-            />
-            {noMovies && (
-              <MediaRow title="Sample posters" testId="sample-movies">
+              <MediaRow title="Movies" testId="sample-movies">
                 {sampleMovies.map(sampleCard)}
               </MediaRow>
-            )}
-          </>
-        )}
+            </>
+          )}
+          {resume.length > 0 && (
+            <MediaRow title="Continue Watching" testId="continue-watching">
+              {resume.map(card)}
+            </MediaRow>
+          )}
+          {recent.length > 0 && (
+            <MediaRow title="Recently Added" testId="recently-added">
+              {recent.map(card)}
+            </MediaRow>
+          )}
+          {because && (
+            <MediaRow
+              title={`Because you watched ${because.source.media_type === "episode" ? showName(because.source) : displayTitle(because.source)}`}
+              testId="because-you-watched"
+            >
+              {because.picks.map(card)}
+            </MediaRow>
+          )}
+          {items.length > 0 && <PickForMe items={unhidden} onOpen={open} onPlay={play} />}
+        </TabPanel>
 
-        {view === "shows" &&
-          (selectedShow ? (
+        <TabPanel id="movies" active={view === "movies"}>
+          <LibraryGrid
+            title="Movies"
+            entries={movieEntries}
+            showHidden={showHidden}
+            onShowHiddenChange={setShowHidden}
+            emptyText={
+              noMovies
+                ? "No movies yet. Until there are, these sample posters show how this shelf will look."
+                : "All your movies are hidden. Tick “Show hidden” to see them."
+            }
+          />
+          {noMovies && (
+            <MediaRow title="Sample posters" testId="sample-movies">
+              {sampleMovies.map(sampleCard)}
+            </MediaRow>
+          )}
+        </TabPanel>
+
+        <TabPanel id="shows" active={view === "shows"}>
+          {selectedShow ? (
             <ShowDetail show={selectedShow} onOpenEpisode={open} onPlay={play} onClose={() => setShowKey(null)} />
           ) : (
             <LibraryGrid
@@ -477,20 +493,33 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
               onShowHiddenChange={setShowHidden}
               emptyText="No shows yet. Episodes named like “Show Name - S01E02” (or in “Show/Season 1/” folders) appear here grouped by show."
             />
-          ))}
-        {view === "shows" && !selectedShow && noShows && (
-          <MediaRow title="Sample posters" testId="sample-shows">
-            {sampleShows.map(sampleCard)}
-          </MediaRow>
+          )}
+          {!selectedShow && noShows && (
+            <MediaRow title="Sample posters" testId="sample-shows">
+              {sampleShows.map(sampleCard)}
+            </MediaRow>
+          )}
+        </TabPanel>
+
+        {!user.is_kid && (
+          <TabPanel id="live" active={view === "live"}>
+            <LiveTvView list={live} loadError={liveError} playingId={watchingId} onPlay={watch} />
+          </TabPanel>
         )}
 
-        {view === "live" && !user.is_kid && (
-          <LiveTvView list={live} loadError={liveError} playingId={watchingId} onPlay={watch} />
+        <TabPanel id="party" active={view === "party"}>
+          <WatchPartyView key={party?.code ?? "none"} library={items} started={party} />
+        </TabPanel>
+        {!user.is_kid && (
+          <TabPanel id="requests" active={view === "requests"}>
+            <RequestsView />
+          </TabPanel>
         )}
-
-        {view === "party" && <WatchPartyView key={party?.code ?? "none"} library={items} started={party} />}
-        {view === "requests" && !user.is_kid && <RequestsView />}
-        {view === "people" && user.is_admin && <PeopleView me={user} />}
+        {user.is_admin && (
+          <TabPanel id="people" active={view === "people"}>
+            <PeopleView me={user} />
+          </TabPanel>
+        )}
 
         <footer className="pt-6 text-xs text-white/30">
           <MonitorPlay size={12} className="mr-1 inline" />
@@ -500,5 +529,13 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
         </footer>
       </main>
     </>
+  );
+}
+
+function TabPanel({ id, active, children }: { id: string; active: boolean; children: ReactNode }) {
+  return (
+    <div id={id} role="tabpanel" aria-labelledby={tabId(id)} hidden={!active} tabIndex={0} className="space-y-10">
+      {active && children}
+    </div>
   );
 }
