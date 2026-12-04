@@ -77,6 +77,8 @@ import { orbitFrames } from "@/lib/loader-frames";
 import { type SamplePoster, sampleContinue, sampleMovies, sampleShows } from "@/lib/samples";
 import { plainError } from "@/lib/utils";
 
+const progressOf = (i: MediaItem) => (i.duration_seconds ? i.position_seconds / i.duration_seconds : 0);
+
 type View = "home" | "movies" | "shows" | "live" | "party" | "requests" | "people";
 const LIBRARY_POLL_MS = 15_000;
 const LIVE_TV_POLL_MS = 30_000;
@@ -224,11 +226,13 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  function open(item: MediaItem) {
+  // Stable (useCallback with no inputs), so the poster grids prepared below
+  // don't change just because the page drew again (see LibraryGrid).
+  const open = useCallback((item: MediaItem) => {
     setSample(null);
     setDetailId(item.id);
     window.scrollTo({ top: 0, behavior: "smooth" });
-  }
+  }, []);
 
   const handleProgressSaved = useCallback((p: Progress) => {
     setMedia(
@@ -292,7 +296,6 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
     ...(user.is_admin ? [{ name: "People", panelId: "people", icon: UserCog, view: "people" as View }] : []),
   ];
 
-  const progressOf = (i: MediaItem) => (i.duration_seconds ? i.position_seconds / i.duration_seconds : 0);
   const card = (i: MediaItem) => (
     <RowItem key={i.id}>
       <PosterCard
@@ -308,36 +311,47 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
     </RowItem>
   );
 
-  const movieEntries: GridEntry[] = visible
-    .filter((i) => i.media_type === "movie")
-    .map((i) => ({
-      key: `m${i.id}`,
-      name: displayTitle(i),
-      subtitle: i.year?.toString(),
-      year: i.year,
-      added: i.added_at,
-      rating: i.rating,
-      genres: i.genres ?? [],
-      posterPath: i.poster_path,
-      progress: progressOf(i),
-      watched: i.completed,
-      hidden: i.hidden,
-      onOpen: () => open(i),
-    }));
-  const showEntries: GridEntry[] = groupShows(visible).map((s) => ({
-    key: `s${s.key}`,
-    name: s.name,
-    subtitle: `${s.episodes.length} episode${s.episodes.length === 1 ? "" : "s"}`,
-    year: s.year,
-    added: s.latestAdded,
-    rating: s.rating,
-    genres: s.genres,
-    posterPath: s.poster_path,
-    progress: 0,
-    watched: s.episodes.every((e) => e.completed),
-    hidden: s.episodes.every((e) => e.hidden),
-    onOpen: () => setShowKey(s.key),
-  }));
+  // Prepared only when the library itself changes, not on every redraw (e.g.
+  // opening a title), so the grids don't redraw thousands of posters for
+  // nothing (see LibraryGrid). Measured with 5,000 titles.
+  const movieEntries: GridEntry[] = useMemo(
+    () =>
+      visible
+        .filter((i) => i.media_type === "movie")
+        .map((i) => ({
+          key: `m${i.id}`,
+          name: displayTitle(i),
+          subtitle: i.year?.toString(),
+          year: i.year,
+          added: i.added_at,
+          rating: i.rating,
+          genres: i.genres ?? [],
+          posterPath: i.poster_path,
+          progress: progressOf(i),
+          watched: i.completed,
+          hidden: i.hidden,
+          onOpen: () => open(i),
+        })),
+    [visible, open],
+  );
+  const showEntries: GridEntry[] = useMemo(
+    () =>
+      groupShows(visible).map((s) => ({
+        key: `s${s.key}`,
+        name: s.name,
+        subtitle: `${s.episodes.length} episode${s.episodes.length === 1 ? "" : "s"}`,
+        year: s.year,
+        added: s.latestAdded,
+        rating: s.rating,
+        genres: s.genres,
+        posterPath: s.poster_path,
+        progress: 0,
+        watched: s.episodes.every((e) => e.completed),
+        hidden: s.episodes.every((e) => e.hidden),
+        onOpen: () => setShowKey(s.key),
+      })),
+    [visible],
+  );
   // Sample posters fill a shelf only while there's nothing real for it.
   const sampleCard = (s: SamplePoster) => (
     <RowItem key={s.id} wide={s.shape === "wide"}>
@@ -360,9 +374,9 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
   );
   const noMovies = media !== null && !items.some((i) => i.media_type === "movie");
   const noShows = media !== null && !items.some((i) => i.media_type === "episode");
-  const resume = continueWatching(unhidden);
-  const recent = recentlyAdded(unhidden);
-  const because = becauseYouWatched(unhidden);
+  const resume = useMemo(() => continueWatching(unhidden), [unhidden]);
+  const recent = useMemo(() => recentlyAdded(unhidden), [unhidden]);
+  const because = useMemo(() => becauseYouWatched(unhidden), [unhidden]);
 
   return (
     <>
