@@ -22,7 +22,7 @@
 // the original file), chapters, "Skip intro" (when a chapter is named like
 // an intro), and "Next episode" with a countdown at the end of an episode.
 // AirPlay: Safari shows its AirPlay button on this video (the TV must be
-// able to reach this server's address, see docs/INSTALL-RAZER.md).
+// able to reach this server's address, see docs/install-razer.md).
 
 import type Hls from "hls.js";
 import { AlertTriangle, Info, ListVideo, Loader2, SkipForward, X } from "lucide-react";

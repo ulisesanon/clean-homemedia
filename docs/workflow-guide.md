@@ -1,7 +1,7 @@
 # Workflow guide
 
 How to work on the media server day to day with Claude Code and Cursor.
-For first-time setup see [INSTALL.md](INSTALL.md); when something breaks see
+For first-time setup see [install.md](install.md); when something breaks see
 [troubleshooting.md](troubleshooting.md).
 
 ## Tool roles

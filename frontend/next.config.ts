@@ -11,7 +11,7 @@ const nextConfig: NextConfig = {
   // Security headers on every page:
   //  - frame-ancestors 'none' / X-Frame-Options DENY: no other website may
   //    show this page inside a frame. Otherwise a hostile page could lay
-  //    invisible buttons over it and trick you into clicking "Scan Media" or
+  //    invisible buttons over it and trick you into clicking "Request title" or
   //    controls you can't see ("clickjacking").
   //  - nosniff: the browser must use the file types the server states.
   // (A full Content-Security-Policy isn't set: Next.js's development mode

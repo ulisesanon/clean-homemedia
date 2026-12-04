@@ -22,7 +22,7 @@ what people asked for; they're sent if you request them again once a
 download app is connected.
 
 For this to work the download app must save into the same folder this
-server reads (MEDIA_HOST_PATH in docker-compose.yml); see docs/INSTALL-RAZER.md.
+server reads (MEDIA_HOST_PATH in docker-compose.yml); see docs/install-razer.md.
 """
 
 import logging

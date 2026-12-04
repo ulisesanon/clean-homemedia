@@ -3,7 +3,7 @@
 A self-hosted media server with its own web player, built step by step in
 small working pieces ("slices"). Free and open-source tools only, no subscriptions.
 
-👉 **New here? Follow the [installation guide](docs/INSTALL.md)** to run it on your Mac.
+👉 **New here? Follow the [installation guide](docs/install.md)** to run it on your Mac.
 
 ## What's in it
 
@@ -41,7 +41,7 @@ What it does now:
 - **Watch Party:** watch together in step, with a 6-letter invite code.
 - **Phones and tablets:** works in their browser and can be installed like an
   app ("Add to Home Screen"). On the Razer it can use the NVIDIA graphics card
-  for conversions: see [docs/INSTALL-RAZER.md](docs/INSTALL-RAZER.md).
+  for conversions: see [docs/install-razer.md](docs/install-razer.md).
 
 Not built yet: Chromecast, native phone/TV apps, Infuse handoff, and
 automatic quality switching while playing (you pick the quality).
@@ -50,7 +50,7 @@ The full build order is in [CLAUDE.md](CLAUDE.md).
 
 ## Docs
 
-- [Installation guide](docs/INSTALL.md)
-- [Installing on the Razer](docs/INSTALL-RAZER.md)
+- [Installation guide](docs/install.md)
+- [Installing on the Razer](docs/install-razer.md)
 - [Workflow guide](docs/workflow-guide.md)
 - [Troubleshooting](docs/troubleshooting.md)

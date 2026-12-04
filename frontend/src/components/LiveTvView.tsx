@@ -27,7 +27,7 @@ type Props = {
   onPlay: (channel: LiveChannel) => void;
 };
 
-export function LiveTvSection({
+export function LiveTvView({
   list,
   loadError,
   refreshing,

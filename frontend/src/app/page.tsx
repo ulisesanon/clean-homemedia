@@ -24,7 +24,7 @@ import { AuthScreen } from "@/components/AuthScreen";
 import { DetailPanel } from "@/components/DetailPanel";
 import { type GridEntry, LibraryGrid } from "@/components/LibraryGrid";
 import { LivePlayer } from "@/components/LivePlayer";
-import { LiveTvSection } from "@/components/LiveTvSection";
+import { LiveTvView } from "@/components/LiveTvView";
 import { MediaRow, RowItem } from "@/components/MediaRow";
 import { PeopleView } from "@/components/PeopleView";
 import { PickForMe } from "@/components/PickForMe";
@@ -420,7 +420,7 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
           ))}
 
         {view === "live" && !user.is_kid && (
-          <LiveTvSection
+          <LiveTvView
             list={live}
             loadError={liveError}
             refreshing={liveRefreshing}

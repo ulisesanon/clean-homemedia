@@ -115,7 +115,7 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **AirPlay:** Safari shows its AirPlay button on the video. The Apple TV must be able to reach the server's address (see "Other devices" below).
 
 ### Other Devices at Home (Phones, Tablets, TVs)
-- Set `BIND_ADDRESS=0.0.0.0` and `PUBLIC_HOSTNAMES` to the address you'll type (e.g. `192.168.1.50`), restart, and open `http://192.168.1.50:3000` on the device. Use `FRONTEND_MODE=production` for speed. See docs/INSTALL-RAZER.md.
+- Set `BIND_ADDRESS=0.0.0.0` and `PUBLIC_HOSTNAMES` to the address you'll type (e.g. `192.168.1.50`), restart, and open `http://192.168.1.50:3000` on the device. Use `FRONTEND_MODE=production` for speed. See docs/install-razer.md.
 - **"Invalid host header" (400) from another device:** its address isn't in `PUBLIC_HOSTNAMES`.
 - **Page loads but says it can't reach the backend:** a firewall blocks port 8000 (Windows: allow ports 3000 and 8000 on private networks).
 
