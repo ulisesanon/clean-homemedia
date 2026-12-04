@@ -14,7 +14,7 @@ export function SamplePreview({ sample, onClose }: Props) {
     <section
       aria-label={`Sample: ${sample.title}`}
       data-testid="sample-preview"
-      className="grid gap-6 rounded-3xl bg-field/80 p-6 ring-1 ring-line sm:grid-cols-[minmax(0,1.4fr)_minmax(14rem,1fr)]"
+      className="grid gap-6 rounded-3xl bg-surface p-6 ring-1 ring-line sm:grid-cols-[minmax(0,1.4fr)_minmax(14rem,1fr)]"
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={sample.poster} alt="" className="aspect-video w-full rounded-2xl object-cover" />

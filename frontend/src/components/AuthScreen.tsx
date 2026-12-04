@@ -35,7 +35,7 @@ export function AuthScreen({ needsSetup, onSignedIn }: Props) {
 
   const field = "w-full rounded-xl bg-white/5 px-4 py-3 text-white ring-1 ring-white/10 outline-none focus:ring-2 focus:ring-accent";
   return (
-    <main className="flex min-h-screen items-center justify-center px-4">
+    <main className="room flex min-h-screen items-center justify-center px-4">
       <form onSubmit={submit} className="w-full max-w-sm space-y-4 rounded-3xl bg-surface p-8 ring-1 ring-white/10" aria-label={needsSetup ? "Create the first account" : "Sign in"}>
         <h1 className="text-3xl font-bold tracking-tight text-white">Media Server</h1>
         <p className="text-sm text-white/60">

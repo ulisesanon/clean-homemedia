@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import { DaySky } from "@/components/DaySky";
+import { phaseBootScript } from "@/lib/day-sky";
 import "./globals.css";
 
 // The outer frame shared by every page: sets the browser tab title and the
@@ -18,15 +19,16 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#07080b",
+  themeColor: "#0b0e14",
   width: "device-width",
   initialScale: 1,
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" className="dark">
-      <body className="min-h-screen font-sans text-white antialiased">
+    <html lang="en" suppressHydrationWarning>
+      <body className="min-h-screen font-sans antialiased">
+        <script dangerouslySetInnerHTML={{ __html: phaseBootScript }} />
         <DaySky />
         {children}
       </body>

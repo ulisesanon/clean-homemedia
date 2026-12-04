@@ -1,24 +1,30 @@
 "use client";
 
-// Paints the sky gradient for the current local time, then keeps it
-// moving while the tab is open. The paint itself lives in globals.css.
+// Sets the time-of-day phase on the page root, then keeps it current.
+// The colors themselves live in globals.css.
 
 import { useLayoutEffect } from "react";
-import { skyAt } from "@/lib/day-sky";
+import { phaseAt, phaseColorScheme } from "@/lib/day-sky";
+
+const THEME_COLOR: Record<ReturnType<typeof phaseAt>, string> = {
+  day: "#eef1f5",
+  dusk: "#171520",
+  night: "#0b0e14",
+};
 
 function paint(date: Date) {
-  const sky = skyAt(date);
+  const phase = phaseAt(date);
   const root = document.documentElement;
-  root.style.setProperty("--sky-top", sky.top);
-  root.style.setProperty("--sky-mid", sky.mid);
-  root.style.setProperty("--sky-bottom", sky.bottom);
-  root.style.setProperty("--sky-angle", `${sky.angle}deg`);
+  root.dataset.dayphase = phase;
+  root.style.colorScheme = phaseColorScheme(phase);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", THEME_COLOR[phase]);
 }
 
 export function DaySky() {
   useLayoutEffect(() => {
     paint(new Date());
-    const timer = window.setInterval(() => paint(new Date()), 30_000);
+    const timer = window.setInterval(() => paint(new Date()), 60_000);
     const onWake = () => {
       if (document.visibilityState === "visible") paint(new Date());
     };

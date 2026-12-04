@@ -14,10 +14,10 @@ export function PickForMe({ items, onOpen, onPlay }: Props) {
   const [filters, setFilters] = useState<PickFilters>({ kind: "any", genre: "", unwatchedOnly: true, length: "any" });
   const [pick, setPick] = useState<MediaItem | null | undefined>(undefined);
   const genres = allGenres(items);
-  const select = "rounded-full bg-black/30 px-3 py-1.5 text-sm text-white ring-1 ring-white/10";
+  const select = "rounded-full bg-surface-strong px-3 py-1.5 text-sm text-white ring-1 ring-white/10";
 
   return (
-    <section data-testid="pick-for-me" aria-label="Pick something for me" className="space-y-3 rounded-3xl bg-gradient-to-br from-indigo-500/20 to-fuchsia-500/10 p-5 ring-1 ring-white/10">
+    <section data-testid="pick-for-me" aria-label="Pick something for me" className="space-y-3 rounded-3xl bg-surface p-5 ring-1 ring-white/10">
       <h2 className="flex items-center gap-2 text-xl font-bold text-white">
         <Dices size={20} /> Can&apos;t decide?
       </h2>

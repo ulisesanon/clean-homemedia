@@ -152,7 +152,7 @@ export function LivePlayer({ channel, onClose, docked = false, onExpand }: Props
       </div>
       )}
 
-      <div className={cn("overflow-hidden bg-black", docked ? "rounded-xl" : "rounded-3xl shadow-2xl shadow-black/60 ring-1 ring-white/10")}>
+      <div className={cn("stage overflow-hidden bg-black", docked ? "rounded-xl" : "rounded-3xl shadow-2xl shadow-black/60 ring-1 ring-white/10")}>
         <video
           ref={videoRef}
           data-testid="live-player"

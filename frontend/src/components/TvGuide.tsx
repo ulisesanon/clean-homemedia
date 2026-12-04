@@ -35,7 +35,7 @@ export function TvGuide({ rows, marks, playingId, onPlay }: Props) {
   return (
     <div className="space-y-6">
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.5fr)_minmax(16rem,0.7fr)]">
-        <div className="overflow-hidden rounded-3xl bg-black shadow-2xl shadow-black/40 ring-1 ring-line">
+        <div className="stage overflow-hidden rounded-3xl bg-black shadow-2xl shadow-black/40 ring-1 ring-line">
           {picture ? (
             // A plain <img>: sample pictures are local; logos come from your provider.
             // eslint-disable-next-line @next/next/no-img-element
