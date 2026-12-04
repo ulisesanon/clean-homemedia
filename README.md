@@ -54,3 +54,6 @@ The full build order is in [CLAUDE.md](CLAUDE.md).
 - [Installing on the Razer](docs/install-razer.md)
 - [Workflow guide](docs/workflow-guide.md)
 - [Troubleshooting](docs/troubleshooting.md)
+- [Keeping it secure](docs/security.md)
+- [Backups and restoring](docs/backups.md)
+- [Automatic checks](docs/checks.md)
