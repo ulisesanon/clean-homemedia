@@ -26,7 +26,7 @@
 
 import type Hls from "hls.js";
 import { AlertTriangle, Info, ListVideo, Loader2, SkipForward, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   directStreamUrl,
   nextSaveSeq,
@@ -38,7 +38,7 @@ import {
   type Quality,
 } from "@/lib/api";
 import { displayTitle, introChapter, languageName } from "@/lib/library";
-import { attachHls, subtitleBlobUrl } from "@/lib/playback";
+import { attachHls, canPlayDirect, subtitleBlobUrl } from "@/lib/playback";
 import { cn, formatDuration } from "@/lib/utils";
 import { DOCKED_FRAME, DockedBar } from "@/components/DockedBar";
 
@@ -85,10 +85,27 @@ const MEDIA_ERRORS: Record<number, string> = {
 
 const finiteOrNull = (n: number) => (Number.isFinite(n) && n > 0 ? n : null);
 
+// How far into the video playback can go right now: its length, or, when the
+// browser reports the length as infinite (Safari, while a video is still
+// converting), the end of what it can seek to. null if it doesn't know.
+function reachableEnd(video: HTMLVideoElement): number | null {
+  const length = finiteOrNull(video.duration);
+  if (length !== null) return length;
+  const ranges = video.seekable;
+  return ranges.length > 0 ? finiteOrNull(ranges.end(ranges.length - 1)) : null;
+}
+
 export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, docked = false, onExpand }: Props) {
   const mediaId = item.id;
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [mode, setMode] = useState<Mode>("direct");
+  // Direct or HLS. Chosen automatically for each video (canPlayDirect) unless
+  // you pick one yourself, or Direct turned out not to work (see fallBackToHls).
+  const [modeChoice, setModeChoice] = useState<{ mediaId: number; mode: Mode; auto: boolean } | null>(null);
+  const autoMode: Mode = useMemo(() => (canPlayDirect(item) ? "direct" : "hls"), [item]);
+  const chosen = modeChoice?.mediaId === mediaId ? modeChoice : null;
+  const mode: Mode = chosen?.mode ?? autoMode;
+  const setMode = (next: Mode) => setModeChoice({ mediaId, mode: next, auto: false });
+  const [modeNote, setModeNote] = useState<string | null>(null);
   const [quality, setQuality] = useState<Quality>("original");
   const [choices, setChoices] = useState<Choices>({ mediaId, audio: 0, subtitle: "off" });
   const audio = choices.mediaId === mediaId ? choices.audio : 0;
@@ -112,6 +129,16 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
   const loaded = useRef(false);
   // True after asking the video to jump to a saved place, until that jump finishes.
   const resumePending = useRef(false);
+  // HLS while the video is still being converted: the saved place may not be
+  // converted yet. Then this holds that place until enough exists to jump to
+  // it (see checkResume); meanwhile resumePending stays true, so nothing is
+  // saved over it.
+  const hlsConverting = useRef(false);
+  const waitingToResume = useRef<number | null>(null);
+  // While waiting: checked every second, and given up (stopWaiting) if the
+  // converted part stops growing for 15 s (the conversion has ended).
+  const waitTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastReachable = useRef({ end: 0, at: 0 });
   // Overlapping-save guard: one save at a time. Saves requested meanwhile
   // are remembered, one per video (the newest wins for each), and sent
   // right after. One slot per video, so switching videos while a save is in
@@ -229,6 +256,10 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     let cancelled = false; // set when something else is picked meanwhile
     loaded.current = false;
     resumePending.current = false;
+    hlsConverting.current = false;
+    waitingToResume.current = null;
+    if (waitTimer.current) clearInterval(waitTimer.current);
+    waitTimer.current = null;
     setError(null);
 
     async function load(video: HTMLVideoElement) {
@@ -250,8 +281,10 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
         onError: setError,
         isCancelled: () => cancelled,
       });
-      if (result && !cancelled) hls = result.hls;
-      else result?.hls?.destroy();
+      if (result && !cancelled) {
+        hls = result.hls;
+        hlsConverting.current = result.info.converting;
+      } else result?.hls?.destroy();
     }
 
     load(video).catch((err: unknown) => {
@@ -273,6 +306,9 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
       }
       loaded.current = false;
       resumePending.current = false;
+      waitingToResume.current = null;
+      if (waitTimer.current) clearInterval(waitTimer.current);
+      waitTimer.current = null;
       hls?.destroy();
       video.removeAttribute("src");
       video.load();
@@ -315,8 +351,12 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     return () => clearTimeout(timer);
   }, [countdown, onPlayNext]);
 
-  // A different video (e.g. the next episode started): no countdown left over.
-  useEffect(() => setCountdown(null), [mediaId]);
+  // A different video (e.g. the next episode started): no countdown or
+  // playback-mode note left over.
+  useEffect(() => {
+    setCountdown(null);
+    setModeNote(null);
+  }, [mediaId]);
 
   const choose = (change: Partial<Omit<Choices, "mediaId">>) => setChoices({ mediaId, audio, subtitle, ...change });
   const pickAudio = (index: number) => {
@@ -327,19 +367,83 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
 
   // Video events --------------------------------------------------------
 
+  // Direct was picked automatically but this browser can't play the file
+  // after all: switch to the converted copy (HLS) by itself. Not done when you
+  // chose Direct yourself; then the error is shown instead.
+  const autoDirect = mode === "direct" && (!chosen || chosen.auto);
+  const fallBackToHls = (why: string) => {
+    setError(null);
+    setModeNote(`${why} Switched to the converted version (HLS).`);
+    setModeChoice({ mediaId, mode: "hls", auto: true });
+  };
+
   // Metadata is in: jump to the saved spot (once per load).
   const handleLoadedMetadata = () => {
     const video = videoRef.current;
     if (!video || loaded.current || resumePending.current) return;
+    // Only sound, no picture: the browser can't decode this video format
+    // (Chrome does this with some HEVC files) even though it said it could.
+    if (autoDirect && item.width && video.videoWidth === 0) {
+      fallBackToHls("This browser plays only the sound of the original file.");
+      return;
+    }
     const target = resumeAt.current;
-    const duration = finiteOrNull(video.duration);
-    if (target >= MIN_RESUME_SECONDS && (!duration || target < duration - MIN_RESUME_SECONDS)) {
+    const end = reachableEnd(video);
+    // Jump now if the place is reachable, or if the length isn't known and
+    // nothing is converting (the browser sorts it out, as before).
+    if (target >= MIN_RESUME_SECONDS && (end !== null ? target < end - MIN_RESUME_SECONDS : !hlsConverting.current)) {
       resumePending.current = true;
       video.currentTime = target;
       setStatus((s) => `${s} Resumed at ${formatDuration(target)}.`);
       return;
     }
+    // Your place isn't converted yet: wait for it (checkResume).
+    // Not for a place in the file's last few seconds: that's treated like a
+    // finished video (start from the beginning), as when nothing converts.
+    const fullLength = item.duration_seconds;
+    if (target >= MIN_RESUME_SECONDS && hlsConverting.current && (!fullLength || target < fullLength - MIN_RESUME_SECONDS)) {
+      resumePending.current = true;
+      waitingToResume.current = target;
+      lastReachable.current = { end: end ?? 0, at: Date.now() };
+      if (waitTimer.current) clearInterval(waitTimer.current);
+      waitTimer.current = setInterval(checkResume, 1000);
+      setStatus(`Getting to where you left off (${formatDuration(target)})… that part is still being converted.`);
+      return;
+    }
     loaded.current = true;
+  };
+
+  // Stop waiting for the saved place: play from here and save again as usual.
+  // Without this, an unreachable place would leave the player waiting, and
+  // saving nothing, for the rest of the session (found in code review).
+  const stopWaiting = (message: string | null) => {
+    if (waitTimer.current) clearInterval(waitTimer.current);
+    waitTimer.current = null;
+    if (waitingToResume.current === null) return;
+    waitingToResume.current = null;
+    if (message === null) return; // jumping to the place (see checkResume)
+    resumePending.current = false;
+    loaded.current = true;
+    setStatus(message);
+  };
+
+  // While waiting: once the saved place is converted, jump there. Runs every
+  // second and on "durationchange": Safari may report a growing video's
+  // length as infinite and not announce growth (code review).
+  const checkResume = () => {
+    const video = videoRef.current;
+    const target = waitingToResume.current;
+    if (!video || target === null) return;
+    const end = reachableEnd(video) ?? 0;
+    if (target < end - MIN_RESUME_SECONDS) {
+      stopWaiting(null);
+      video.currentTime = target; // resumePending stays true until "seeked"
+      setStatus(`Resumed at ${formatDuration(target)}. The rest is still being converted.`);
+    } else if (end > lastReachable.current.end) {
+      lastReachable.current = { end, at: Date.now() };
+    } else if (Date.now() - lastReachable.current.at > 15_000) {
+      stopWaiting("Couldn't get to where you left off; playing from the start.");
+    }
   };
 
   const handleSeeked = () => {
@@ -410,7 +514,10 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
                   name="playback-mode"
                   value={m}
                   checked={mode === m}
-                  onChange={() => setMode(m)}
+                  onChange={() => {
+                  setModeNote(null);
+                  setMode(m);
+                }}
                   className="sr-only"
                 />
                 {m === "direct" ? "Direct stream" : "HLS (converted)"}
@@ -431,6 +538,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
           x-webkit-airplay="allow"
           onLoadedMetadata={handleLoadedMetadata}
           onSeeked={handleSeeked}
+          onDurationChange={checkResume}
           onTimeUpdate={handleTimeUpdate}
           onPause={saveNow}
           onEnded={handleEnded}
@@ -438,7 +546,9 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
             const code = e.currentTarget.error?.code;
             // Ignore errors from emptying the player during cleanup.
             if (code && e.currentTarget.getAttribute("src") !== null) {
-              setError(MEDIA_ERRORS[code] ?? "The video couldn't be played.");
+              // 3 = couldn't decode, 4 = format not supported.
+              if (autoDirect && (code === 3 || code === 4)) fallBackToHls("This browser can't play the original file.");
+              else setError(MEDIA_ERRORS[code] ?? "The video couldn't be played.");
             }
           }}
         >
@@ -486,7 +596,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
         {busy && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/70 text-white/80 backdrop-blur-sm">
             <Loader2 className="animate-spin" size={32} />
-            <span className="text-sm">Converting for HLS…</span>
+            <span className="text-sm">Preparing the video…</span>
           </div>
         )}
       </div>
@@ -501,6 +611,11 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
           {error && (
             <p role="alert" data-testid="player-error" className="flex items-center gap-2 text-sm text-rose-300">
               <AlertTriangle size={16} /> {error}
+            </p>
+          )}
+          {modeNote && (
+            <p data-testid="mode-note" className="text-xs text-white/50">
+              {modeNote}
             </p>
           )}
           {saveNote && <p className="text-xs text-amber-300">{saveNote}</p>}

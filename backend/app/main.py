@@ -577,10 +577,12 @@ def prepare_hls(
     ] = "original",
     db: Session = Depends(get_db),
 ) -> dict:
-    """Convert a video to HLS (if not already done) and say when it's ready.
+    """Convert a video to HLS (if not already done) and say when playback can start.
 
-    The first time can take a while: FFmpeg converts the whole video before
-    this answers. After that, the saved copy in the cache is reused.
+    The first time, this answers once the first few seconds are converted;
+    the rest converts while you watch ("converting": true, the playlist
+    grows). After that, the saved copy in the cache is reused. 409 = still
+    starting, ask again in a few seconds.
     """
     viewable_item(db, user, media_id)
     profile = streamer.Profile(audio=audio, height=None if quality == "original" else int(quality))
@@ -619,7 +621,7 @@ def hls_versioned_file(media_id: MediaId, version: str, file_name: str, user: Us
     """A playlist or segment of one specific conversion (version).
 
     A version's files never change once it's finished, so browsers may keep
-    them. Only names like "index.m3u8"/"seg_000.ts" and 16-hex-character
+    them (while it's still converting, its playlist grows). Only names like "index.m3u8"/"seg_000.ts" and 16-hex-character
     versions are accepted (see streamer.hls_file).
     """
     check_viewable(user, media_id)
@@ -643,9 +645,17 @@ def _hls_response(path, file_name: str, immutable: bool) -> FileResponse:
     else:
         # The current conversion can be replaced, so always check again.
         headers = {"Cache-Control": "no-cache"}
-    media_type = "application/vnd.apple.mpegurl" if file_name == "index.m3u8" else "video/mp2t"
+    if file_name == "index.m3u8":
+        # Playlists are tiny. While a video is still converting, its playlist
+        # grows (an HLS "EVENT" playlist), and players start such playlists
+        # at the newest part, as for live TV. EXT-X-START tells them to start
+        # at the beginning instead.
+        text = path.read_text(errors="replace")
+        if "#EXT-X-START" not in text:
+            text = text.replace("#EXTM3U\n", "#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n", 1)
+        return Response(text, media_type="application/vnd.apple.mpegurl", headers=headers)
     # Safe: `path` was already validated by streamer.hls_file() (see above).
-    return FileResponse(path, media_type=media_type, headers=headers)
+    return FileResponse(path, media_type="video/mp2t", headers=headers)
 
 
 # ---------------------------------------------------------------------------
