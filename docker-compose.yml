@@ -145,7 +145,44 @@ services:
       backend:
         condition: service_healthy
 
+  # Nightly backup of the database (see docs/backups.md). Same image as "db",
+  # so pg_dump always matches the server. Backups go to ./backups (or
+  # BACKUP_HOST_PATH) and the newest 14 are kept. To make one right now:
+  #   docker compose run --rm backup once
+  backup:
+    image: postgres:17-alpine
+    command: ["sh", "/backup.sh", "nightly"]
+    # A small init process forwards "stop" to the script (which is mostly
+    # asleep until the next backup), so "docker compose down" is instant.
+    init: true
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mediaserver}
+      POSTGRES_USER: ${POSTGRES_USER:-mediauser}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-changeme_local_dev}
+      PGHOST: db
+      # When (24-hour clock, in TZ) and how many to keep.
+      BACKUP_TIME: ${BACKUP_TIME:-03:30}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+      TZ: ${TZ:-UTC}
+      # Second copy on another drive: set BACKUP_COPY_HOST_PATH in .env to a
+      # folder on that drive (it's mounted below) and the script copies each
+      # backup there too. Empty = no second copy.
+      BACKUP_COPY_DIR: ${BACKUP_COPY_HOST_PATH:+/backup-copy}
+    volumes:
+      - ./backup/backup.sh:/backup.sh:ro
+      - ${BACKUP_HOST_PATH:-./backups}:/backups
+      # With no second drive this mounts an unused named volume instead.
+      - ${BACKUP_COPY_HOST_PATH:-backup_copy_unused}:/backup-copy
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      db:
+        condition: service_healthy
+
 volumes:
   pgdata:
   transcode_cache:
   frontend_node_modules:
+  backup_copy_unused:
