@@ -19,6 +19,7 @@ and the media folder is mounted read-only anyway.
 import json
 import math
 import os
+import stat
 import subprocess
 import threading
 from datetime import UTC, datetime
@@ -89,12 +90,54 @@ def find_video_files(media_root: Path) -> tuple[list[Path], list[str]]:
     return sorted(found), unreadable
 
 
-def run_ffprobe(path: Path) -> dict:
+def open_inside_root(root_fd: int, relative_path: str) -> int:
+    """Open a video for reading and return the open file handle (a number).
+
+    The file is reached one folder at a time, starting from the already-open
+    media folder, and no step is allowed to follow a symlink (shortcut). If
+    someone swaps a folder or the file for a shortcut after the scan listed
+    it, the open fails instead of reaching a file outside the media folder.
+    The returned handle always refers to the exact file that was checked, so
+    later reads and size checks cannot be redirected by renaming things.
+
+    The caller must close the returned handle. Raises OSError on failure.
+    """
+    parts = Path(relative_path).parts
+    if not parts:
+        raise OSError("empty file path")
+    current = root_fd
+    try:
+        for part in parts[:-1]:
+            next_fd = os.open(
+                part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current
+            )
+            if current != root_fd:
+                os.close(current)
+            current = next_fd
+        # O_NONBLOCK stops a swapped-in named pipe from hanging the scan.
+        file_fd = os.open(
+            parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=current
+        )
+    finally:
+        if current != root_fd:
+            os.close(current)
+    if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+        os.close(file_fd)
+        raise OSError("not a regular file")
+    return file_fd
+
+
+def run_ffprobe(path: Path, fd: int | None = None) -> dict:
     """Ask ffprobe what's inside a file. Returns its answer as a dictionary.
+
+    When `fd` (an already-open file handle) is given, ffprobe reads that exact
+    open file instead of looking the name up again, so the file cannot be
+    swapped for another one between the safety check and the read.
 
     Raises an error if ffprobe fails, takes too long, or returns nonsense;
     the caller records that as a skipped file.
     """
+    target = f"/dev/fd/{fd}" if fd is not None else str(path)
     # We use Popen instead of subprocess.run(capture_output=True) because run()
     # collects ALL of ffprobe's output in memory with no size limit. With Popen
     # we can read the output ourselves and stop at a fixed number of bytes.
@@ -116,8 +159,10 @@ def run_ffprobe(path: Path) -> dict:
                 ":stream=codec_type,codec_name,width,height,duration"
                 ":stream_disposition=attached_pic"
             ),
-            str(path),
+            target,
         ],
+        # Let ffprobe inherit the open file handle (and only that one).
+        pass_fds=(fd,) if fd is not None else (),
         # ffprobe never needs keyboard input, so give it none.
         stdin=subprocess.DEVNULL,
         # We read the answer from this pipe ourselves, with a size limit.
@@ -244,9 +289,23 @@ def scan_media(db: Session) -> dict:
     "removed" counts catalog entries whose file is gone from the folder.
     """
     media_root = Path(MEDIA_DIR).resolve()
+    # Hold the media folder open for the whole scan. Every file is then opened
+    # relative to this handle without following shortcuts (see open_inside_root).
+    try:
+        root_fd = os.open(media_root, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        root_fd = None
+    try:
+        return _scan_media(db, media_root, root_fd)
+    finally:
+        if root_fd is not None:
+            os.close(root_fd)
+
+
+def _scan_media(db: Session, media_root: Path, root_fd: int | None) -> dict:
     summary = {"files_found": 0, "added": 0, "updated": 0, "skipped": 0, "removed": 0, "errors": []}
 
-    if not media_root.is_dir():
+    if root_fd is None or not media_root.is_dir():
         summary["errors"].append({"file": str(media_root), "error": "media folder not found"})
         return summary
 
@@ -266,10 +325,18 @@ def scan_media(db: Session) -> dict:
             )
             continue
         try:
-            facts = parse_probe(run_ffprobe(path))
+            # Open the file once, without following shortcuts, and use that
+            # same open file for both ffprobe and the size. A name looked up
+            # again later could point somewhere else by then.
+            file_fd = open_inside_root(root_fd, relative_path)
+            try:
+                facts = parse_probe(run_ffprobe(path, fd=file_fd))
+                size_bytes = os.fstat(file_fd).st_size
+            finally:
+                os.close(file_fd)
             values = {
                 "title": title_from_filename(path),
-                "file_size_bytes": path.stat().st_size,
+                "file_size_bytes": size_bytes,
                 "last_scanned_at": datetime.now(UTC),
                 **facts,
             }
