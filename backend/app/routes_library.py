@@ -156,7 +156,8 @@ def subtitles(media_id: MediaId, track_id: str, user: User, db: Session = Depend
     """One subtitle track as WebVTT (converted once, then cached)."""
     viewable_item(db, user, media_id)
     path = streamer.subtitle_file(db, media_id, track_id)
-    return FileResponse(path, media_type="text/vtt", headers={"Cache-Control": "private, max-age=3600"})
+    # no-cache: the browser asks again each time, so the kids' lock always runs.
+    return FileResponse(path, media_type="text/vtt", headers={"Cache-Control": "private, no-cache"})
 
 
 @router.get("/api/search")

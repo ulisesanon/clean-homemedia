@@ -53,10 +53,27 @@ _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2**17, 8, 1
 _SCRYPT_MAXMEM = 256 * 1024 * 1024
 # Each check uses ~128 MB for a moment, so only two run at once: a flood of
 # sign-in attempts then waits in line instead of using up the server's memory.
+# Waiting in line is capped too: a request that can't get a slot within a few
+# seconds is refused (429), so a flood can't tie up all the server's worker
+# threads and freeze everything else (found by a Greptile review).
 _hash_slots = threading.BoundedSemaphore(2)
+HASH_WAIT_SECONDS = 2
 
-# Login throttling: at most this many failures per (account, address) per window.
+
+class _HashSlot:
+    def __enter__(self):
+        if not _hash_slots.acquire(timeout=HASH_WAIT_SECONDS):
+            raise AuthError(429, "Too many sign-ins at once. Try again in a moment.")
+
+    def __exit__(self, *_exc):
+        _hash_slots.release()
+
+
+# Login throttling: at most this many failures per (account, address) per
+# window, and at most MAX_FAILED_LOGINS_PER_ADDRESS from one address whatever
+# names are tried (made-up names would otherwise each get a fresh allowance).
 MAX_FAILED_LOGINS = 10
+MAX_FAILED_LOGINS_PER_ADDRESS = 50
 FAILED_LOGIN_WINDOW_SECONDS = 15 * 60
 
 # Age ratings and their kids'-lock level (US ratings, as TMDB reports them).
@@ -110,7 +127,7 @@ def _snapshot(user: User) -> CurrentUser:
 
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
-    with _hash_slots:
+    with _HashSlot():
         digest = hashlib.scrypt(
             password.encode(), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, maxmem=_SCRYPT_MAXMEM, dklen=32
         )
@@ -124,7 +141,7 @@ def verify_password(password: str, stored: str) -> bool:
         if scheme != "scrypt":
             return False
         expected = base64.b64decode(digest)
-        with _hash_slots:
+        with _HashSlot():
             actual = hashlib.scrypt(
                 password.encode(),
                 salt=base64.b64decode(salt),
@@ -309,15 +326,21 @@ def login(db: Session, username: str, password: str, address: str) -> tuple[str,
     """Check a password; on success return a new session token (for the cookie)."""
     name = username.strip().lower()[:50]
     key = (name, address)
+    address_key = ("*", address)
     with _failures_lock:
-        if len(_recent_failures(key)) >= MAX_FAILED_LOGINS:
+        if (
+            len(_recent_failures(key)) >= MAX_FAILED_LOGINS
+            or len(_recent_failures(address_key)) >= MAX_FAILED_LOGINS_PER_ADDRESS
+        ):
             raise AuthError(429, "Too many wrong passwords. Wait 15 minutes and try again.")
     user = db.scalar(select(User).where(User.username == name))
     # Always run one password check, even for unknown names (see _DUMMY_HASH).
     valid = verify_password(password[:PASSWORD_MAX_LENGTH], user.password_hash if user else _DUMMY_HASH)
     if user is None or not valid:
         with _failures_lock:
-            _failures[key] = [*_recent_failures(key), time.monotonic()]
+            now = time.monotonic()
+            _failures[key] = [*_recent_failures(key), now]
+            _failures[address_key] = [*_recent_failures(address_key), now]
         raise AuthError(401, "Wrong username or password.")
     with _failures_lock:
         _failures.pop(key, None)

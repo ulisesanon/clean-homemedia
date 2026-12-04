@@ -103,6 +103,10 @@ def _scan_and_follow_up() -> dict:
 async def _scanner() -> None:
     """Runs scans one at a time, whenever asked (and on the timer)."""
     while True:
+        # Cleared *before* scanning: a request that arrives during this scan
+        # (a file that finished copying after the list was made) stays
+        # pending and causes one more scan right after (found by a Greptile review).
+        _wake.clear()
         status["scanning"] = True
         status["last_scan_started"] = datetime.now(UTC).isoformat()
         try:
@@ -123,7 +127,6 @@ async def _scanner() -> None:
             status["scanning"] = False
             status["last_scan_finished"] = datetime.now(UTC).isoformat()
         # Sleep until asked again, or until the timer says it's time.
-        _wake.clear()
         with anyio.move_on_after(RESCAN_SECONDS):
             await _wake.wait()
 

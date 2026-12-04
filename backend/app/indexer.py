@@ -481,8 +481,11 @@ def _scan_open_file(
         "show_title": name.show_title,
         "season_number": name.season_number,
         "episode_number": name.episode_number,
-        "year": name.year,
     }
+    # The year from the file name, if it has one. Without one, a year already
+    # stored (from TMDB) is kept instead of being erased (found by a Greptile review).
+    if name.year is not None or item is None:
+        names["year"] = name.year
     sidecars = sidecar_subtitles(path)
     unchanged = (
         item is not None
@@ -523,7 +526,9 @@ def _scan_open_file(
             for key, value in values.items():
                 setattr(item, key, value)
     # Only counted once the row was saved without problems.
-    summary["added" if item is None else "unchanged" if unchanged else "updated"] += 1
+    # A saved change counts as "updated" even if only the name or subtitle
+    # files changed, so the page reloads and shows it (found by a Greptile review).
+    summary["added" if item is None else "updated"] += 1
 
 
 def remove_missing_files(db: Session, files: list[Path], media_root: Path, summary: dict) -> None:

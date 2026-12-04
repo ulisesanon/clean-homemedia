@@ -144,7 +144,7 @@ export function SearchBar({ onOpenLibraryHit }: Props) {
                         <span className="flex items-center gap-1 text-xs text-emerald-300">
                           <CheckCircle2 size={14} /> In library
                         </span>
-                      ) : result.request && result.request.status !== "failed" ? (
+                      ) : result.request && result.request.status !== "failed" && result.request.status !== "pending" ? (
                         <span className="flex items-center gap-1 text-xs text-white/60" title={result.request.detail ?? ""}>
                           <Clock size={14} /> {STATUS_LABEL[result.request.status]}
                         </span>
@@ -157,7 +157,12 @@ export function SearchBar({ onOpenLibraryHit }: Props) {
                           title={result.request?.detail ?? undefined}
                           className="flex shrink-0 items-center gap-1 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-black disabled:opacity-50"
                         >
-                          <Plus size={14} /> {result.request?.status === "failed" ? "Try again" : "Request title"}
+                          <Plus size={14} />{" "}
+                          {result.request?.status === "failed"
+                            ? "Try again"
+                            : result.request?.status === "pending"
+                              ? "Send request"
+                              : "Request title"}
                         </button>
                       )}
                     </div>

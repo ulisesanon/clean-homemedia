@@ -7,6 +7,7 @@ app at once in main.py, so a new endpoint can't be left open by mistake.
 
 from typing import Annotated
 
+import anyio
 from fastapi import Depends, HTTPException, Path
 from fastapi.exceptions import WebSocketException
 from sqlalchemy.orm import Session
@@ -30,16 +31,27 @@ MediaId = Annotated[int, Path(ge=1, le=MAX_ROW_ID, description="The video's cata
 CLOSE_NOT_SIGNED_IN = 4401
 
 
-def optional_user(connection: HTTPConnection) -> CurrentUser | None:
-    """The signed-in person (from the session cookie), or None."""
-    token = connection.cookies.get(auth.SESSION_COOKIE)
-    if not token:
-        return None
+def _user_for_token(token: str) -> CurrentUser | None:
     with SessionLocal() as db:
         return auth.user_for_token(db, token)
 
 
-def require_signed_in(connection: HTTPConnection, user: Annotated[CurrentUser | None, Depends(optional_user)]) -> None:
+async def optional_user(connection: HTTPConnection) -> CurrentUser | None:
+    """The signed-in person (from the session cookie), or None.
+
+    "async": a request without a cookie (like Docker's health check) needs no
+    worker thread at all, so it's answered even when every thread is busy.
+    The database lookup for a cookie runs in a worker thread.
+    """
+    token = connection.cookies.get(auth.SESSION_COOKIE)
+    if not token:
+        return None
+    return await anyio.to_thread.run_sync(_user_for_token, token)
+
+
+async def require_signed_in(
+    connection: HTTPConnection, user: Annotated[CurrentUser | None, Depends(optional_user)]
+) -> None:
     """Applied to every endpoint: refuse anyone not signed in (except PUBLIC_PATHS)."""
     if user is not None or connection.url.path in PUBLIC_PATHS:
         return

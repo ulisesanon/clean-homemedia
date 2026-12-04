@@ -337,13 +337,15 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 
 
 @app.get("/health")
-def health() -> dict:
+async def health() -> dict:
     """Quick "I'm alive" check.
 
     Docker calls this every few seconds to decide whether the backend is
     healthy, and the web page calls it to show the backend's status. It only
     reads settings: it never touches the database or your files, so it is
-    always fast.
+    always fast. "async" so it never waits for a worker thread: even if every
+    thread is busy (say, a flood of sign-in attempts), Docker still sees the
+    backend as alive and doesn't restart it.
     """
     return {
         "status": "ok",
@@ -585,9 +587,12 @@ def hls_versioned_file(media_id: MediaId, version: str, file_name: str, user: Us
 
 def _hls_response(path, file_name: str, immutable: bool) -> FileResponse:
     if immutable:
-        # Finished conversions never change, so caching them is safe. "private":
-        # only in this browser, never in a shared cache (they need sign-in).
-        headers = {"Cache-Control": "private, max-age=31536000, immutable"}
+        # "no-cache" = the browser may keep a copy but must ask the server
+        # before reusing it (a quick "304 Not Modified" when unchanged). That
+        # way the kids' lock runs every time: on a browser shared by an adult
+        # and a kid, the kid can't replay pieces the adult's viewing left in
+        # the cache (found by a Greptile review). "private": never in a shared cache.
+        headers = {"Cache-Control": "private, no-cache"}
     else:
         # The current conversion can be replaced, so always check again.
         headers = {"Cache-Control": "no-cache"}

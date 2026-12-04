@@ -187,10 +187,15 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
         onBusy: () => undefined,
         onError: setNotice,
         isCancelled: () => cancelled,
-      }).then((result) => {
-        if (cancelled) result?.hls?.destroy();
-        else hls = result?.hls ?? null;
-      });
+      })
+        .then((result) => {
+          if (cancelled) result?.hls?.destroy();
+          else hls = result?.hls ?? null;
+        })
+        .catch((err: unknown) => {
+          // e.g. both conversion slots busy, FFmpeg failed, backend unreachable.
+          if (!cancelled) setNotice(err instanceof Error ? err.message : String(err));
+        });
     }
     return () => {
       cancelled = true;

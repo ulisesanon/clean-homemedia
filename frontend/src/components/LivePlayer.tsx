@@ -17,7 +17,7 @@
 import type Hls from "hls.js";
 import { AlertTriangle, Info, Radio, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { type LiveChannel, liveStreamProblem, liveStreamUrl } from "@/lib/api";
+import { apiUrl, type LiveChannel, liveStreamProblem, liveStreamUrl } from "@/lib/api";
 
 type Props = {
   channel: LiveChannel;
@@ -55,7 +55,16 @@ export function LivePlayer({ channel, onClose }: Props) {
       const { default: HlsLibrary } = await import("hls.js");
       if (cancelled) return;
       if (HlsLibrary.isSupported()) {
-        const player = new HlsLibrary({ liveDurationInfinity: true });
+        const backend = apiUrl();
+        const player = new HlsLibrary({
+          liveDurationInfinity: true,
+          // The playlist comes from this server, which needs the sign-in
+          // cookie. The video pieces come straight from the provider: no
+          // cookie there (it would also change what the provider must allow).
+          xhrSetup: (xhr, address) => {
+            if (address.startsWith(backend)) xhr.withCredentials = true;
+          },
+        });
         hls = player;
         player.on(HlsLibrary.Events.ERROR, (_event, data) => {
           if (!data.fatal) return; // hls.js retries small problems by itself
