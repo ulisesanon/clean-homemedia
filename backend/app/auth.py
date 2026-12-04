@@ -70,10 +70,12 @@ class _HashSlot:
 
 
 # Login throttling: at most this many failures per (account, address) per
-# window, and at most MAX_FAILED_LOGINS_PER_ADDRESS from one address whatever
-# names are tried (made-up names would otherwise each get a fresh allowance).
+# window. There is deliberately no limit for a whole address: everyone at home
+# usually shares one address (the router), so one device's wrong guesses would
+# lock the whole household out. Trying made-up names gains nothing (they can't
+# sign in), and password checks are slow and limited to two at a time
+# (_HashSlot), so guessing stays slow either way.
 MAX_FAILED_LOGINS = 10
-MAX_FAILED_LOGINS_PER_ADDRESS = 50
 FAILED_LOGIN_WINDOW_SECONDS = 15 * 60
 
 # Age ratings and their kids'-lock level (US ratings, as TMDB reports them).
@@ -326,21 +328,15 @@ def login(db: Session, username: str, password: str, address: str) -> tuple[str,
     """Check a password; on success return a new session token (for the cookie)."""
     name = username.strip().lower()[:50]
     key = (name, address)
-    address_key = ("*", address)
     with _failures_lock:
-        if (
-            len(_recent_failures(key)) >= MAX_FAILED_LOGINS
-            or len(_recent_failures(address_key)) >= MAX_FAILED_LOGINS_PER_ADDRESS
-        ):
+        if len(_recent_failures(key)) >= MAX_FAILED_LOGINS:
             raise AuthError(429, "Too many wrong passwords. Wait 15 minutes and try again.")
     user = db.scalar(select(User).where(User.username == name))
     # Always run one password check, even for unknown names (see _DUMMY_HASH).
     valid = verify_password(password[:PASSWORD_MAX_LENGTH], user.password_hash if user else _DUMMY_HASH)
     if user is None or not valid:
         with _failures_lock:
-            now = time.monotonic()
-            _failures[key] = [*_recent_failures(key), now]
-            _failures[address_key] = [*_recent_failures(address_key), now]
+            _failures[key] = [*_recent_failures(key), time.monotonic()]
         raise AuthError(401, "Wrong username or password.")
     with _failures_lock:
         _failures.pop(key, None)

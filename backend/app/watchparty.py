@@ -84,6 +84,11 @@ NAME_MAX_LENGTH = 50
 ACTIVE_SECONDS = 60
 # Member rows not heard from for an hour (and not connected) are tidied away.
 FORGET_MEMBERS_AFTER = timedelta(hours=1)
+# A room nobody has used for this long is deleted (checked whenever a room is
+# made), so old rooms don't pile up in the database.
+FORGET_ROOMS_AFTER = timedelta(days=1)
+# One person may start at most this many rooms per hour.
+MAX_ROOMS_PER_HOUR = 20
 # Heartbeats update "last seen" in the database at most this often.
 LAST_SEEN_WRITE_SECONDS = 15
 # A connection that can't take a message within this time is dropped, so one
@@ -239,6 +244,37 @@ def room_state(db: Session, room: WatchPartyRoom, connected: set[int]) -> dict:
     }
 
 
+_rooms_started: dict[int, deque[float]] = {}
+
+
+def check_room_allowance(user_id: int) -> None:
+    """Count one new room for this person; 429 if they've started too many this hour."""
+    cutoff = time.monotonic() - 3600
+    started = _rooms_started.setdefault(user_id, deque())
+    while started and started[0] <= cutoff:
+        started.popleft()
+    if len(started) >= MAX_ROOMS_PER_HOUR:
+        raise WatchPartyError(429, "You've started a lot of watch parties this hour. Reuse one, or wait a while.")
+    started.append(time.monotonic())
+
+
+def _forget_idle_rooms(db: Session, now: datetime) -> None:
+    """Delete rooms with no playback change and no one around for FORGET_ROOMS_AFTER.
+
+    Their member lists go with them (the database's ON DELETE CASCADE).
+    Someone still connected is "seen" every few seconds, so their room stays.
+    """
+    cutoff = now - FORGET_ROOMS_AFTER
+    recently_seen = select(WatchPartyMember.id).where(
+        WatchPartyMember.room_id == WatchPartyRoom.id, WatchPartyMember.last_seen_at >= cutoff
+    )
+    db.execute(
+        delete(WatchPartyRoom)
+        .where(WatchPartyRoom.updated_at < cutoff, ~recently_seen.exists())
+        .execution_options(synchronize_session=False)
+    )
+
+
 def create_room(db: Session, media_id: int, host_label: str | None, display_name: str | None) -> tuple[dict, dict]:
     """Make a room (and its first member). Returns (room state, that member)."""
     media = db.get(MediaItem, media_id)
@@ -247,6 +283,7 @@ def create_room(db: Session, media_id: int, host_label: str | None, display_name
     name = clean_name(display_name, "Host")
     label = clean_name(host_label, None) or clean_name(display_name, None)
     now = utcnow()
+    _forget_idle_rooms(db, now)
     for _attempt in range(10):
         room = WatchPartyRoom(
             room_code=new_code(),

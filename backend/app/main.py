@@ -770,9 +770,10 @@ class RoomStateIn(BaseModel):
 async def create_watch_party(body: CreateRoomIn, user: User) -> dict:
     """Start a watch party for a video. Returns the room (with its invite code) and your member id.
 
-    404 if the video isn't in the catalog.
+    404 if the video isn't in the catalog; 429 after MAX_ROOMS_PER_HOUR rooms in an hour.
     """
     await anyio.to_thread.run_sync(check_viewable, user, body.media_id)
+    watchparty.check_room_allowance(user.id)
     name = body.display_name or user.display_name
     room, member = await watchparty.run_db(watchparty.create_room, body.media_id, body.host_label, name)
     return {"room": room, "member": member}
