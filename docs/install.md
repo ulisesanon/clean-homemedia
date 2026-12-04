@@ -96,11 +96,13 @@ Terminal keeps showing messages while the server runs. It's ready when you see
    name shows when you point at it): your video is there. If you added
    nothing to `test-media`, the page says there are no videos yet and shows
    sample posters, which are only pictures.
-4. Open a video and press **Play**. It plays in **Direct stream** mode (the
-   original file). If it won't play, switch to **HLS (converted)**: the
-   server converts the video into a format every browser plays. The first
-   time takes a while (roughly a few minutes per hour of video); after that
-   it starts instantly.
+4. Open a video and press **Play**. The player picks the mode by itself:
+   **Direct stream** (the original file) when your browser can play it,
+   otherwise **HLS (converted)**, where the server turns it into a format
+   every browser plays. HLS starts within a few seconds and converts the
+   rest while you watch (for most videos it's only repackaged, which takes
+   seconds even for a whole film); after that it's kept for next time. You
+   can still switch between the two by hand.
 5. Watch for a bit, then pause and reload the page. The video's card shows a
    progress bar, it's in **Continue Watching**, and its details say
    **Resume from …**; play it again and it picks up where

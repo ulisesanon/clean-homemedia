@@ -1,13 +1,13 @@
 // Starting HLS playback of a library video, shared by the player and Watch Party.
 //
-// Steps: ask the backend to prepare (convert) the video, waiting if it's
-// already being converted (the backend answers 409 at once and we ask again
-// every 3 seconds, so no request is held open), then play the playlist with
-// hls.js (Chrome, Firefox, Edge) or natively (Safari). The sign-in cookie is
-// sent with every playlist and segment request.
+// Steps: ask the backend to prepare (convert) the video. It answers as soon
+// as the first few seconds are ready and converts the rest while you watch
+// (if it's still starting, it answers 409 and we ask again every 3 seconds).
+// Then play the playlist with hls.js (Chrome, Firefox, Edge) or natively
+// (Safari). The sign-in cookie is sent with every playlist and segment request.
 
 import type Hls from "hls.js";
-import { ApiError, apiUrl, type HlsInfo, prepareHls, type Quality } from "@/lib/api";
+import { ApiError, apiUrl, type HlsInfo, type MediaItem, prepareHls, type Quality } from "@/lib/api";
 
 type Callbacks = {
   onStatus: (text: string) => void;
@@ -24,7 +24,7 @@ export async function attachHls(
   { onStatus, onBusy, onError, isCancelled }: Callbacks,
 ): Promise<{ hls: Hls | null; info: HlsInfo } | null> {
   onBusy(true);
-  onStatus("Preparing HLS… the first time, this converts the whole video and can take a while.");
+  onStatus("Preparing HLS… playback starts as soon as the first seconds are ready.");
   let info: HlsInfo;
   try {
     for (;;) {
@@ -33,7 +33,7 @@ export async function attachHls(
         break;
       } catch (err) {
         if (!(err instanceof ApiError && err.status === 409) || isCancelled()) throw err;
-        onStatus("Converting for HLS… (already in progress, checking again every few seconds)");
+        onStatus("Starting the conversion… (checking again every few seconds)");
         await new Promise((resolve) => setTimeout(resolve, 3000));
         if (isCancelled()) return null;
       }
@@ -42,7 +42,11 @@ export async function attachHls(
     if (!isCancelled()) onBusy(false);
   }
   if (isCancelled()) return null;
-  onStatus(`HLS ready: ${info.segment_count} segments${info.cached ? " (from the cache)" : " (just converted)"}.`);
+  onStatus(
+    info.converting
+      ? "Converting while you watch: the rest is being prepared. Skipping ahead works up to the part that's ready."
+      : `HLS ready: ${info.segment_count} segments${info.cached ? " (from the cache)" : " (just converted)"}.`,
+  );
   const playlist = `${apiUrl()}${info.playlist_url}`;
 
   // hls.js is loaded only when needed, so the page stays light.
@@ -83,6 +87,42 @@ export async function attachHls(
     return { hls: null, info };
   }
   throw new Error("This browser can't play HLS.");
+}
+
+// Can this browser play the file as it is ("Direct stream")? Asked of the
+// browser itself (canPlayType) from the file's container and codecs, which
+// the library already knows. If not, the player uses HLS, which converts it
+// (just a quick repackage when the picture is already H.264; see
+// streamer.can_copy_video). If the browser says yes but then fails anyway,
+// the player still switches to HLS by itself (see Player.tsx).
+const VIDEO_CODECS: Record<string, string> = {
+  h264: "avc1.640028",
+  hevc: "hvc1.1.6.L120.90",
+  vp8: "vp8",
+  vp9: "vp09.00.10.08",
+  av1: "av01.0.08M.08",
+};
+const AUDIO_CODECS: Record<string, string> = {
+  aac: "mp4a.40.2",
+  mp3: "mp4a.6B",
+  opus: "opus",
+  vorbis: "vorbis",
+  flac: "flac",
+  ac3: "ac-3",
+  eac3: "ec-3",
+};
+
+export function canPlayDirect(item: Pick<MediaItem, "file_path" | "video_codec" | "audio_codec">): boolean {
+  if (typeof document === "undefined") return true; // not in a browser (never used there)
+  const extension = item.file_path.split(".").pop()?.toLowerCase() ?? "";
+  // MKV, AVI, TS, WMV...: browsers don't reliably play these containers.
+  const mime = extension === "webm" ? "video/webm" : ["mp4", "m4v", "mov"].includes(extension) ? "video/mp4" : null;
+  if (!mime) return false;
+  const video = item.video_codec ? VIDEO_CODECS[item.video_codec] : undefined;
+  const audio = item.audio_codec ? AUDIO_CODECS[item.audio_codec] : undefined;
+  if ((item.video_codec && !video) || (item.audio_codec && !audio)) return false; // a codec we don't know
+  const codecs = [video, audio].filter(Boolean).join(", ");
+  return document.createElement("video").canPlayType(codecs ? `${mime}; codecs="${codecs}"` : mime) !== "";
 }
 
 // Subtitles are fetched with the sign-in cookie and handed to the <track>
