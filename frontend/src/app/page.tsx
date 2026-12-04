@@ -1,28 +1,45 @@
 "use client";
 
 // The home page, tvOS-style: a floating navigation bar, the backend's
-// status, the player (once you pick a video), and the library as a grid of
-// cards with a "Scan Media" button.
+// status, the player (once you pick a video), the library as a grid of
+// cards with a "Scan Media" button, and Live TV (channels with Now/Next and
+// a "Refresh Guide" button).
 //
 // The pieces live in src/components/ (MediaCard, Player, ScanPanel,
-// StatusPill) and src/components/ui/ (the navigation bar and dot loader).
+// StatusPill, LiveTvSection, LivePlayer) and src/components/ui/ (the navigation bar and dot loader).
 // All calls to the backend are in src/lib/api.ts.
 //
 // "use client" (above) means this code runs in your browser, so it calls the
 // backend at the same address you would type yourself: http://localhost:8000.
 
-import { Activity, Clapperboard, Library } from "lucide-react";
+import { Activity, Clapperboard, Library, Tv } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { LivePlayer } from "@/components/LivePlayer";
+import { LiveTvSection } from "@/components/LiveTvSection";
 import { MediaCard } from "@/components/MediaCard";
 import { Player } from "@/components/Player";
 import { ScanPanel } from "@/components/ScanPanel";
 import { StatusPill } from "@/components/StatusPill";
 import { NavBar, type NavItem } from "@/components/ui/tubelight-navbar";
-import { getHealth, getMedia, scanMedia, type Health, type MediaItem, type Progress, type ScanSummary } from "@/lib/api";
+import {
+  getHealth,
+  getLiveChannels,
+  getMedia,
+  refreshLiveTv,
+  scanMedia,
+  type Health,
+  type LiveChannel,
+  type LiveChannelList,
+  type LiveTvRefreshSummary,
+  type MediaItem,
+  type Progress,
+  type ScanSummary,
+} from "@/lib/api";
 
 const NAV_ITEMS: NavItem[] = [
   { name: "Library", url: "#library", icon: Library },
   { name: "Now Playing", url: "#player", icon: Clapperboard },
+  { name: "Live TV", url: "#livetv", icon: Tv },
   { name: "Status", url: "#status", icon: Activity },
 ];
 
@@ -41,6 +58,16 @@ export default function HomePage() {
   const [playingId, setPlayingId] = useState<number | null>(null);
   const playing = media?.find((item) => item.id === playingId) ?? null;
 
+  // Live TV: the channel list, the Refresh Guide button's state, and the
+  // channel being watched (if any).
+  const [live, setLive] = useState<LiveChannelList | null>(null);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [liveRefreshing, setLiveRefreshing] = useState(false);
+  const [liveResult, setLiveResult] = useState<LiveTvRefreshSummary | null>(null);
+  const [liveRefreshError, setLiveRefreshError] = useState<string | null>(null);
+  const [watchingId, setWatchingId] = useState<number | null>(null);
+  const watching = live?.channels.find((channel) => channel.id === watchingId) ?? null;
+
   const loadMedia = useCallback(async () => {
     try {
       setMedia(await getMedia());
@@ -50,13 +77,46 @@ export default function HomePage() {
     }
   }, []);
 
-  // When the page opens: check the backend is alive, then load the library.
+  const loadLive = useCallback(async () => {
+    try {
+      setLive(await getLiveChannels());
+      setLiveError(null);
+    } catch (err) {
+      setLiveError(errorText(err));
+    }
+  }, []);
+
+  // When the page opens: check the backend is alive, then load the library
+  // and the Live TV channels.
   useEffect(() => {
     getHealth()
       .then(setHealth)
       .catch((err: unknown) => setHealthError(errorText(err)));
     void loadMedia();
-  }, [loadMedia]);
+    void loadLive();
+  }, [loadMedia, loadLive]);
+
+  async function handleLiveRefresh() {
+    setLiveRefreshing(true);
+    setLiveRefreshError(null);
+    setLiveResult(null);
+    try {
+      setLiveResult(await refreshLiveTv());
+      await loadLive();
+    } catch (err) {
+      setLiveRefreshError(errorText(err));
+    } finally {
+      setLiveRefreshing(false);
+    }
+  }
+
+  // Watching a channel stops the library video (and the other way round),
+  // so only one thing plays at a time.
+  function watch(channel: LiveChannel) {
+    setPlayingId(null);
+    setWatchingId(channel.id);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
 
   async function handleScan() {
     setScanning(true);
@@ -84,6 +144,7 @@ export default function HomePage() {
   }, []);
 
   function play(id: number) {
+    setWatchingId(null);
     setPlayingId(id);
     document.getElementById("player")?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
@@ -97,6 +158,8 @@ export default function HomePage() {
           <h1 className="text-4xl font-bold tracking-tight text-white">Media Server</h1>
           <StatusPill health={health} error={healthError} />
         </header>
+
+        {watching && <LivePlayer channel={watching} onClose={() => setWatchingId(null)} />}
 
         {playing ? (
           <Player item={playing} onProgressSaved={handleProgressSaved} />
@@ -132,6 +195,17 @@ export default function HomePage() {
             </div>
           )}
         </section>
+
+        <LiveTvSection
+          list={live}
+          loadError={liveError}
+          refreshing={liveRefreshing}
+          refreshResult={liveResult}
+          refreshError={liveRefreshError}
+          playingId={watchingId}
+          onRefresh={handleLiveRefresh}
+          onPlay={watch}
+        />
       </main>
     </>
   );

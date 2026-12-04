@@ -57,8 +57,16 @@ def init_db(attempts: int = 10, wait_seconds: float = 2.0) -> None:
     accept connections, so this tries again a few times (2 seconds apart)
     before giving up.
     """
-    # Both table definitions must be loaded before creating the tables.
-    from app.models import Base, MediaItem, WatchProgress  # noqa: F401
+    # Every table definition must be loaded before creating the tables.
+    from app.models import (  # noqa: F401
+        Base,
+        LiveChannel,
+        MediaItem,
+        ProgramGuideEntry,
+        WatchPartyMember,
+        WatchPartyRoom,
+        WatchProgress,
+    )
 
     for attempt in range(1, attempts + 1):
         try:

@@ -144,3 +144,63 @@ export async function saveProgress(
 }
 
 export const directStreamUrl = (id: number) => `${API_URL}/api/stream/${id}/direct`;
+
+// ---------------------------------------------------------------------------
+// Live TV (Slice 2). The backend reads your channel playlist (M3U) and
+// programme guide (XMLTV); see backend/app/livetv.py.
+// ---------------------------------------------------------------------------
+
+export type GuideEntry = {
+  id: number;
+  channel_id: number;
+  title: string;
+  description: string | null;
+  start_time: string; // UTC, e.g. "2026-12-03T18:00:00Z"
+  end_time: string;
+};
+
+export type LiveChannel = {
+  id: number;
+  name: string;
+  channel_number: number | null;
+  group_title: string | null;
+  logo_url: string | null;
+  tvg_id: string | null;
+  is_hls: boolean; // true = an HLS stream (played with hls.js), false = a continuous stream
+  now: GuideEntry | null;
+  next: GuideEntry | null;
+};
+
+export type LiveChannelList = {
+  m3u_configured: boolean;
+  xmltv_configured: boolean;
+  channels: LiveChannel[];
+};
+
+export type LiveTvRefreshSummary = {
+  status: "ok" | "partial" | "not_configured" | "error";
+  m3u_configured: boolean;
+  xmltv_configured: boolean;
+  channels_count: number;
+  guide_entries_count: number;
+  warnings: string[];
+  errors: string[];
+};
+
+export const getLiveChannels = () => call<LiveChannelList>("/api/livetv/channels");
+export const refreshLiveTv = () => call<LiveTvRefreshSummary>("/api/livetv/refresh", { method: "POST" });
+export const liveStreamUrl = (channelId: number) => `${API_URL}/api/livetv/stream/${channelId}`;
+
+// Why a channel just failed to play, in the backend's words (e.g. "The
+// channel didn't answer in time"), or null if the backend saw no problem
+// (then the trouble was in the browser, e.g. a video format it can't decode).
+// Asking doesn't connect to the channel again: the backend remembers the
+// last failure for a minute.
+export async function liveStreamProblem(channelId: number): Promise<string | null> {
+  try {
+    const answer = await call<{ detail: string | null }>(`/api/livetv/channels/${channelId}/last-error`);
+    return answer.detail;
+  } catch {
+    return null;
+  }
+}

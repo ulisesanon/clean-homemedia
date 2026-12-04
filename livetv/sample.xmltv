@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A format example only: these times are fixed, so they won't show as
+     "Now" or "Next" once they've passed. Your provider's guide is kept up
+     to date for you. -->
+<tv generator-info-name="homemedia sample">
+  <channel id="demo.one"><display-name>Demo One</display-name></channel>
+  <channel id="demo.two"><display-name>Demo Two</display-name></channel>
+  <programme channel="demo.one" start="20270101090000 +0000" stop="20270101100000 +0000">
+    <title>Morning Show</title>
+    <desc>An example programme.</desc>
+  </programme>
+  <programme channel="demo.one" start="20270101100000 +0000" stop="20270101113000 +0000">
+    <title>Nature Hour</title>
+  </programme>
+  <programme channel="demo.two" start="20270101100000 +0100" stop="20270101110000 +0100">
+    <title>Weather Update</title>
+    <desc>Times in a guide can use any time zone; they're stored in UTC.</desc>
+  </programme>
+</tv>

@@ -1,4 +1,4 @@
-# Troubleshooting Reference: Vertical Slice 1 (Docker, Fedora 45, FastAPI & Next.js)
+# Troubleshooting Reference (Docker, Fedora 45, FastAPI & Next.js, Live TV, Watch Party)
 
 Use this guide when something fails to build, start, or connect during Vertical Slice 1 setup on macOS (M5 MacBook Pro + OrbStack/Docker CLI) or Linux containers.
 
@@ -106,6 +106,34 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **HLS cache:** converted files are kept in the `transcode_cache` Docker volume and reused. A video that changes is converted again automatically into a new "version"; anyone still watching the old one keeps watching it undisturbed, and old versions are deleted 6 hours after being replaced. The whole cache is limited to `TRANSCODE_CACHE_MAX_GB` (default 50 GB): when it's over, the least recently used videos' conversions are removed (they're converted again if needed), but never one used in the last 6 hours. To change the limit, start with for example `TRANSCODE_CACHE_MAX_GB=100 docker compose up`. To empty the cache completely, run `docker compose down` and then `docker volume rm clean-homemedia_transcode_cache` (your videos, catalog and watch progress are not affected).
 - **Hardware transcoding (Linux servers only):** set `TRANSCODE_HW_ACCEL=vaapi` (Intel/AMD, needs `/dev/dri` passed into the backend container) or `nvenc` (NVIDIA, needs the NVIDIA container runtime). Never on a Mac: containers there can't reach the GPU. These two options aren't tested yet.
 
+### Live TV
+Setup steps are in `livetv/README.md`. The **Refresh Guide** summary on the page always says what went wrong; it's also in `docker compose logs backend` (lines starting `Live TV`).
+- **`ModuleNotFoundError: No module named 'httpx'` (backend won't start):** the backend image was built before Live TV was added. Rebuild it: `docker compose up --build`.
+- **"Live TV isn't set up":** `LIVE_TV_M3U_URL` is empty. Add it to `.env` (next to `docker-compose.yml`) and restart the backend with `docker compose up -d backend`. Values in `.env` are only read when a container starts.
+- **"… local files must be inside /livetv, /media":** for safety, a playlist or guide file must be in the project's `livetv/` folder (use `/livetv/name.m3u`) or your media folder (`/media/...`). Paths elsewhere, or with `..` in them, are refused.
+- **"… file not found":** use the path *inside the container*: `/livetv/my-channels.m3u`, not the path on your Mac.
+- **"… timed out" / "couldn't connect" / "the server answered HTTP 404" / "took longer than 120 s to download":** the playlist or guide address didn't work (addresses in these messages hide user names, passwords and anything after `?`, as IPTV addresses often contain your account details). Open it in your browser to check it. The previous channel list or guide is kept, so nothing disappears because of a failed refresh (status "partial").
+- **"A Live TV refresh is already running":** one refresh at a time (the automatic one runs at startup and every `GUIDE_REFRESH_SECONDS`, default 3600). Try again in a moment.
+- **"Now" and "Next" say "No guide info":** either no guide is set (`LIVE_TV_XMLTV_URL`), or the guide's channel ids don't match the playlist. A programme matches a channel when the guide's `channel="…"` equals the playlist's `tvg-id="…"` (or, if a channel has no `tvg-id`, its name equals one of the guide's `<display-name>`s). The summary says how many programmes didn't match. Guide times are stored in UTC and shown in your own time zone.
+- **Refreshing twice doesn't add copies:** a channel is recognised by its `tvg-id`, group and name together, so HD/SD versions that share a `tvg-id` are all kept, and a provider changing the token in its stream addresses doesn't create "new" channels. Each refresh replaces the guide of the channels it covers, so a programme the provider changed doesn't linger next to its replacement.
+- **A channel's id changed after updating:** the way channels are recognised changed once (to keep HD/SD versions), so the first refresh after updating replaces them with new ids. Nothing to do.
+- **"Couldn't reach the channel … it may be offline" (502) / "The channel didn't answer in time" (504):** the channel's own server is down, refused, or sent nothing for 15 seconds. The player shows this after at most about 15 seconds; it never hangs. (The page asks the backend why the channel failed, `GET /api/livetv/channels/{id}/last-error`, rather than connecting to the channel again, since many providers allow only one connection per account.)
+- **"Ready: press play ▶ to start":** your browser didn't let the channel start with sound by itself. Press play once.
+- **Backend log says "expat_… is older than 2.7.2":** the XML library the guide reader uses is out of date; rebuild the backend image (`docker compose build --pull backend`) to get the latest Fedora packages. Try again later, or check the channel works in VLC.
+- **"This channel's video format can't be played in this browser":** the channel works, but sends a continuous MPEG-TS stream, which most browsers can't decode. Channels with an `.m3u8` (HLS) address play in every browser. (Converting MPEG-TS for the browser isn't built yet.)
+- **HLS channel loads the playlist, then fails ("This channel stopped playing…"):** the playlist comes through the backend, but its video segments are fetched straight from your provider. If the provider doesn't allow that from a web page (CORS), the browser refuses; this needs a provider fix or a future "relay segments too" feature.
+
+### Watch Party (backend only so far)
+- **Start a room:** `curl -X POST -H 'Origin: http://localhost:3000' -H 'Content-Type: application/json' -d '{"media_id": 1, "display_name": "Ana"}' http://localhost:8000/api/watchparty/rooms` (use an id from `GET /api/media`). The answer has the invite code (`room_code`) and your `member` id. `GET /api/watchparty/rooms/CODE` shows the room.
+- **"No video with that id in the catalog" (404):** scan first, then use an id from `GET /api/media`.
+- **"No watch party with that code" (404, or WebSocket closed with code 4404):** the code is mistyped (codes never contain 0, O, 1, I or L; lowercase is fine), or the room's video left the catalog: deleting a video deletes its rooms.
+- **WebSocket refused with 403:** it was opened from a page other than the media server's own (`http://localhost:3000`). That's deliberate: browsers don't protect WebSockets with CORS, so the backend checks the page's address itself. Tools without an Origin header (scripts, apps) are allowed.
+- **WebSocket closed with code 1009:** a message was over 64 KB (`UVICORN_WS_MAX_SIZE`); real messages are tiny.
+- **"Too many messages; slow down":** more than 20 messages in 5 seconds from one connection. Players should send a seek when the user stops dragging, and a heartbeat every few seconds at most.
+- **Someone still listed after closing their tab:** a connection that vanishes without saying goodbye is noticed by the server's ping within about 40 seconds.
+- **Rooms after a restart:** rooms and their playback state are saved in PostgreSQL, so they survive restarts; everyone just reconnects.
+- **Only one backend process:** live connections are tracked in the backend's memory. Don't run several backend processes (e.g. uvicorn `--workers`) until a shared message channel is added.
+
 ---
 
 ## 2. Quick Verification Checklist
@@ -116,4 +144,6 @@ Use this guide when something fails to build, start, or connect during Vertical 
 4. **Open Web UI:** Visit `http://localhost:3000` and confirm it shows **Backend: Reachable (ok)**, the hardware transcoding setting, and the media folder, without console errors. Click **Scan Media** and confirm your test videos are listed; a second scan should report them as "updated", not "added".
 5. **Test Streaming:** `curl -sS -D - -o /dev/null -H 'Range: bytes=0-1023' http://localhost:8000/api/stream/1/direct` should show `206 Partial Content` and `Content-Range: bytes 0-1023/…` (use an id from `GET /api/media`). On the web page, click **Play**, then try **HLS (converted)**.
 6. **Test Watch Progress:** play a video for a while, pause, reload the page: the card should say **Resume from …**. Or by hand: `curl -X PUT -H 'Content-Type: application/json' -d '{"position_seconds": 30}' http://localhost:8000/api/progress/1`, then `curl http://localhost:8000/api/progress/1`.
-7. **Save Checkpoint When Green:** Once everything works, commit your changes to git before starting the next slice.
+7. **Test Live TV (optional):** `curl -X POST -H 'Origin: http://localhost:3000' http://localhost:8000/api/livetv/refresh` should print a summary (`"status":"not_configured"` if Live TV isn't set up). Run it twice: `channels_count` and `guide_entries_count` stay the same. `curl http://localhost:8000/api/livetv/channels` lists the channels with `now`/`next`.
+8. **Test Watch Party (optional):** create a room (see "Watch Party" above), then `curl -X POST -H 'Origin: http://localhost:3000' -H 'Content-Type: application/json' -d '{"event_type": "play", "position_seconds": 10}' http://localhost:8000/api/watchparty/rooms/CODE/state` and `GET` the room: `is_playing` is true and `state_version` went up.
+9. **Save Checkpoint When Green:** Once everything works, commit your changes to git before starting the next slice.

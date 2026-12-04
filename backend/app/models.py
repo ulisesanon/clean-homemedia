@@ -1,15 +1,25 @@
 """What the media catalog looks like in the database.
 
-Two tables:
+Tables:
 - "media_items": one row per video file. The scanner (indexer.py) fills
   these in; the web page reads them through GET /api/media.
 - "watch_progress": where you stopped in each video, so playback can
   resume there. Saved by the player through PUT /api/progress/{id}.
+- "live_channels": the Live TV channels from your M3U playlist.
+- "program_guide": what's on each channel and when, from your XMLTV guide.
+  Both are filled in by livetv.py (POST /api/livetv/refresh).
+- "watch_party_rooms": a shared viewing of one video, with its playback state
+  (where it is, playing or paused), so everyone in the room stays in step.
+- "watch_party_members": who is in each room. Both are managed by
+  watchparty.py (/api/watchparty/...).
+
+All timestamps are stored with their time zone, and the server always writes
+them in UTC.
 """
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, String
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -83,3 +93,97 @@ class WatchProgress(Base):
     #   session_seq:    its save number within that session
     session_number: Mapped[int | None] = mapped_column(BigInteger)
     session_seq: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class LiveChannel(Base):
+    """One Live TV channel, from the M3U playlist (see livetv.py)."""
+
+    __tablename__ = "live_channels"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    # What identifies this channel across refreshes, so refreshing updates it
+    # instead of adding a copy: its guide id (tvg-id) if the playlist gives
+    # one, otherwise a fingerprint of its stream address.
+    channel_key: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+
+    name: Mapped[str] = mapped_column(String(255))
+    # The id that links this channel to its programmes in the XMLTV guide.
+    tvg_id: Mapped[str | None] = mapped_column(String(255), index=True)
+    group_title: Mapped[str | None] = mapped_column(String(255))  # e.g. "News"
+    logo_url: Mapped[str | None] = mapped_column(Text)
+    # Where the live video comes from. The browser never goes there directly
+    # for raw streams; the backend relays it (GET /api/livetv/stream/{id}).
+    stream_url: Mapped[str] = mapped_column(Text)
+    channel_number: Mapped[int | None]
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ProgramGuideEntry(Base):
+    """One programme on one channel, from the XMLTV guide (see livetv.py)."""
+
+    __tablename__ = "program_guide"
+    __table_args__ = (
+        # The same programme can't be stored twice, so refreshing the guide
+        # updates entries instead of duplicating them.
+        UniqueConstraint("channel_id", "start_time", "title", name="uq_program_guide_entry"),
+        # Makes "what's on now and next on each channel" fast to look up.
+        Index("ix_program_guide_channel_end", "channel_id", "end_time"),
+    )
+
+    # BigInteger: each guide refresh replaces programmes with new rows (new id
+    # numbers), so a large guide refreshed hourly would run past an ordinary
+    # number column's limit within a few years.
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    # ondelete="CASCADE": if a channel disappears from the playlist, its
+    # programmes are deleted with it.
+    channel_id: Mapped[int] = mapped_column(ForeignKey("live_channels.id", ondelete="CASCADE"))
+    title: Mapped[str] = mapped_column(String(500))
+    description: Mapped[str | None] = mapped_column(Text)
+    # Always stored in UTC (converted from whatever time zone the guide uses).
+    start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class WatchPartyRoom(Base):
+    """One watch party: a video watched together, and where playback is.
+
+    The playback state is stored as "at updated_at, the video was at
+    position_seconds, playing or paused". While playing, the current spot is
+    position_seconds plus the time since updated_at (see watchparty.py), so
+    the server doesn't need to save the position every second.
+    """
+
+    __tablename__ = "watch_party_rooms"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # The short invite code people type or share, e.g. "K7QM2D". Unique, so a
+    # code always means exactly one room.
+    room_code: Mapped[str] = mapped_column(String(12), unique=True, index=True)
+    # The video being watched. ondelete="CASCADE": if the video leaves the
+    # catalog (a scan found its file gone), its rooms go too. Without this,
+    # the scan couldn't remove the video at all.
+    media_id: Mapped[int] = mapped_column(ForeignKey("media_items.id", ondelete="CASCADE"), index=True)
+    position_seconds: Mapped[float] = mapped_column(default=0.0)
+    is_playing: Mapped[bool] = mapped_column(default=False)
+    # A friendly label for whoever started the room ("Ana's room"). Optional.
+    host_label: Mapped[str | None] = mapped_column(String(50))
+    # Goes up by one with every playback change (play, pause, seek). Players
+    # use it to ignore an older change that arrives after a newer one.
+    state_version: Mapped[int] = mapped_column(BigInteger, default=0)
+    # When the playback state last changed (server clock, UTC).
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class WatchPartyMember(Base):
+    """Someone in a watch party (one row per person per connection)."""
+
+    __tablename__ = "watch_party_members"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # ondelete="CASCADE": deleting a room removes its member list with it.
+    room_id: Mapped[int] = mapped_column(ForeignKey("watch_party_rooms.id", ondelete="CASCADE"), index=True)
+    display_name: Mapped[str] = mapped_column(String(50))
+    # When this person was last heard from (server clock, UTC). Used to tell
+    # who is still around.
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

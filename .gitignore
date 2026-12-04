@@ -16,3 +16,9 @@ next-env.d.ts
 
 # Local settings such as your database password (never commit)
 .env
+
+# Live TV: your own playlist/guide files stay local (README and samples are saved)
+livetv/*
+!livetv/README.md
+!livetv/sample.m3u
+!livetv/sample.xmltv

@@ -13,6 +13,19 @@ What it can do so far (Slice 1):
 - GET  /api/stream/{id}/hls/{segment_name}  One segment of the current conversion (older links).
 - GET  /api/stream/{id}/hls/{version}/{file}  A playlist or segment of one specific conversion.
 
+Live TV (Slice 2, see livetv.py):
+- POST /api/livetv/refresh                  Reload the channel playlist (M3U) and guide (XMLTV).
+- GET  /api/livetv/channels                 All channels, each with what's on now and next.
+- GET  /api/livetv/guide                    Upcoming programmes (optionally ?channel_id=).
+- GET  /api/livetv/stream/{channel_id}      Watch a channel (the backend relays its stream).
+- GET  /api/livetv/channels/{id}/last-error Why a channel last failed to play (past minute).
+
+Watch Party (see watchparty.py):
+- POST /api/watchparty/rooms                Start a watch party for a video (gives an invite code).
+- GET  /api/watchparty/rooms/{code}         A room's playback state, video and who's in it.
+- POST /api/watchparty/rooms/{code}/state   Play / pause / seek / heartbeat over plain HTTP.
+- WS   /api/watchparty/ws/{code}            Live connection: instant sync with everyone in the room.
+
 How the catalog works: the scanner (indexer.py) finds video files in the
 media folder and uses ffprobe to read facts about each one (length, picture
 size, codecs). It saves one row per file in the PostgreSQL database
@@ -26,15 +39,18 @@ you watch, and the catalog list includes it so the page can show a
 progress bar and resume where you left off.
 """
 
+import asyncio
+import contextlib
 import logging
 import os
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import quote, urlsplit
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Path, Request
+import anyio
+from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
@@ -43,11 +59,12 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.websockets import WebSocketClose
 
-from app import progress, streamer
-from app.db import get_db, init_db
+from app import livetv, progress, streamer, watchparty
+from app.db import SessionLocal, get_db, init_db
 from app.indexer import scan_media
-from app.models import MediaItem, WatchProgress
+from app.models import LiveChannel, MediaItem, WatchProgress
 
 # Settings come from environment variables set in docker-compose.yml.
 # If one is missing, we fall back to a safe default.
@@ -67,11 +84,47 @@ ALLOWED_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"]
 ALLOWED_HOSTS = [h.strip() for h in os.environ.get("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h.strip()]
 
 
+def _scheduled_livetv_refresh() -> None:
+    """One automatic Live TV refresh (runs in a background thread)."""
+    with SessionLocal() as db:
+        try:
+            summary = livetv.refresh(db)
+            logger.info(
+                "Live TV refresh: %s, %d channels, %d guide entries",
+                summary["status"], summary["channels_count"], summary["guide_entries_count"],
+            )
+            for problem in summary["errors"] + summary["warnings"]:
+                logger.warning("Live TV: %s", problem)
+        except livetv.LiveTvError as error:
+            logger.info("Live TV: skipped automatic refresh (%s)", error.message)
+
+
+async def _refresh_livetv_regularly() -> None:
+    """Refresh the channel list and guide at startup, then every GUIDE_REFRESH_SECONDS.
+
+    Does nothing if Live TV isn't set up. A failed refresh is logged and the
+    next one is tried on schedule; it never stops the backend.
+    """
+    if not livetv.LIVE_TV_M3U_URL:
+        return
+    while True:
+        try:
+            await anyio.to_thread.run_sync(_scheduled_livetv_refresh)
+        except Exception:
+            logger.exception("Live TV: automatic refresh failed; will try again later")
+        await asyncio.sleep(livetv.GUIDE_REFRESH_SECONDS)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Runs once when the backend starts: make sure the database tables exist."""
+    """Runs when the backend starts: make sure the database tables exist,
+    then keep the Live TV guide fresh in the background (if set up)."""
     init_db()
+    refresher = asyncio.create_task(_refresh_livetv_regularly())
     yield
+    refresher.cancel()  # the backend is stopping
+    with contextlib.suppress(asyncio.CancelledError):
+        await refresher
 
 
 app = FastAPI(title="Media Server", lifespan=lifespan)
@@ -162,6 +215,12 @@ class RejectOtherWebsites:
        server's own page (its address is in Origin or Referer; that happens
        when the page is opened at 127.0.0.1 but talks to localhost).
 
+    3. WebSockets (Watch Party): browsers don't apply CORS to WebSockets at
+       all, so without this any website you visit could open a connection
+       and control your watch parties ("cross-site WebSocket hijacking").
+       Browsers always send Origin when opening one, so it must be the media
+       server's own page.
+
     Requests without these browser labels (curl, Docker's health check, and
     later video apps like Infuse) aren't from a web page and are allowed.
     """
@@ -172,7 +231,12 @@ class RejectOtherWebsites:
         self.inner_app = inner_app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and self._from_another_website(scope):
+        if scope["type"] == "websocket":
+            origin = Headers(scope=scope).get("origin")
+            if origin is not None and origin not in ALLOWED_ORIGINS:
+                await WebSocketClose(code=1008)(scope, receive, send)  # refused before it opens
+                return
+        elif scope["type"] == "http" and self._from_another_website(scope):
             response = JSONResponse(status_code=403, content={"detail": "Requests from other websites aren't allowed."})
             await response(scope, receive, send)
             return
@@ -305,9 +369,31 @@ def list_media(db: Session = Depends(get_db)) -> list[dict]:
     return results
 
 
-# A video's catalog number. Limited to what the database can store, so a
-# made-up huge number gets a clear "invalid" answer instead of an error.
-MediaId = Annotated[int, Path(ge=1, le=2_147_483_647, description="The video's catalog id")]
+# Catalog numbers (videos, channels) are limited to what the database can
+# store, so a made-up huge number gets a clear "invalid" answer instead of an error.
+MAX_ROW_ID = 2_147_483_647
+MediaId = Annotated[int, Path(ge=1, le=MAX_ROW_ID, description="The video's catalog id")]
+
+
+class ClosingStreamingResponse(StreamingResponse):
+    """A StreamingResponse that always closes its data source when it ends.
+
+    Starlette doesn't close the generator itself when a viewer disconnects
+    while it's waiting to send; the generator's clean-up (closing the file,
+    or the connection to a Live TV channel) would then wait for Python's
+    garbage collector. This closes it right away, shielded so it completes
+    even while the request is being cancelled (pattern from litellm's proxy;
+    checked against Starlette 1.10's StreamingResponse code).
+    """
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            close = getattr(self.body_iterator, "aclose", None)
+            if close is not None:
+                with anyio.CancelScope(shield=True), contextlib.suppress(Exception):
+                    await close()
 
 
 # ---------------------------------------------------------------------------
@@ -436,7 +522,7 @@ def stream_direct(
         headers["Content-Range"] = f"bytes {byte_range.start}-{byte_range.end}/{file_size}"
     headers["Content-Length"] = str(length)
 
-    return StreamingResponse(
+    return ClosingStreamingResponse(
         streamer.iter_file(path, start, length),
         status_code=status,
         media_type=streamer.media_type_for(path),
@@ -499,3 +585,199 @@ def _hls_response(path, file_name: str, immutable: bool) -> FileResponse:
         headers = {"Cache-Control": "no-cache"}
     media_type = "application/vnd.apple.mpegurl" if file_name == "index.m3u8" else "video/mp2t"
     return FileResponse(path, media_type=media_type, headers=headers)
+
+
+# ---------------------------------------------------------------------------
+# Live TV (see livetv.py for how playlists, guides and relaying work)
+# ---------------------------------------------------------------------------
+
+# Channel ids are database row numbers, so they have the same limits as video ids.
+ChannelId = Annotated[int, Path(ge=1, le=MAX_ROW_ID, description="The Live TV channel's id")]
+
+
+@app.exception_handler(livetv.LiveTvError)
+def livetv_error_handler(_request: Request, error: livetv.LiveTvError) -> JSONResponse:
+    """Turn a Live TV problem into a clear message for the web page."""
+    return JSONResponse(status_code=error.status_code, content={"detail": error.message})
+
+
+@app.post("/api/livetv/refresh")
+def livetv_refresh(db: Session = Depends(get_db)) -> dict:
+    """Reload the channel playlist and programme guide. Safe to repeat.
+
+    Always answers with a summary (even when Live TV isn't set up or a feed
+    is unreachable): status, channels_count, guide_entries_count, warnings
+    and errors.
+    """
+    return livetv.refresh(db)
+
+
+@app.get("/api/livetv/channels")
+def livetv_channels(db: Session = Depends(get_db)) -> dict:
+    """All channels with what's on now and next, plus whether Live TV is set up.
+
+    If Live TV has been turned off (LIVE_TV_M3U_URL emptied), no channels are
+    listed; the saved ones stay in the database for when it's turned back on.
+    """
+    channels = livetv.list_channels(db) if livetv.LIVE_TV_M3U_URL else []
+    return {**livetv.is_configured(), "channels": channels}
+
+
+@app.get("/api/livetv/guide")
+def livetv_guide(
+    channel_id: Annotated[int | None, Query(ge=1, le=MAX_ROW_ID)] = None,
+    hours: Annotated[int, Query(ge=1, le=168)] = 24,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Programmes that haven't ended yet (the next 24 hours unless ?hours= says otherwise)."""
+    if channel_id is not None and db.get(LiveChannel, channel_id) is None:
+        raise HTTPException(status_code=404, detail="No Live TV channel with that id.")
+    return {"entries": livetv.list_guide(db, channel_id, hours)}
+
+
+@app.get("/api/livetv/stream/{channel_id}")
+async def livetv_stream(channel_id: ChannelId) -> Response:
+    """Watch a channel: the backend connects to its stream and passes it along.
+
+    404 = no such channel; 502 = the channel couldn't be reached or refused;
+    504 = the channel didn't answer in time. See livetv.open_stream.
+    """
+    # Look the channel up in a short database session that's closed before
+    # streaming starts, so a long viewing doesn't hold a connection.
+    def find_stream_url() -> str | None:
+        with SessionLocal() as db:
+            channel = db.get(LiveChannel, channel_id)
+            return channel.stream_url if channel else None
+
+    stream_url = await anyio.to_thread.run_sync(find_stream_url)
+    if stream_url is None:
+        raise HTTPException(status_code=404, detail="No Live TV channel with that id.")
+    try:
+        opened = await livetv.open_stream(stream_url)
+    except livetv.LiveTvError as error:
+        livetv.remember_failure(channel_id, error)  # for GET .../last-error
+        raise
+    livetv.forget_failure(channel_id)
+    # Live content changes constantly, so it must never be cached. "nosniff":
+    # the browser must use the type we send, never guess another one.
+    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    if opened.body is not None:
+        return Response(content=opened.body, media_type=opened.media_type, headers=headers)
+    return ClosingStreamingResponse(opened.chunks, media_type=opened.media_type, headers=headers)
+
+
+@app.get("/api/livetv/channels/{channel_id}/last-error")
+def livetv_last_error(channel_id: ChannelId) -> dict:
+    """Why this channel last failed to play (in the past minute), or null.
+
+    The player asks this after a playback error, so it can explain the
+    problem without connecting to the channel again (providers often allow
+    only one connection at a time).
+    """
+    error = livetv.recent_failure(channel_id)
+    if error is None:
+        return {"status_code": None, "detail": None}
+    return {"status_code": error.status_code, "detail": error.message}
+
+
+# ---------------------------------------------------------------------------
+# Watch Party (see watchparty.py for how rooms, state and broadcasting work)
+# ---------------------------------------------------------------------------
+
+
+@app.exception_handler(watchparty.WatchPartyError)
+def watchparty_error_handler(_request: Request, error: watchparty.WatchPartyError) -> JSONResponse:
+    """Turn a Watch Party problem into a clear message."""
+    return JSONResponse(status_code=error.status_code, content={"detail": error.message})
+
+
+class CreateRoomIn(BaseModel):
+    """What's needed to start a watch party."""
+
+    media_id: int = Field(ge=1, le=MAX_ROW_ID, description="The video to watch together")
+    host_label: str | None = Field(default=None, max_length=200, description='e.g. "Movie night"')
+    display_name: str | None = Field(default=None, max_length=200, description="Your name in the room")
+
+
+class RoomStateIn(BaseModel):
+    """A playback change sent over plain HTTP (same meaning as a WebSocket message)."""
+
+    # allow_inf_nan=False: "infinity" or "not a number" positions are refused.
+    position_seconds: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    is_playing: bool | None = None
+    # Optional: without it, "play"/"pause" is worked out from is_playing,
+    # and a position alone means "seek".
+    event_type: Literal["play", "pause", "seek", "heartbeat"] | None = None
+    member_id: int | None = Field(default=None, ge=1, le=MAX_ROW_ID, description="Your member id, if you have one")
+    client_id: str | None = Field(default=None, max_length=64, description="Echoed back to spot your own change")
+
+    def resolved_event(self) -> str:
+        if self.event_type is not None:
+            return self.event_type
+        if self.is_playing is not None:
+            return "play" if self.is_playing else "pause"
+        return "seek" if self.position_seconds is not None else "heartbeat"
+
+
+@app.post("/api/watchparty/rooms", status_code=201)
+async def create_watch_party(body: CreateRoomIn) -> dict:
+    """Start a watch party for a video. Returns the room (with its invite code) and your member id.
+
+    404 if the video isn't in the catalog.
+    """
+    room, member = await watchparty.run_db(watchparty.create_room, body.media_id, body.host_label, body.display_name)
+    return {"room": room, "member": member}
+
+
+@app.get("/api/watchparty/rooms/{room_code}")
+async def get_watch_party(room_code: str) -> dict:
+    """A room's playback state, its video, and who's in it (404 for an unknown code)."""
+    code = watchparty.normalize_code(room_code)
+    return await watchparty.run_db(watchparty.get_room_state, code, watchparty.hub.connected_member_ids(code))
+
+
+@app.post("/api/watchparty/rooms/{room_code}/state")
+async def update_watch_party(room_code: str, body: RoomStateIn) -> dict:
+    """Play, pause, seek (or heartbeat) over plain HTTP, for clients without a WebSocket.
+
+    The change is saved, then sent to everyone connected to the room by
+    WebSocket. 404 for an unknown code.
+    """
+    code = watchparty.normalize_code(room_code)
+    event_type = body.resolved_event()
+    state, changed = await watchparty.run_db(
+        watchparty.apply_event,
+        code,
+        event_type,
+        body.position_seconds,
+        body.is_playing,
+        body.member_id,
+        watchparty.hub.connected_member_ids(code),
+    )
+    if changed:
+        message = {
+            "type": "state",
+            "event_type": event_type,
+            "source_member_id": body.member_id,
+            "client_id": body.client_id,
+            "room": state,
+        }
+        await watchparty.hub.broadcast(code, message)
+    return {"changed": changed, "event_type": event_type, "room": state}
+
+
+@app.websocket("/api/watchparty/ws/{room_code}")
+async def watch_party_socket(
+    websocket: WebSocket,
+    room_code: str,
+    display_name: Annotated[str | None, Query(max_length=200)] = None,
+    member_id: Annotated[int | None, Query(ge=1, le=MAX_ROW_ID)] = None,
+    client_id: Annotated[str | None, Query(max_length=64)] = None,
+) -> None:
+    """Live connection to a watch party (see watchparty.handle_websocket for the messages).
+
+    Optional query parameters: display_name (your name), member_id (the id
+    you got when creating the room, to keep it), client_id (any short text,
+    echoed back with your changes).
+    """
+    await watchparty.handle_websocket(websocket, room_code, display_name, member_id, client_id)

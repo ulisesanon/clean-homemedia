@@ -3,6 +3,9 @@ uvicorn[standard]>=0.30.0
 sqlalchemy>=2.0.36
 psycopg[binary]>=3.2.0
 alembic>=1.13.0
+# Fetches Live TV playlists/guides and relays live streams (with timeouts).
+# Kept below 0.29 until that release has been out a little longer.
+httpx>=0.28.1,<0.29
 
 # starlette comes with fastapi, and main.py also imports it directly (the host
 # check and request headers). It is pinned here as a minimum version so the

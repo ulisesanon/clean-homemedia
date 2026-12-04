@@ -134,6 +134,10 @@ with your own folder, for example an external drive):
 MEDIA_HOST_PATH=/Volumes/Media docker compose up
 ```
 
+**Live TV (optional):** add your channel playlist and programme guide
+addresses to the `.env` file, then restart. The steps are in
+[livetv/README.md](../livetv/README.md).
+
 ## Good to know
 
 - **Your data survives restarts.** The database is kept in a Docker storage

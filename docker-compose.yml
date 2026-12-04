@@ -34,12 +34,24 @@ services:
       # Largest the HLS conversion cache may get (least recently used videos
       # are removed first; they're converted again if needed).
       TRANSCODE_CACHE_MAX_GB: ${TRANSCODE_CACHE_MAX_GB:-50}
+      # Live TV (optional). Leave empty to turn Live TV off. Each can be a web
+      # address (http/https), a file:// address, or a file in /livetv or /media.
+      LIVE_TV_M3U_URL: ${LIVE_TV_M3U_URL:-}
+      LIVE_TV_XMLTV_URL: ${LIVE_TV_XMLTV_URL:-}
+      # How often the channel list and guide are refreshed automatically (seconds).
+      GUIDE_REFRESH_SECONDS: ${GUIDE_REFRESH_SECONDS:-3600}
+      # Watch Party: largest WebSocket message the backend accepts (bytes). The
+      # messages are tiny; the default (16 MB) would let one client make the
+      # server hold a huge message in memory.
+      UVICORN_WS_MAX_SIZE: "65536"
     # ":ro" = read-only: the backend can read its code and your videos but
     # never change them (the code mount was writable before; tightened after a
     # Greptile security review).
     volumes:
       - ./backend:/app:ro
       - ${MEDIA_HOST_PATH:-./test-media}:/media:ro
+      # Your own Live TV playlist/guide files (read-only), see livetv/README.md.
+      - ./livetv:/livetv:ro
       - transcode_cache:/tmp/transcode-cache
     ports:
       - "127.0.0.1:8000:8000"
