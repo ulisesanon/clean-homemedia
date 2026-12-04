@@ -183,11 +183,14 @@ def search(db: Session, user: CurrentUser, query: str) -> dict:
     seen_shows = set()
     for item in db.scalars(matches.order_by(func.lower(MediaItem.title)).limit(200)):
         if item.media_type == "episode" and item.show_title:
-            if item.show_title in seen_shows:
+            # "Mad Men" and "mad men" are one show. A TMDB id joins them even
+            # when the folder names don't match exactly.
+            identity = ("tmdb", item.tmdb_id) if item.tmdb_id and item.tmdb_type == "tv" else ("name", item.show_title.casefold())
+            if identity in seen_shows:
                 continue
-            seen_shows.add(item.show_title)
+            seen_shows.add(identity)
             library_results.append(
-                {"kind": "show", "show_title": item.show_title, "title": item.metadata_title or item.show_title}
+                {"kind": "show", "show_title": item.metadata_title or item.show_title, "title": item.metadata_title or item.show_title}
             )
         else:
             library_results.append({"kind": "movie", "media_id": item.id, "title": item.metadata_title or item.title})

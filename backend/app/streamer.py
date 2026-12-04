@@ -395,13 +395,26 @@ def _video_options(accel: str, height: int | None = None) -> tuple[list[str], li
     raise StreamError(500, f'TRANSCODE_HW_ACCEL is "{TRANSCODE_HW_ACCEL}"; it must be "none", "vaapi" or "nvenc".')
 
 
-def _ffmpeg_command(source: Path, out_dir: Path, profile: Profile = Profile(), accel: str | None = None) -> list[str]:
+def _ffmpeg_command(
+    source: Path, out_dir: Path, profile: Profile = Profile(), accel: str | None = None, *, copy_video: bool = False
+) -> list[str]:
     """Build the FFmpeg command as a list of separate words.
 
     Passing a list (not one long text line through a shell) means a strange
     file name can never be misread as an extra command.
+
+    When the picture is already H.264, it is copied and only the sound is
+    converted. Blu-ray sound (DTS, Dolby) is silent in a browser; stereo AAC
+    is not. Copying the picture makes that ready in seconds instead of
+    re-encoding the whole video.
     """
-    input_options, video_options = _video_options(accel or effective_hw_accel(), profile.height)
+    input_options, video_options = ([], []) if copy_video else _video_options(accel or effective_hw_accel(), profile.height)
+    picture = ["-c:v", "copy"] if copy_video else [
+        *video_options,
+        # Start a new keyframe every 4 seconds so segments split cleanly.
+        "-force_key_frames",
+        f"expr:gte(t,n_forced*{HLS_SEGMENT_SECONDS})",
+    ]
     return [
         "ffmpeg",
         "-nostdin",
@@ -424,10 +437,7 @@ def _ffmpeg_command(source: Path, out_dir: Path, profile: Profile = Profile(), a
         "0:V:0",
         "-map",
         f"0:a:{profile.audio}?",
-        *video_options,
-        # Start a new keyframe every 4 seconds so segments split cleanly.
-        "-force_key_frames",
-        f"expr:gte(t,n_forced*{HLS_SEGMENT_SECONDS})",
+        *picture,
         # Stereo AAC sound, which every browser plays.
         "-c:a",
         "aac",
@@ -708,6 +718,7 @@ def prepare_hls(db: Session, media_id: int, profile: Profile = Profile()) -> dic
     versions" above).
     """
     item, source = get_media_file(db, media_id)
+    video_codec = item.video_codec
     if profile.audio and profile.audio >= len(item.audio_tracks or []):
         raise StreamError(422, "This video doesn't have that audio track.")
     if profile.height is not None and profile.height not in QUALITY_HEIGHTS:
@@ -757,7 +768,7 @@ def prepare_hls(db: Session, media_id: int, profile: Profile = Profile()) -> dic
                 "Try again when one finishes, or use Direct stream.",
             )
         try:
-            version = _convert(source, video_dir, fingerprint, profile)
+            version = _convert(source, video_dir, fingerprint, profile, video_codec)
         except PermissionError as error:
             # Happens if the cache volume was created by an older version that
             # ran as another user (the backend now runs as user 1000, "app").
@@ -776,7 +787,9 @@ def prepare_hls(db: Session, media_id: int, profile: Profile = Profile()) -> dic
         lock.release()
 
 
-def _convert(source: Path, video_dir: Path, fingerprint: dict, profile: Profile = Profile()) -> str:
+def _convert(
+    source: Path, video_dir: Path, fingerprint: dict, profile: Profile = Profile(), video_codec: str | None = None
+) -> str:
     """Convert into a new version folder and make it current. Returns the version name.
 
     FFmpeg writes into "<version>.tmp"; only a complete conversion is
@@ -789,7 +802,18 @@ def _convert(source: Path, video_dir: Path, fingerprint: dict, profile: Profile 
     work_dir.mkdir()
     try:
         try:
-            result = _run_ffmpeg(_ffmpeg_command(source, work_dir, profile))
+            # H.264 picture can be kept as-is. Only the sound has to change
+            # for the browser. If copying the picture fails, re-encode it.
+            copy_video = profile.height is None and (video_codec or "").lower() == "h264"
+            result = _run_ffmpeg(_ffmpeg_command(source, work_dir, profile, copy_video=copy_video))
+            if result.returncode != 0 and copy_video:
+                logger.warning(
+                    "Keeping the original picture failed, re-encoding it: %s",
+                    result.stderr.strip()[-300:],
+                )
+                for leftover in work_dir.iterdir():
+                    leftover.unlink(missing_ok=True)
+                result = _run_ffmpeg(_ffmpeg_command(source, work_dir, profile))
             if result.returncode != 0 and effective_hw_accel() != "none":
                 # The graphics card couldn't do it (not visible to the
                 # container, driver missing...). Use the processor instead, now

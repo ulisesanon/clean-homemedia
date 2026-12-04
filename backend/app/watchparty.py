@@ -59,13 +59,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import anyio
-from fastapi import WebSocket
+from fastapi import HTTPException, WebSocket
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.websockets import WebSocketDisconnect
 
 from app.db import SessionLocal
+from app.deps import check_viewable
 from app.models import MediaItem, WatchPartyMember, WatchPartyRoom
 
 logger = logging.getLogger("uvicorn.error")
@@ -77,7 +78,7 @@ CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 CODE_LENGTH = 6
 _CODE_PATTERN = re.compile(f"^[{CODE_ALPHABET}]{{{CODE_LENGTH}}}$")
 
-EVENT_TYPES = ("play", "pause", "seek", "heartbeat")
+EVENT_TYPES = ("play", "pause", "seek", "heartbeat", "media")
 NAME_MAX_LENGTH = 50
 
 # Someone counts as "active" if heard from in the last minute (or connected).
@@ -316,6 +317,32 @@ def get_room_state(db: Session, code: str | None, connected: set[int]) -> dict:
     return room_state(db, room, connected)
 
 
+def _following_episode(db: Session, current: MediaItem) -> MediaItem | None:
+    """The next episode of this show, in season and episode order."""
+    if current.media_type != "episode" or not current.show_title:
+        return None
+    if current.tmdb_id and current.tmdb_type == "tv":
+        rows = db.scalars(
+            select(MediaItem).where(
+                MediaItem.media_type == "episode",
+                MediaItem.tmdb_id == current.tmdb_id,
+                MediaItem.tmdb_type == "tv",
+            )
+        ).all()
+    else:
+        rows = db.scalars(
+            select(MediaItem).where(
+                MediaItem.media_type == "episode",
+                MediaItem.show_title.ilike(current.show_title),
+            )
+        ).all()
+    ordered = sorted(rows, key=lambda row: (row.season_number or 0, row.episode_number or 0, row.id))
+    for index, row in enumerate(ordered):
+        if row.id == current.id and index + 1 < len(ordered):
+            return ordered[index + 1]
+    return None
+
+
 def apply_event(
     db: Session,
     code: str | None,
@@ -324,6 +351,7 @@ def apply_event(
     is_playing: bool | None,
     member_id: int | None,
     connected: set[int],
+    media_id: int | None = None,
 ) -> tuple[dict, bool]:
     """Apply a playback event. Returns (room state, whether the state changed).
 
@@ -346,6 +374,19 @@ def apply_event(
     if event_type == "heartbeat":
         db.commit()
         return room_state(db, room, connected), False
+
+    if event_type == "media":
+        current = db.get(MediaItem, room.media_id)
+        nxt = _following_episode(db, current) if current is not None else None
+        if nxt is None or nxt.id != media_id:
+            raise WatchPartyError(422, "That isn't the next episode of this show.")
+        room.media_id = nxt.id
+        room.position_seconds = 0.0
+        room.is_playing = True
+        room.updated_at = now
+        room.state_version += 1
+        db.commit()
+        return room_state(db, room, connected), True
 
     media = db.get(MediaItem, room.media_id)
     duration = media.duration_seconds if media else None
@@ -504,8 +545,8 @@ def _within_rate_limit(connection: Connection) -> bool:
     return True
 
 
-def _read_event(text: str) -> tuple[str, float | None, bool | None, str | None]:
-    """Check a client message. Returns (event_type, position, is_playing, client_id)."""
+def _read_event(text: str) -> tuple[str, float | None, bool | None, str | None, int | None]:
+    """Check a client message. Returns (event_type, position, is_playing, client_id, media_id)."""
     if len(text) > MAX_MESSAGE_CHARS:
         raise WatchPartyError(413, "Message too large.")
     try:
@@ -524,11 +565,19 @@ def _read_event(text: str) -> tuple[str, float | None, bool | None, str | None]:
         raise WatchPartyError(422, "is_playing must be true or false.")
     client_id = data.get("client_id")
     client_id = client_id[:64] if isinstance(client_id, str) else None
-    return event_type, position, is_playing, client_id
+    media_id = data.get("media_id")
+    if event_type == "media" and (type(media_id) is not int or media_id < 1):
+        raise WatchPartyError(422, "Choosing the next episode needs its id.")
+    return event_type, position, is_playing, client_id, media_id if event_type == "media" else None
 
 
 async def handle_websocket(
-    websocket: WebSocket, room_code: str, display_name: str | None, member_id: int | None, client_id: str | None
+    websocket: WebSocket,
+    room_code: str,
+    display_name: str | None,
+    member_id: int | None,
+    client_id: str | None,
+    viewer=None,
 ) -> None:
     """Look after one viewer's live connection, from joining until leaving.
 
@@ -540,8 +589,9 @@ async def handle_websocket(
       member_joined / member_left
       error          something was wrong with your last message (connection stays open)
 
-    Messages a client sends: {"type": "play" | "pause" | "seek" | "heartbeat",
-    "position_seconds": 12.5, "is_playing": true (optional), "client_id": "..." (optional)}
+    Messages a client sends: {"type": "play" | "pause" | "seek" | "heartbeat" | "media",
+    "position_seconds": 12.5, "is_playing": true (optional), "client_id": "..." (optional),
+    "media_id": 42 (only for "media": the next episode of the show)}
     """
     code = normalize_code(room_code)
     await websocket.accept()
@@ -572,7 +622,7 @@ async def handle_websocket(
             except Exception:
                 return  # gone already (or too slow); tidied up below
         await hub.broadcast(code, {"type": "member_joined", "member": member, "room": state}, exclude=connection)
-        await _conversation(code, connection)
+        await _conversation(code, connection, viewer)
     except WebSocketDisconnect:
         pass  # they left; tidied up below
     except Exception:
@@ -596,7 +646,7 @@ async def handle_websocket(
             logger.info("Watch party %s: %s left", code, member["display_name"])
 
 
-async def _conversation(code: str, connection: Connection) -> None:
+async def _conversation(code: str, connection: Connection, viewer=None) -> None:
     """Read messages from one viewer until they disconnect."""
     websocket = connection.websocket
     while True:
@@ -609,9 +659,21 @@ async def _conversation(code: str, connection: Connection) -> None:
                 raise WatchPartyError(400, "Send text messages (JSON), not binary data.")
             if not _within_rate_limit(connection):
                 raise WatchPartyError(429, "Too many messages; slow down (send seeks when dragging stops).")
-            event_type, position, is_playing, client_id = _read_event(text)
+            event_type, position, is_playing, client_id, media_id = _read_event(text)
+            if event_type == "media" and media_id is not None and viewer is not None:
+                try:
+                    await anyio.to_thread.run_sync(check_viewable, viewer, media_id)
+                except HTTPException as error:
+                    raise WatchPartyError(404, "That episode isn't available on this profile.") from error
             state, changed = await run_db(
-                apply_event, code, event_type, position, is_playing, None, hub.connected_member_ids(code)
+                apply_event,
+                code,
+                event_type,
+                position,
+                is_playing,
+                None,
+                hub.connected_member_ids(code),
+                media_id,
             )
         except WatchPartyError as error:
             if error.status_code == 404:  # the room was deleted while they were in it

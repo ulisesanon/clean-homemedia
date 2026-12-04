@@ -68,6 +68,7 @@ import {
   becauseYouWatched,
   continueWatching,
   displayTitle,
+  findShow,
   groupShows,
   nextEpisode,
   recentlyAdded,
@@ -103,12 +104,21 @@ export default function Page() {
 
   if (authError) {
     return (
-      <main className="flex min-h-screen items-center justify-center p-6 text-center text-rose-300">
+      <main className="room flex min-h-screen items-center justify-center p-6 text-center text-rose-300">
         Can&apos;t reach the backend: {authError}. Is it running? (docker compose ps)
       </main>
     );
   }
-  if (!auth) return <main className="min-h-screen" aria-busy="true" />;
+  if (!auth) {
+    return (
+      <main className="room flex min-h-screen items-center justify-center" aria-busy="true">
+        <div className="flex items-center gap-3 text-sm">
+          <DotLoader frames={orbitFrames} duration={70} />
+          Opening the library…
+        </div>
+      </main>
+    );
+  }
   if (!auth.user) {
     return <AuthScreen needsSetup={auth.needsSetup} onSignedIn={(user) => setAuth({ user, needsSetup: false })} />;
   }
@@ -125,6 +135,7 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
   const [libraryStatus, setLibraryStatus] = useState<LibraryStatus | null>(null);
   const [detailId, setDetailId] = useState<number | null>(null);
   const [showKey, setShowKey] = useState<string | null>(null);
+  const [showSeason, setShowSeason] = useState<number | null>(null);
   const [playingId, setPlayingId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [sample, setSample] = useState<SamplePoster | null>(null);
@@ -225,9 +236,8 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
   }
 
   function open(item: MediaItem) {
-    setSample(null);
     setDetailId(item.id);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    play(item);
   }
 
   const handleProgressSaved = useCallback((p: Progress) => {
@@ -270,7 +280,9 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
       const item = items.find((i) => i.id === hit.media_id);
       if (item) open(item);
     } else {
-      setShowKey(hit.show_title);
+      const match = findShow(shows, hit.show_title);
+      setShowSeason(null);
+      setShowKey(match?.key ?? hit.show_title);
       go("shows");
     }
   }
@@ -336,7 +348,10 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
     progress: 0,
     watched: s.episodes.every((e) => e.completed),
     hidden: s.episodes.every((e) => e.hidden),
-    onOpen: () => setShowKey(s.key),
+    onOpen: () => {
+      setShowSeason(null);
+      setShowKey(s.key);
+    },
   }));
   // Sample posters fill a shelf only while there's nothing real for it.
   const sampleCard = (s: SamplePoster) => (
@@ -373,7 +388,7 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
         trailing={<TaskbarSearch onOpenLibraryHit={openHit} />}
       />
 
-      <main className={`mx-auto max-w-7xl space-y-10 px-4 pt-24 sm:px-8 ${playerDocked ? "pb-72" : "pb-16"}`}>
+      <main className={`room mx-auto max-w-7xl space-y-10 px-4 pt-24 sm:px-8 ${playerDocked ? "pb-72" : "pb-16"}`}>
         <header className="flex flex-wrap items-center justify-between gap-4">
           <h1 className="text-3xl font-bold tracking-tight text-white">Media Server</h1>
           {/* For screen readers and checks; the page itself shows no status panels. */}
@@ -384,9 +399,9 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
         </header>
 
         {libraryStatus?.scanning && (
-          <p className="flex items-center gap-3 text-sm text-white/50" aria-live="polite" data-testid="library-checking">
+          <div className="flex items-center gap-3 text-sm text-white/50" aria-live="polite" data-testid="library-checking">
             <DotLoader frames={orbitFrames} duration={70} /> Checking for new videos…
-          </p>
+          </div>
         )}
         {mediaError && <p className="text-rose-300">{mediaError}</p>}
 
@@ -408,7 +423,9 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
             nextItem={nextEpisode(playing, items)}
             onPlayNext={() => {
               const next = nextEpisode(playing, items);
-              if (next) setPlayingId(next.id);
+              if (!next) return;
+              setDetailId((current) => (current === playing.id ? next.id : current));
+              play(next);
             }}
             onClose={() => setPlayingId(null)}
           />
@@ -449,7 +466,24 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
           )}
           {recent.length > 0 && (
             <MediaRow title="Recently Added" testId="recently-added">
-              {recent.map(card)}
+              {recent.map((entry) => (
+                <RowItem key={entry.key}>
+                  <PosterCard
+                    title={entry.title}
+                    subtitle={entry.subtitle}
+                    posterPath={entry.posterPath}
+                    onClick={() => {
+                      if (entry.open === "show" && entry.showKey) {
+                        setShowSeason(entry.season);
+                        setShowKey(entry.showKey);
+                        go("shows");
+                      } else {
+                        open(entry.item);
+                      }
+                    }}
+                  />
+                </RowItem>
+              ))}
             </MediaRow>
           )}
           {because && (
@@ -484,7 +518,17 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
 
         <TabPanel id="shows" active={view === "shows"}>
           {selectedShow ? (
-            <ShowDetail show={selectedShow} onOpenEpisode={open} onPlay={play} onClose={() => setShowKey(null)} />
+            <ShowDetail
+              key={`${selectedShow.key}:${showSeason ?? "first"}`}
+              show={selectedShow}
+              initialSeason={showSeason}
+              onOpenEpisode={open}
+              onPlay={play}
+              onClose={() => {
+                setShowKey(null);
+                setShowSeason(null);
+              }}
+            />
           ) : (
             <LibraryGrid
               title="Shows"
@@ -534,7 +578,7 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
 
 function TabPanel({ id, active, children }: { id: string; active: boolean; children: ReactNode }) {
   return (
-    <div id={id} role="tabpanel" aria-labelledby={tabId(id)} hidden={!active} tabIndex={0} className="space-y-10">
+    <div id={id} role="tabpanel" aria-labelledby={tabId(id)} hidden={!active} className="space-y-10">
       {active && children}
     </div>
   );

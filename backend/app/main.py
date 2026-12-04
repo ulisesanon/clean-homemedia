@@ -856,7 +856,9 @@ async def watch_party_socket(
         await websocket.send_json({"type": "error", "detail": watchparty.ROOM_NOT_FOUND})
         await websocket.close(code=watchparty.CLOSE_ROOM_NOT_FOUND, reason=watchparty.ROOM_NOT_FOUND)
         return
-    await watchparty.handle_websocket(websocket, room_code, display_name or user.display_name, member_id, client_id)
+    await watchparty.handle_websocket(
+        websocket, room_code, display_name or user.display_name, member_id, client_id, user
+    )
 
 
 async def _check_party_viewable(user, code: str | None) -> None:

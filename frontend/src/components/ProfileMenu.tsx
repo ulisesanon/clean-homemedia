@@ -16,7 +16,7 @@ export function ProfileMenu({ user, onSignedOut }: { user: User; onSignedOut: ()
         {user.is_kid && <span className="rounded-full bg-emerald-400/20 px-2 text-xs text-emerald-200">Kid</span>}
       </button>
       {open && (
-        <div className="absolute right-0 z-40 mt-2 w-56 rounded-2xl bg-[#111318] p-2 shadow-2xl ring-1 ring-white/10">
+        <div className="menu-surface absolute right-0 z-40 mt-2 w-56 rounded-2xl p-2 shadow-2xl ring-1 ring-white/10">
           <button
             type="button"
             className={item}

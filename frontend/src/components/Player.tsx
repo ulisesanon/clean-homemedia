@@ -37,8 +37,8 @@ import {
   type Progress,
   type Quality,
 } from "@/lib/api";
-import { displayTitle, introChapter, languageName } from "@/lib/library";
-import { attachHls, subtitleBlobUrl } from "@/lib/playback";
+import { displayTitle, introChapter, languageName, preferredSubtitle } from "@/lib/library";
+import { attachHls, browserCanPlayDirect, type CaptionCue, captionAt, loadSubtitleCues } from "@/lib/playback";
 import { cn, formatDuration } from "@/lib/utils";
 import { DOCKED_FRAME, DockedBar } from "@/components/DockedBar";
 
@@ -88,13 +88,21 @@ const finiteOrNull = (n: number) => (Number.isFinite(n) && n > 0 ? n : null);
 export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, docked = false, onExpand }: Props) {
   const mediaId = item.id;
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [mode, setMode] = useState<Mode>("direct");
+  // Blu-ray sound (DTS, Dolby) plays as silence in the browser, so those
+  // files start on the converted copy, which has normal stereo sound.
+  // A choice the viewer makes sticks for this video only.
+  const [pickedMode, setPickedMode] = useState<{ id: number; mode: Mode } | null>(null);
+  const mode: Mode =
+    pickedMode?.id === mediaId ? pickedMode.mode : browserCanPlayDirect(item.video_codec, item.audio_codec) ? "direct" : "hls";
+  const setMode = (next: Mode) => setPickedMode({ id: mediaId, mode: next });
   const [quality, setQuality] = useState<Quality>("original");
-  const [choices, setChoices] = useState<Choices>({ mediaId, audio: 0, subtitle: "off" });
+  const [choices, setChoices] = useState<Choices>({ mediaId, audio: 0, subtitle: preferredSubtitle(item.subtitle_tracks) });
   const audio = choices.mediaId === mediaId ? choices.audio : 0;
-  const subtitle = choices.mediaId === mediaId ? choices.subtitle : "off";
-  const [subtitleSrc, setSubtitleSrc] = useState<string | null>(null);
+  const subtitle = choices.mediaId === mediaId ? choices.subtitle : preferredSubtitle(item.subtitle_tracks);
+  const [cues, setCues] = useState<CaptionCue[]>([]);
+  const [caption, setCaption] = useState("");
   const [subtitleError, setSubtitleError] = useState<string | null>(null);
+  const cuesRef = useRef<CaptionCue[]>([]);
   const [inIntro, setInIntro] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
   const intro = introChapter(item);
@@ -279,28 +287,29 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     };
   }, [mediaId, mode, audio, quality]);
 
-  // Subtitles: fetch the chosen track (WebVTT) and give it to the <track>.
+  // Subtitles are drawn by the page. A caption track inside the video stays
+  // invisible once the browser is playing the converted copy.
+  useEffect(() => {
+    cuesRef.current = cues;
+  }, [cues]);
+
   useEffect(() => {
     setSubtitleError(null);
+    setCaption("");
+    cuesRef.current = [];
     if (subtitle === "off") {
-      setSubtitleSrc(null);
+      setCues([]);
       return;
     }
     const controller = new AbortController();
-    let made: string | null = null;
-    subtitleBlobUrl(subtitleUrl(mediaId, subtitle), controller.signal)
-      .then((url) => {
-        made = url;
-        setSubtitleSrc(url);
+    loadSubtitleCues(subtitleUrl(mediaId, subtitle), controller.signal)
+      .then((next) => {
+        if (!controller.signal.aborted) setCues(next);
       })
       .catch((err: unknown) => {
         if (!controller.signal.aborted) setSubtitleError(`Couldn't load subtitles: ${err instanceof Error ? err.message : err}`);
       });
-    return () => {
-      controller.abort();
-      if (made) URL.revokeObjectURL(made);
-      setSubtitleSrc(null);
-    };
+    return () => controller.abort();
   }, [mediaId, subtitle]);
 
   // Next episode countdown: counts down once a second, then plays it.
@@ -327,7 +336,20 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
 
   // Video events --------------------------------------------------------
 
-  // Metadata is in: jump to the saved spot (once per load).
+  // Start the video. A click already happened (a title, or Next episode), but
+  // the file isn't ready until a moment later, so the browser is asked then.
+  // If it refuses to start with sound, say so instead of sitting on a still frame.
+  const startPlayback = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.muted = false;
+    video.volume = 1;
+    video.play().catch(() => {
+      setStatus((current) => (current.includes("Press play") ? current : `${current} Press play ▶ to start.`));
+    });
+  };
+
+  // Metadata is in: jump to the saved spot (once per load), then start.
   const handleLoadedMetadata = () => {
     const video = videoRef.current;
     if (!video || loaded.current || resumePending.current) return;
@@ -340,12 +362,14 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
       return;
     }
     loaded.current = true;
+    startPlayback();
   };
 
   const handleSeeked = () => {
     if (!resumePending.current) return;
     resumePending.current = false;
     loaded.current = true;
+    startPlayback();
   };
 
   // While playing, save every 10 seconds (and notice when the intro is on).
@@ -353,6 +377,8 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     const video = videoRef.current;
     if (!video) return;
     if (!video.paused && Date.now() - lastSaveAt.current >= SAVE_EVERY_MS) saveNow();
+    const line = captionAt(cuesRef.current, video.currentTime);
+    setCaption((current) => (current === line ? current : line));
     const showSkip = Boolean(intro?.end && video.currentTime >= intro.start && video.currentTime < intro.end - 1);
     if (showSkip !== inIntro) setInIntro(showSkip);
   };
@@ -420,7 +446,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
         </div>
       )}
 
-      <div className={cn("relative overflow-hidden bg-black", docked ? "rounded-xl" : "rounded-3xl shadow-2xl shadow-black/60 ring-1 ring-white/10")}>
+      <div className={cn("stage relative overflow-hidden bg-black", docked ? "rounded-xl" : "rounded-3xl shadow-2xl shadow-black/60 ring-1 ring-white/10")}>
         <video
           ref={videoRef}
           data-testid="player"
@@ -437,24 +463,26 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
           onError={(e) => {
             const code = e.currentTarget.error?.code;
             // Ignore errors from emptying the player during cleanup.
-            if (code && e.currentTarget.getAttribute("src") !== null) {
-              setError(MEDIA_ERRORS[code] ?? "The video couldn't be played.");
+            if (!code || e.currentTarget.getAttribute("src") === null) return;
+            // MKV and some other files can't play directly in this browser.
+            // Switch to the converted copy and start that instead of stopping.
+            if (mode === "direct" && (code === 3 || code === 4)) {
+              setError(null);
+              setMode("hls");
+              return;
             }
+            setError(MEDIA_ERRORS[code] ?? "The video couldn't be played.");
           }}
-        >
-          {subtitleSrc && (
-            <track
-              key={subtitleSrc}
-              kind="subtitles"
-              src={subtitleSrc}
-              default
-              label={subtitles.find((t) => t.id === subtitle)?.title ?? languageName(subtitles.find((t) => t.id === subtitle)?.language ?? null)}
-              onLoad={(e) => {
-                e.currentTarget.track.mode = "showing";
-              }}
-            />
-          )}
-        </video>
+        />
+        {caption && (
+          <p
+            data-testid="captions"
+            className="pointer-events-none absolute inset-x-6 bottom-14 text-center text-lg leading-snug font-semibold whitespace-pre-line text-white"
+            style={{ textShadow: "0 1px 2px #000, 0 0 8px #000" }}
+          >
+            {caption}
+          </p>
+        )}
         {!docked && inIntro && intro?.end != null && (
           <button
             type="button"
@@ -486,7 +514,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
         {busy && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/70 text-white/80 backdrop-blur-sm">
             <Loader2 className="animate-spin" size={32} />
-            <span className="text-sm">Converting for HLS…</span>
+            <span className="text-sm">Preparing playback…</span>
           </div>
         )}
       </div>

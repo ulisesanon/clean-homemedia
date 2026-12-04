@@ -1,64 +1,218 @@
-/* Site-wide styles. Tailwind CSS provides the utility classes used in the
-   components (like "rounded-2xl" or "text-white/60"). */
+/* Site-wide styles. Tailwind supplies the utility classes.
+   The room color follows the local time (see DaySky and DESIGN.md). */
 @import "tailwindcss";
 
-/* Living-room dark, taken from the Apple TV screens used as reference:
-   a charcoal field, gray resting rows, and a white pill for the focused item.
-   The page sky behind that furniture shifts with the local time. */
 @theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, sans-serif;
+  --color-accent: #4da3ff;
+}
+
+/* The task bar and its search panel sit outside the room, so they keep the
+   original dark colors. The room rebinds these to the clock (see .room). */
+@theme inline {
   --color-canvas: #141416;
   --color-field: #1c1c1e;
   --color-row: #3a3a3c;
   --color-poster: #2c2c2e;
   --color-line: rgb(255 255 255 / 0.09);
-  /* Panels, cards and player controls. */
   --color-surface: rgb(255 255 255 / 0.06);
   --color-surface-strong: rgb(255 255 255 / 0.12);
-  --color-accent: #4da3ff;
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, sans-serif;
 }
 
-@property --sky-top {
+@property --bg-canvas {
   syntax: "<color>";
   inherits: true;
-  initial-value: #0c1018;
+  initial-value: #0b0e14;
 }
-@property --sky-mid {
+@property --bg-surface {
   syntax: "<color>";
   inherits: true;
-  initial-value: #141820;
+  initial-value: #131822;
 }
-@property --sky-bottom {
+@property --bg-surface-elevated {
   syntax: "<color>";
   inherits: true;
-  initial-value: #1a2230;
+  initial-value: #1a2130;
 }
-@property --sky-angle {
-  syntax: "<angle>";
+@property --bg-scrim {
+  syntax: "<color>";
   inherits: true;
-  initial-value: 180deg;
+  initial-value: rgb(11 14 20 / 0.78);
+}
+@property --text-primary {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #f1f5f9;
+}
+@property --text-secondary {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #9aa5b8;
+}
+@property --border-subtle {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: rgb(241 245 249 / 0.11);
+}
+@property --focus-ring {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #60a5fa;
 }
 
-:root {
+:root,
+[data-dayphase="night"] {
+  --bg-canvas: #0b0e14;
+  --bg-surface: #131822;
+  --bg-surface-elevated: #1a2130;
+  --bg-scrim: rgb(11 14 20 / 0.78);
+  --text-primary: #f1f5f9;
+  --text-secondary: #9aa5b8;
+  --border-subtle: rgb(241 245 249 / 0.11);
+  --focus-ring: #60a5fa;
   color-scheme: dark;
+}
+
+[data-dayphase="day"] {
+  --bg-canvas: #eef1f5;
+  --bg-surface: #f8f9fb;
+  --bg-surface-elevated: #ffffff;
+  --bg-scrim: rgb(238 241 245 / 0.82);
+  --text-primary: #141820;
+  --text-secondary: #4b5565;
+  --border-subtle: rgb(20 24 32 / 0.12);
+  --focus-ring: #2563eb;
+  color-scheme: light;
+}
+
+[data-dayphase="dusk"] {
+  --bg-canvas: #171520;
+  --bg-surface: #211e2e;
+  --bg-surface-elevated: #2b273c;
+  --bg-scrim: rgb(23 21 32 / 0.8);
+  --text-primary: #f5f3fa;
+  --text-secondary: #b4aec6;
+  --border-subtle: rgb(245 243 250 / 0.12);
+  --focus-ring: #93c5fd;
+  color-scheme: dark;
+}
+
+/* Playback, poster art, and pictures stay on the night tokens. */
+.stage {
+  --bg-canvas: #0b0e14;
+  --bg-surface: #131822;
+  --bg-surface-elevated: #1a2130;
+  --bg-scrim: rgb(11 14 20 / 0.78);
+  --text-primary: #f1f5f9;
+  --text-secondary: #9aa5b8;
+  --border-subtle: rgb(241 245 249 / 0.11);
+  --focus-ring: #60a5fa;
+  color: var(--text-primary);
+  color-scheme: dark;
+}
+
+.stage .bg-black,
+.stage.bg-black {
+  background-color: var(--bg-canvas);
 }
 
 html {
   min-height: 100%;
-  background: linear-gradient(var(--sky-angle), var(--sky-top) 0%, var(--sky-mid) 48%, var(--sky-bottom) 100%);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
   transition:
-    --sky-top 1.4s linear,
-    --sky-mid 1.4s linear,
-    --sky-bottom 1.4s linear,
-    --sky-angle 1.4s linear;
+    --bg-canvas 1.4s ease,
+    --bg-surface 1.4s ease,
+    --bg-surface-elevated 1.4s ease,
+    --text-primary 1.4s ease,
+    --text-secondary 1.4s ease,
+    --border-subtle 1.4s ease,
+    --focus-ring 1.4s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    transition: none;
+  }
+}
+
+body {
+  background: transparent;
+  /* Matches the old body text color, so the task bar (outside .room) stays as it was. */
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Shelves follow the phase. The task bar is a sibling of .room, so it is unchanged. */
+.room {
+  color: var(--text-primary);
+  --color-canvas: var(--bg-canvas);
+  --color-field: var(--bg-surface);
+  --color-row: var(--bg-surface-elevated);
+  --color-poster: var(--bg-surface-elevated);
+  --color-line: var(--border-subtle);
+  --color-surface: var(--bg-surface);
+  --color-surface-strong: var(--bg-surface-elevated);
+}
+
+/* Menus that sit on the page, such as the profile popup. A plain background
+   utility can stay stuck on the old dark glass, which hides the words by day. */
+.room .menu-surface {
+  background-color: var(--bg-surface-elevated);
+}
+
+/* .stage opts back out so type on a picture or video stays light. */
+.room .text-white:not(.stage, .stage *) {
+  color: var(--text-primary);
+}
+
+.room :is(
+  .text-white\/25,
+  .text-white\/30,
+  .text-white\/40,
+  .text-white\/45,
+  .text-white\/50,
+  .text-white\/55,
+  .text-white\/60,
+  .text-white\/70,
+  .text-white\/80
+):not(.stage, .stage *) {
+  color: var(--text-secondary);
+}
+
+.room :is(.bg-white\/5, .bg-white\/10):not(.stage, .stage *) {
+  background-color: var(--bg-surface-elevated);
+}
+
+.room .hover\:bg-white\/10:not(.stage, .stage *):hover,
+.room .hover\:bg-white\/15:not(.stage, .stage *):hover,
+.room .hover\:bg-white\/20:not(.stage, .stage *):hover {
+  background-color: color-mix(in srgb, var(--text-primary) 8%, var(--bg-surface));
+}
+
+.room .hover\:text-white:not(.stage, .stage *):hover {
+  color: var(--text-primary);
+}
+
+.room :is(.ring-white\/10, .ring-white\/20):not(.stage, .stage *) {
+  --tw-ring-color: var(--border-subtle);
+}
+
+.room .placeholder\:text-white\/40:not(.stage, .stage *)::placeholder {
+  color: var(--text-secondary);
+}
+
+.room :focus-visible,
+.stage :focus-visible {
+  --tw-ring-color: var(--focus-ring);
+}
+
+[data-dayphase="day"] .room.text-rose-300,
+[data-dayphase="day"] .room .text-rose-300 {
+  color: #9f1239;
 }
 
 /* The search box has its own clear button; hide the browser's second one. */
 input[type="search"]::-webkit-search-cancel-button {
   appearance: none;
-}
-
-body {
-  background: transparent;
-  font-variant-numeric: tabular-nums;
 }

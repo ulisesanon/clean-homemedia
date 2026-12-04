@@ -38,6 +38,7 @@ export type SubtitleTrack = {
   title: string | null;
   codec: string | null;
   supported: boolean;
+  default?: boolean;
 };
 
 export type MediaItem = {
