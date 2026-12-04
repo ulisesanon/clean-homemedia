@@ -40,6 +40,7 @@ import {
 import { displayTitle, introChapter, languageName } from "@/lib/library";
 import { attachHls, subtitleBlobUrl } from "@/lib/playback";
 import { cn, formatDuration } from "@/lib/utils";
+import { DOCKED_FRAME, DockedBar } from "@/components/DockedBar";
 
 type Mode = "direct" | "hls";
 
@@ -51,6 +52,10 @@ type Props = {
   nextItem?: MediaItem | null;
   onPlayNext?: () => void;
   onClose?: () => void;
+  /** Shrunk to the corner while another tab is open (the video keeps playing). */
+  docked?: boolean;
+  /** Back to the full player (from the corner). */
+  onExpand?: () => void;
 };
 
 // Seconds of countdown before the next episode starts by itself.
@@ -80,7 +85,7 @@ const MEDIA_ERRORS: Record<number, string> = {
 
 const finiteOrNull = (n: number) => (Number.isFinite(n) && n > 0 ? n : null);
 
-export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose }: Props) {
+export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, docked = false, onExpand }: Props) {
   const mediaId = item.id;
   const videoRef = useRef<HTMLVideoElement>(null);
   const [mode, setMode] = useState<Mode>("direct");
@@ -355,51 +360,55 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose }:
   const chapters = item.chapters ?? [];
 
   return (
-    <section id="player" className="space-y-4" aria-label="Player">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="text-xs font-semibold tracking-widest text-white/40 uppercase">Now playing</p>
-          <h2 className="text-3xl font-bold tracking-tight text-white">
-            {item.media_type === "episode" && item.show_title ? `${item.metadata_title ?? item.show_title} · ` : ""}
-            {displayTitle(item)}
-          </h2>
-        </div>
-        {onClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex items-center gap-2 rounded-full bg-surface px-4 py-2 text-sm text-white/80 ring-1 ring-white/10 hover:bg-surface-strong"
-          >
-            <X size={16} /> Close
-          </button>
-        )}
-
-        {/* Direct / HLS toggle (a segmented control) */}
-        <div role="radiogroup" aria-label="Playback mode" className="flex rounded-full bg-surface p-1 ring-1 ring-white/10">
-          {(["direct", "hls"] as const).map((m) => (
-            <label
-              key={m}
-              className={cn(
-                "cursor-pointer rounded-full px-4 py-1.5 text-sm font-semibold transition-colors",
-                mode === m ? "bg-white text-black" : "text-white/60 hover:text-white",
-                "has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent",
-              )}
+    <section id="player" className={docked ? DOCKED_FRAME : "space-y-4"} aria-label="Player">
+      {docked ? (
+        <DockedBar label="Now playing" title={`${item.media_type === "episode" && item.show_title ? `${item.metadata_title ?? item.show_title} · ` : ""}${displayTitle(item)}`} onExpand={onExpand} onClose={onClose} />
+      ) : (
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="text-xs font-semibold tracking-widest text-white/40 uppercase">Now playing</p>
+            <h2 className="text-3xl font-bold tracking-tight text-white">
+              {item.media_type === "episode" && item.show_title ? `${item.metadata_title ?? item.show_title} · ` : ""}
+              {displayTitle(item)}
+            </h2>
+          </div>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex items-center gap-2 rounded-full bg-surface px-4 py-2 text-sm text-white/80 ring-1 ring-white/10 hover:bg-surface-strong"
             >
-              <input
-                type="radio"
-                name="playback-mode"
-                value={m}
-                checked={mode === m}
-                onChange={() => setMode(m)}
-                className="sr-only"
-              />
-              {m === "direct" ? "Direct stream" : "HLS (converted)"}
-            </label>
-          ))}
-        </div>
-      </div>
+              <X size={16} /> Close
+            </button>
+          )}
 
-      <div className="relative overflow-hidden rounded-3xl bg-black shadow-2xl shadow-black/60 ring-1 ring-white/10">
+          {/* Direct / HLS toggle (a segmented control) */}
+          <div role="radiogroup" aria-label="Playback mode" className="flex rounded-full bg-surface p-1 ring-1 ring-white/10">
+            {(["direct", "hls"] as const).map((m) => (
+              <label
+                key={m}
+                className={cn(
+                  "cursor-pointer rounded-full px-4 py-1.5 text-sm font-semibold transition-colors",
+                  mode === m ? "bg-white text-black" : "text-white/60 hover:text-white",
+                  "has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent",
+                )}
+              >
+                <input
+                  type="radio"
+                  name="playback-mode"
+                  value={m}
+                  checked={mode === m}
+                  onChange={() => setMode(m)}
+                  className="sr-only"
+                />
+                {m === "direct" ? "Direct stream" : "HLS (converted)"}
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className={cn("relative overflow-hidden bg-black", docked ? "rounded-xl" : "rounded-3xl shadow-2xl shadow-black/60 ring-1 ring-white/10")}>
         <video
           ref={videoRef}
           data-testid="player"
@@ -433,7 +442,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose }:
             />
           )}
         </video>
-        {inIntro && intro?.end != null && (
+        {!docked && inIntro && intro?.end != null && (
           <button
             type="button"
             onClick={() => seekTo(intro.end ?? 0)}
@@ -443,7 +452,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose }:
             <SkipForward size={16} /> Skip intro
           </button>
         )}
-        {countdown !== null && nextItem && (
+        {!docked && countdown !== null && nextItem && (
           <div
             data-testid="next-episode"
             className="absolute inset-x-6 bottom-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-black/80 p-4 ring-1 ring-white/20 backdrop-blur"
@@ -469,105 +478,109 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose }:
         )}
       </div>
 
-      {status && !error && (
-        <p data-testid="player-status" className="flex items-center gap-2 text-sm text-white/50">
-          <Info size={14} /> {status}
-        </p>
-      )}
-      {error && (
-        <p role="alert" data-testid="player-error" className="flex items-center gap-2 text-sm text-rose-300">
-          <AlertTriangle size={16} /> {error}
-        </p>
-      )}
-      {saveNote && <p className="text-xs text-amber-300">{saveNote}</p>}
-      {subtitleError && <p className="text-xs text-amber-300">{subtitleError}</p>}
+      {!docked && (
+        <>
+          {status && !error && (
+            <p data-testid="player-status" className="flex items-center gap-2 text-sm text-white/50">
+              <Info size={14} /> {status}
+            </p>
+          )}
+          {error && (
+            <p role="alert" data-testid="player-error" className="flex items-center gap-2 text-sm text-rose-300">
+              <AlertTriangle size={16} /> {error}
+            </p>
+          )}
+          {saveNote && <p className="text-xs text-amber-300">{saveNote}</p>}
+          {subtitleError && <p className="text-xs text-amber-300">{subtitleError}</p>}
 
-      {/* Subtitles, audio, quality, chapters, next episode */}
-      <div className="flex flex-wrap items-center gap-3 text-sm">
-        <label className="flex items-center gap-2 text-white/60">
-          Subtitles
-          <select
-            data-testid="subtitle-select"
-            value={subtitle}
-            onChange={(e) => choose({ subtitle: e.target.value })}
-            className="rounded-full bg-surface px-3 py-1.5 text-white ring-1 ring-white/10"
-          >
-            <option value="off">Off</option>
-            {subtitles.map((t) => (
-              <option key={t.id} value={t.id}>
-                {languageName(t.language)}
-                {t.title && t.title !== t.language ? ` (${t.title})` : ""}
-                {t.kind === "external" ? " · file" : ""}
-              </option>
-            ))}
-          </select>
-        </label>
-        {audioTracks.length > 1 && (
-          <label className="flex items-center gap-2 text-white/60">
-            Audio
-            <select
-              data-testid="audio-select"
-              value={audio}
-              onChange={(e) => pickAudio(Number(e.target.value))}
-              className="rounded-full bg-surface px-3 py-1.5 text-white ring-1 ring-white/10"
-            >
-              {audioTracks.map((t) => (
-                <option key={t.index} value={t.index}>
-                  {languageName(t.language)}
-                  {t.title ? ` (${t.title})` : ""}
-                  {t.channels && t.channels > 2 ? ` · ${t.channels}ch` : ""}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        {mode === "hls" && (
-          <label className="flex items-center gap-2 text-white/60">
-            Quality
-            <select
-              data-testid="quality-select"
-              value={quality}
-              onChange={(e) => setQuality(e.target.value as Quality)}
-              className="rounded-full bg-surface px-3 py-1.5 text-white ring-1 ring-white/10"
-            >
-              {(Object.keys(QUALITY_LABELS) as Quality[]).map((q) => (
-                <option key={q} value={q}>
-                  {QUALITY_LABELS[q]}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        {nextItem && onPlayNext && (
-          <button
-            type="button"
-            onClick={onPlayNext}
-            className="ml-auto flex items-center gap-2 rounded-full bg-surface px-4 py-1.5 text-white ring-1 ring-white/10 hover:bg-surface-strong"
-          >
-            <SkipForward size={14} /> Next episode
-          </button>
-        )}
-      </div>
-      {chapters.length > 1 && (
-        <details className="rounded-2xl bg-surface p-3 text-sm ring-1 ring-white/10">
-          <summary className="flex cursor-pointer items-center gap-2 text-white/70">
-            <ListVideo size={14} /> Chapters ({chapters.length})
-          </summary>
-          <ol className="mt-2 grid gap-1 sm:grid-cols-2">
-            {chapters.map((chapter, index) => (
-              <li key={`${chapter.start}-${index}`}>
-                <button
-                  type="button"
-                  onClick={() => seekTo(chapter.start)}
-                  className="w-full rounded-lg px-2 py-1 text-left text-white/80 hover:bg-white/10"
+          {/* Subtitles, audio, quality, chapters, next episode */}
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            <label className="flex items-center gap-2 text-white/60">
+              Subtitles
+              <select
+                data-testid="subtitle-select"
+                value={subtitle}
+                onChange={(e) => choose({ subtitle: e.target.value })}
+                className="rounded-full bg-surface px-3 py-1.5 text-white ring-1 ring-white/10"
+              >
+                <option value="off">Off</option>
+                {subtitles.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {languageName(t.language)}
+                    {t.title && t.title !== t.language ? ` (${t.title})` : ""}
+                    {t.kind === "external" ? " · file" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {audioTracks.length > 1 && (
+              <label className="flex items-center gap-2 text-white/60">
+                Audio
+                <select
+                  data-testid="audio-select"
+                  value={audio}
+                  onChange={(e) => pickAudio(Number(e.target.value))}
+                  className="rounded-full bg-surface px-3 py-1.5 text-white ring-1 ring-white/10"
                 >
-                  <span className="mr-2 font-mono text-xs text-white/40">{formatDuration(chapter.start)}</span>
-                  {chapter.title}
-                </button>
-              </li>
-            ))}
-          </ol>
-        </details>
+                  {audioTracks.map((t) => (
+                    <option key={t.index} value={t.index}>
+                      {languageName(t.language)}
+                      {t.title ? ` (${t.title})` : ""}
+                      {t.channels && t.channels > 2 ? ` · ${t.channels}ch` : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {mode === "hls" && (
+              <label className="flex items-center gap-2 text-white/60">
+                Quality
+                <select
+                  data-testid="quality-select"
+                  value={quality}
+                  onChange={(e) => setQuality(e.target.value as Quality)}
+                  className="rounded-full bg-surface px-3 py-1.5 text-white ring-1 ring-white/10"
+                >
+                  {(Object.keys(QUALITY_LABELS) as Quality[]).map((q) => (
+                    <option key={q} value={q}>
+                      {QUALITY_LABELS[q]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {nextItem && onPlayNext && (
+              <button
+                type="button"
+                onClick={onPlayNext}
+                className="ml-auto flex items-center gap-2 rounded-full bg-surface px-4 py-1.5 text-white ring-1 ring-white/10 hover:bg-surface-strong"
+              >
+                <SkipForward size={14} /> Next episode
+              </button>
+            )}
+          </div>
+          {chapters.length > 1 && (
+            <details className="rounded-2xl bg-surface p-3 text-sm ring-1 ring-white/10">
+              <summary className="flex cursor-pointer items-center gap-2 text-white/70">
+                <ListVideo size={14} /> Chapters ({chapters.length})
+              </summary>
+              <ol className="mt-2 grid gap-1 sm:grid-cols-2">
+                {chapters.map((chapter, index) => (
+                  <li key={`${chapter.start}-${index}`}>
+                    <button
+                      type="button"
+                      onClick={() => seekTo(chapter.start)}
+                      className="w-full rounded-lg px-2 py-1 text-left text-white/80 hover:bg-white/10"
+                    >
+                      <span className="mr-2 font-mono text-xs text-white/40">{formatDuration(chapter.start)}</span>
+                      {chapter.title}
+                    </button>
+                  </li>
+                ))}
+              </ol>
+            </details>
+          )}
+        </>
       )}
     </section>
   );

@@ -17,6 +17,24 @@ export function formatDuration(seconds: number | null | undefined): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
 }
 
+// A clock time for a guide listing, or null when the server didn't send one.
+export function formatClock(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(date);
+}
+
+// A message safe to show. Never a stack trace, and never a secret.
+export function plainError(err: unknown): string {
+  if (err instanceof DOMException && err.name === "AbortError") return "";
+  if (err instanceof Error && err.name === "AbortError") return "";
+  const raw = err instanceof Error ? err.message : "Something went wrong.";
+  if (/traceback|stack trace/i.test(raw)) return "Something went wrong. Details are in the server logs.";
+  if (/api[_-]?key|password|secret|token=/i.test(raw)) return "The server sent a response that couldn't be shown.";
+  return raw.length > 280 ? `${raw.slice(0, 277)}…` : raw;
+}
+
 // A friendly name for a picture size: 1920x1080 -> "1080p", 3840x2160 -> "4K".
 export function resolutionLabel(width: number | null, height: number | null): string {
   if (!width || !height) return "Unknown size";

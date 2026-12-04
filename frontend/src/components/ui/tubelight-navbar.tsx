@@ -2,10 +2,12 @@
 
 // A floating pill-shaped navigation bar. The active tab gets a soft
 // "tube light" glow that slides smoothly between tabs (framer-motion).
+// Tabs are icon buttons: they switch the view, they don't open another
+// page. A tab's name appears under it on hover and on keyboard focus.
 
 import { motion } from "framer-motion";
 import type { LucideIcon } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { cn } from "@/lib/utils";
 
 export interface NavItem {
@@ -17,49 +19,57 @@ export interface NavItem {
 interface NavBarProps {
   items: NavItem[];
   className?: string;
+  /** When set, the page decides which tab is lit (e.g. after opening a Watch Party). */
+  activeName?: string;
   /** Called with the tab's name when it's clicked. */
   onSelect?: (name: string) => void;
-  /** The highlighted tab, if the page decides it (e.g. after opening a Watch Party). */
-  active?: string;
+  /** Extra control at the end of the bar, such as search. Not inside a tab button. */
+  trailing?: ReactNode;
 }
 
-export function NavBar({ items, className, onSelect, active: activeFromPage }: NavBarProps) {
-  const [activeTab, setActiveTab] = useState<string | undefined>(items[0]?.name);
+export function NavBar({ items, className, onSelect, activeName, trailing }: NavBarProps) {
+  const [uncontrolled, setUncontrolled] = useState<string | undefined>(items[0]?.name);
 
   // Nothing to show: render nothing rather than an empty bar.
   if (items.length === 0) return null;
-  const wanted = activeFromPage ?? activeTab;
-  const active = items.some((item) => item.name === wanted) ? wanted : items[0].name;
+  const requested = activeName ?? uncontrolled;
+  const active = items.some((item) => item.name === requested) ? requested : items[0].name;
 
   return (
-    <nav
-      aria-label="Main"
-      className={cn("fixed top-4 left-1/2 z-50 -translate-x-1/2", className)}
-    >
-      <div className="flex items-center gap-1 rounded-full border border-white/10 bg-white/5 px-1 py-1 shadow-lg shadow-black/40 backdrop-blur-xl">
+    <nav aria-label="Main" className={cn("fixed top-4 left-1/2 z-50 -translate-x-1/2", className)}>
+      <div className="flex items-center gap-0.5 rounded-full border border-line bg-field/90 px-1 py-1 shadow-lg shadow-black/40 backdrop-blur-xl sm:gap-1">
         {items.map((item) => {
           const Icon = item.icon;
           const isActive = active === item.name;
           return (
-            <a
+            <button
               key={item.name}
-              href={item.url}
+              type="button"
+              aria-label={item.name}
+              data-testid={`nav-${item.url.replace("#", "")}`}
               onClick={() => {
-                setActiveTab(item.name);
+                if (activeName === undefined) setUncontrolled(item.name);
                 onSelect?.(item.name);
               }}
               aria-current={isActive ? "page" : undefined}
               className={cn(
-                "relative cursor-pointer rounded-full px-5 py-2 text-sm font-semibold whitespace-nowrap transition-colors outline-none",
-                "text-white/60 hover:text-white focus-visible:ring-2 focus-visible:ring-white/60",
+                "group relative cursor-pointer rounded-full px-2.5 py-2 transition-colors outline-none sm:px-3",
+                "text-white/60 hover:text-white focus-visible:ring-2 focus-visible:ring-white",
                 isActive && "text-white",
               )}
             >
-              <span className="hidden sm:inline">{item.name}</span>
-              <span className="sm:hidden" aria-hidden>
-                <Icon size={18} strokeWidth={2.5} />
+              <Icon size={18} strokeWidth={2.5} aria-hidden />
+              <span
+                aria-hidden
+                className={cn(
+                  "pointer-events-none absolute top-full left-1/2 z-10 mt-2 -translate-x-1/2",
+                  "rounded-full bg-field px-2.5 py-1 text-xs font-semibold whitespace-nowrap text-white",
+                  "opacity-0 shadow-lg shadow-black/40 ring-1 ring-line transition-opacity",
+                  "group-hover:opacity-100 group-focus-visible:opacity-100",
+                )}
+              >
+                {item.name}
               </span>
-              <span className="sr-only sm:hidden">{item.name}</span>
               {isActive && (
                 <motion.div
                   layoutId="tubelight"
@@ -75,9 +85,10 @@ export function NavBar({ items, className, onSelect, active: activeFromPage }: N
                   </div>
                 </motion.div>
               )}
-            </a>
+            </button>
           );
         })}
+        {trailing}
       </div>
     </nav>
   );

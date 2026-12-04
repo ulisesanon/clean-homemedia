@@ -16,9 +16,9 @@ const STATUS_LABEL: Record<string, string> = {
   available: "Available",
 };
 
-type Props = { onOpenLibraryHit: (hit: LibraryHit) => void };
+type Props = { onOpenLibraryHit: (hit: LibraryHit) => void; autoFocus?: boolean };
 
-export function SearchBar({ onOpenLibraryHit }: Props) {
+export function SearchBar({ onOpenLibraryHit, autoFocus = false }: Props) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResults | null>(null);
   const [loading, setLoading] = useState(false);
@@ -80,12 +80,13 @@ export function SearchBar({ onOpenLibraryHit }: Props) {
 
   const open = results !== null || error !== null;
   return (
-    <div ref={box} className="relative w-full max-w-xl">
+    <div ref={box} className="relative w-full">
       <label className="flex items-center gap-2 rounded-full bg-white/5 px-4 py-2 ring-1 ring-white/10 focus-within:ring-2 focus-within:ring-accent">
         <Search size={16} className="text-white/50" />
         <input
           data-testid="search-input"
           type="search"
+          autoFocus={autoFocus}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search movies and shows"
@@ -101,7 +102,7 @@ export function SearchBar({ onOpenLibraryHit }: Props) {
       </label>
 
       {open && (
-        <div data-testid="search-results" className="absolute z-40 mt-2 max-h-[70vh] w-full overflow-y-auto rounded-2xl bg-[#111318] p-3 shadow-2xl ring-1 ring-white/10">
+        <div data-testid="search-results" className="absolute z-40 mt-2 max-h-[65vh] w-full overflow-y-auto rounded-2xl bg-[#111318] p-3 shadow-2xl ring-1 ring-white/10">
           {error && <p className="p-2 text-sm text-rose-300">{error}</p>}
           {results && (
             <>

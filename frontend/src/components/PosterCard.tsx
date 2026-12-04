@@ -14,6 +14,7 @@ type Props = {
   title: string;
   subtitle?: string;
   posterPath: string | null;
+  imageSrc?: string; // a picture by address instead (the sample posters in public/)
   progress?: number; // 0 to 1
   watched?: boolean;
   hidden?: boolean;
@@ -29,9 +30,9 @@ function hue(text: string): number {
   return hash;
 }
 
-export function PosterCard({ title, subtitle, posterPath, progress = 0, watched, hidden, selected, wide, onClick, testId = "poster-card" }: Props) {
+export function PosterCard({ title, subtitle, posterPath, imageSrc, progress = 0, watched, hidden, selected, wide, onClick, testId = "poster-card" }: Props) {
   const [broken, setBroken] = useState(false);
-  const image = broken ? null : tmdbImage(posterPath, wide ? "w780" : "w342");
+  const image = broken ? null : (imageSrc ?? tmdbImage(posterPath, wide ? "w780" : "w342"));
   const h = hue(title);
   return (
     <motion.button

@@ -28,7 +28,7 @@ Then restart the backend:
 docker compose up -d backend
 ```
 
-Open the web page, go to **Live TV**, and press **Refresh Guide**. The guide also refreshes by itself every hour; to change that, set `GUIDE_REFRESH_SECONDS` in `.env` (in seconds; the minimum is 60).
+Restart the backend (`docker compose up -d backend`), open the web page and go to **Live TV**: the channels and guide load by themselves a moment after the backend starts, and refresh every hour; to change that, set `GUIDE_REFRESH_SECONDS` in `.env` (in seconds; the minimum is 60).
 
 ## Trying it without a provider
 
@@ -43,4 +43,4 @@ LIVE_TV_XMLTV_URL=/livetv/sample.xmltv
 
 ## If something goes wrong
 
-See "Live TV" in `docs/troubleshooting.md`. The Refresh Guide summary on the page always says what went wrong (for example "timed out" or "file not found").
+See "Live TV" in `docs/troubleshooting.md`. The backend log says what went wrong (for example "timed out" or "file not found"): `docker compose logs backend | grep "Live TV"`.
