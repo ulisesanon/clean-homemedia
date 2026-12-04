@@ -27,7 +27,9 @@ and the media folder is mounted read-only anyway.
 import json
 import math
 import os
+import stat
 import subprocess
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -50,6 +52,10 @@ TEXT_SUBTITLE_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "te
 # Longest time ffprobe may spend on one file. A damaged file can make it hang;
 # after this many seconds we give up on that file and move on.
 FFPROBE_TIMEOUT_SECONDS = 15
+
+# Most of ffprobe's answer we will read for one file (1 MiB). A normal answer
+# is a few hundred bytes; anything bigger is skipped instead of filling memory.
+FFPROBE_MAX_OUTPUT_BYTES = 1024 * 1024
 
 
 def safe_text(text: str) -> str:
@@ -98,13 +104,54 @@ def find_video_files(media_root: Path) -> tuple[list[Path], list[str]]:
     return sorted(found), unreadable
 
 
-def run_ffprobe(path: Path) -> dict:
+def open_inside_root(root_fd: int, relative_path: str) -> int:
+    """Open a video for reading and return the open file handle (a number).
+
+    The file is reached one folder at a time, starting from the already-open
+    media folder, and no step may follow a symlink (shortcut). If someone
+    swaps a folder or the file for a shortcut after the scan listed it, the
+    open fails instead of reaching a file outside the media folder. The
+    handle always refers to the exact file that was checked, so the size
+    check and ffprobe can't be redirected by renaming things in between.
+    (From an Aikido security review; carried over to the automatic scanner.)
+
+    The caller must close the returned handle. Raises OSError on failure.
+    """
+    parts = Path(relative_path).parts
+    if not parts:
+        raise OSError("empty file path")
+    current = root_fd
+    try:
+        for part in parts[:-1]:
+            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current)
+            if current != root_fd:
+                os.close(current)
+            current = next_fd
+        # O_NONBLOCK stops a swapped-in named pipe from hanging the scan.
+        file_fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=current)
+    finally:
+        if current != root_fd:
+            os.close(current)
+    if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+        os.close(file_fd)
+        raise OSError("not a regular file")
+    return file_fd
+
+
+def run_ffprobe(path: Path, fd: int | None = None) -> dict:
     """Ask ffprobe what's inside a file. Returns its answer as a dictionary.
+
+    When `fd` (an already-open file handle, see open_inside_root) is given,
+    ffprobe reads that exact open file instead of looking the name up again.
 
     Raises an error if ffprobe fails, takes too long, or returns nonsense;
     the caller records that as a skipped file.
     """
-    result = subprocess.run(
+    target = f"/dev/fd/{fd}" if fd is not None else str(path)
+    # We use Popen instead of subprocess.run(capture_output=True) because run()
+    # collects ALL of ffprobe's output in memory with no size limit. With Popen
+    # we can read the output ourselves and stop at a fixed number of bytes.
+    process = subprocess.Popen(
         [
             "ffprobe",
             # Only read local files: a fake "video" (really a playlist of web
@@ -117,19 +164,73 @@ def run_ffprobe(path: Path) -> dict:
             "quiet",
             "-print_format",
             "json",
-            "-show_format",
-            "-show_streams",
-            "-show_chapters",
-            str(path),
+            # Ask only for the facts we store (see parse_probe), so a file
+            # stuffed with huge tags or descriptions can't produce a huge answer.
+            "-show_entries",
+            (
+                "format=format_name,duration"
+                ":stream=codec_type,codec_name,width,height,duration,channels"
+                ":stream_tags=language,title"
+                ":stream_disposition=attached_pic,default"
+                ":chapter=start_time,end_time:chapter_tags=title"
+            ),
+            target,
         ],
-        capture_output=True,
-        text=True,
-        timeout=FFPROBE_TIMEOUT_SECONDS,
-        check=False,
+        # Let ffprobe use the already-open file handle (and only that one).
+        pass_fds=(fd,) if fd is not None else (),
+        # ffprobe never needs keyboard input, so give it none.
+        stdin=subprocess.DEVNULL,
+        # We read the answer from this pipe ourselves, with a size limit.
+        stdout=subprocess.PIPE,
+        # Error text is not used (the caller only needs "it failed"). Discarding
+        # it also avoids a second, unbounded buffer and a full-pipe stall.
+        stderr=subprocess.DEVNULL,
     )
-    if result.returncode != 0:
+
+    # Popen has no built-in timeout like subprocess.run(timeout=...) had, so we
+    # keep the 15-second limit with a timer. When it fires it kills ffprobe,
+    # which closes the pipe and unblocks the read below. The event records that
+    # this happened, so we can report a timeout rather than a generic failure.
+    timed_out = threading.Event()
+
+    def stop_for_timeout() -> None:
+        timed_out.set()
+        process.kill()
+
+    timer = threading.Timer(FFPROBE_TIMEOUT_SECONDS, stop_for_timeout)
+    timer.start()
+    try:
+        # Read at most one byte more than the limit, so memory use stays small
+        # however much ffprobe tries to print.
+        output = process.stdout.read(FFPROBE_MAX_OUTPUT_BYTES + 1)
+        # Getting the extra byte means ffprobe had more to say than we allow.
+        too_big = len(output) > FFPROBE_MAX_OUTPUT_BYTES
+        if too_big:
+            # Stop ffprobe right away instead of letting it keep writing.
+            process.kill()
+    finally:
+        # Always clean up, even if reading failed: stop the timer, make sure
+        # ffprobe is not left running, close our end of the pipe, and collect
+        # the finished process so it doesn't linger as a zombie.
+        timer.cancel()
+        process.kill()  # no-op if it already finished
+        process.stdout.close()
+        process.wait()
+
+    # Check the problems in order of cause: a timeout or oversized answer also
+    # leaves a non-zero exit code (we killed it), so they must be checked
+    # before the exit code to give the right reason for skipping the file.
+    if timed_out.is_set():
+        # Same error type subprocess.run(timeout=...) raised before, so the
+        # caller's handling doesn't change.
+        raise subprocess.TimeoutExpired("ffprobe", FFPROBE_TIMEOUT_SECONDS)
+    if too_big:
+        raise ValueError("ffprobe's answer for this file was unreasonably large, so the file was skipped")
+    if process.returncode != 0:
         raise ValueError("ffprobe could not read this file (it may be damaged or not a video)")
-    return json.loads(result.stdout or "{}")
+    # output is bytes now (no text=True); json.loads accepts bytes. At this
+    # point it is guaranteed to be at most FFPROBE_MAX_OUTPUT_BYTES long.
+    return json.loads(output or b"{}")
 
 
 def _to_float(value: object) -> float | None:
@@ -301,26 +402,17 @@ def scan_media(db: Session) -> dict:
         summary["errors"].append({"file": folder, "error": "couldn't open this folder"})
 
     known = {item.file_path: item for item in db.scalars(select(MediaItem))}
-    for path in files:
-        relative_path = str(path.relative_to(media_root))
-        if safe_text(relative_path) != relative_path:
-            # The database can only store proper text, so this file can't be
-            # added until it's renamed.
-            summary["skipped"] += 1
-            summary["errors"].append(
-                {"file": safe_text(relative_path), "error": "file name has unusual characters; rename it to add it"}
-            )
-            continue
-        try:
-            _scan_one(db, path, relative_path, known.get(relative_path), summary)
-        except subprocess.TimeoutExpired:
-            summary["skipped"] += 1
-            summary["errors"].append(
-                {"file": relative_path, "error": f"ffprobe took longer than {FFPROBE_TIMEOUT_SECONDS} seconds"}
-            )
-        except Exception as error:  # one bad file must never stop the whole scan
-            summary["skipped"] += 1
-            summary["errors"].append({"file": relative_path, "error": safe_text(str(error))})
+    # Hold the media folder open for the whole scan; every file is opened
+    # relative to it without following shortcuts (see open_inside_root).
+    try:
+        root_fd = os.open(media_root, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        summary["errors"].append({"file": str(media_root), "error": "couldn't open the media folder"})
+        return summary
+    try:
+        _scan_files(db, files, media_root, root_fd, known, summary)
+    finally:
+        os.close(root_fd)
 
     if unreadable_folders:
         # Some folders couldn't be read, so their videos may be missing from
@@ -338,9 +430,49 @@ def scan_media(db: Session) -> dict:
     return summary
 
 
-def _scan_one(db: Session, path: Path, relative_path: str, item: MediaItem | None, summary: dict) -> None:
-    """Add or update one file's catalog entry (ffprobe only if it's new or changed)."""
-    stat = path.stat()
+def _scan_files(
+    db: Session, files: list[Path], media_root: Path, root_fd: int, known: dict[str, MediaItem], summary: dict
+) -> None:
+    """Add or update each file's catalog entry (one bad file never stops the rest)."""
+    for path in files:
+        relative_path = str(path.relative_to(media_root))
+        if safe_text(relative_path) != relative_path:
+            # The database can only store proper text, so this file can't be
+            # added until it's renamed.
+            summary["skipped"] += 1
+            summary["errors"].append(
+                {"file": safe_text(relative_path), "error": "file name has unusual characters; rename it to add it"}
+            )
+            continue
+        try:
+            _scan_one(db, path, relative_path, root_fd, known.get(relative_path), summary)
+        except subprocess.TimeoutExpired:
+            summary["skipped"] += 1
+            summary["errors"].append(
+                {"file": relative_path, "error": f"ffprobe took longer than {FFPROBE_TIMEOUT_SECONDS} seconds"}
+            )
+        except Exception as error:  # one bad file must never stop the whole scan
+            summary["skipped"] += 1
+            summary["errors"].append({"file": relative_path, "error": safe_text(str(error))})
+
+
+def _scan_one(db: Session, path: Path, relative_path: str, root_fd: int, item: MediaItem | None, summary: dict) -> None:
+    """Add or update one file's catalog entry (ffprobe only if it's new or changed).
+
+    The file is opened once, without following shortcuts, and that same open
+    file is used for the size check and for ffprobe (see open_inside_root).
+    """
+    file_fd = open_inside_root(root_fd, relative_path)
+    try:
+        _scan_open_file(db, path, relative_path, file_fd, item, summary)
+    finally:
+        os.close(file_fd)
+
+
+def _scan_open_file(
+    db: Session, path: Path, relative_path: str, file_fd: int, item: MediaItem | None, summary: dict
+) -> None:
+    info = os.fstat(file_fd)
     now = datetime.now(UTC)
     name = parse_path(relative_path)
     names = {
@@ -354,8 +486,8 @@ def _scan_one(db: Session, path: Path, relative_path: str, item: MediaItem | Non
     sidecars = sidecar_subtitles(path)
     unchanged = (
         item is not None
-        and item.file_size_bytes == stat.st_size
-        and item.file_mtime == stat.st_mtime
+        and item.file_size_bytes == info.st_size
+        and item.file_mtime == info.st_mtime
         and item.audio_tracks is not None  # read by this version of the scanner
     )
     if unchanged:
@@ -375,14 +507,14 @@ def _scan_one(db: Session, path: Path, relative_path: str, item: MediaItem | Non
         if unchanged:
             values["last_scanned_at"] = now
         else:
-            facts = parse_probe(run_ffprobe(path))
+            facts = parse_probe(run_ffprobe(path, file_fd))
             embedded = facts.pop("embedded_subtitles")
             values = {
                 **names,
                 **facts,
                 "subtitle_tracks": subtitle_list(embedded, sidecars),
-                "file_size_bytes": stat.st_size,
-                "file_mtime": stat.st_mtime,
+                "file_size_bytes": info.st_size,
+                "file_mtime": info.st_mtime,
                 "last_scanned_at": now,
             }
         if item is None:
