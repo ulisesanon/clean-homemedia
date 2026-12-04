@@ -599,6 +599,12 @@ def hls_versioned_file(media_id: MediaId, version: str, file_name: str, user: Us
 
 
 def _hls_response(path, file_name: str, immutable: bool) -> FileResponse:
+    # Path safety: `path` is never built from raw user input here. Both callers
+    # get it from streamer.hls_file(), which (1) only accepts file names and
+    # versions matching strict patterns (no slashes, no ".."), and (2) calls
+    # streamer.resolve_inside(), which resolves the final path and rejects
+    # anything outside this video's HLS cache folder. So the FileResponse
+    # below can only serve files inside that folder.
     if immutable:
         # "no-cache" = the browser may keep a copy but must ask the server
         # before reusing it (a quick "304 Not Modified" when unchanged). That
@@ -610,6 +616,7 @@ def _hls_response(path, file_name: str, immutable: bool) -> FileResponse:
         # The current conversion can be replaced, so always check again.
         headers = {"Cache-Control": "no-cache"}
     media_type = "application/vnd.apple.mpegurl" if file_name == "index.m3u8" else "video/mp2t"
+    # Safe: `path` was already validated by streamer.hls_file() (see above).
     return FileResponse(path, media_type=media_type, headers=headers)
 
 
