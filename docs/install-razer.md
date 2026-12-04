@@ -101,9 +101,17 @@ docker compose -f docker-compose.yml -f docker-compose.nvidia.yml up -d --build
 The first start takes a while (it downloads and builds everything). Then:
 
 1. On the Razer, open <http://localhost:3000>.
-2. **Create the first account right away.** It becomes the administrator.
-   Do this before other devices can reach the server: until an account
-   exists, whoever opens the page first creates it.
+2. **Create the first account.** It becomes the administrator. The page asks
+   for a **setup code**: it's printed in the server's log, so only you (with
+   access to the Razer) can create this account. In PowerShell, in the
+   project folder, run:
+
+   ```powershell
+   docker compose logs backend | Select-String "setup code"
+   ```
+
+   Type the 8-letter code into the page. A new code is made each time the
+   backend restarts; once the first account exists, no code is needed.
 3. Under **People**, add everyone else, including kids' profiles (they only
    see titles rated for their age; titles without a rating are hidden from
    them, so set up TMDB for kids' profiles to show anything).

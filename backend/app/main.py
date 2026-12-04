@@ -142,11 +142,24 @@ async def _refresh_livetv_regularly() -> None:
         await asyncio.sleep(livetv.GUIDE_REFRESH_SECONDS)
 
 
+def _announce_setup_code() -> None:
+    """On first start (no accounts yet), print the code needed to create the first one."""
+    with SessionLocal() as db:
+        if auth.has_users(db):
+            return
+    logger.warning(
+        "No accounts yet. To create the first (administrator) account, open the web page "
+        "and enter this setup code: %s  (a new code is made each time the backend starts)",
+        auth.SETUP_CODE,
+    )
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Runs when the backend starts: make sure the database tables exist, then
     keep the library (new files) and the Live TV guide up to date by themselves."""
     init_db()
+    _announce_setup_code()
     library.after_scan(media_requests.mark_available)
     background = [
         asyncio.create_task(_refresh_livetv_regularly()),

@@ -30,6 +30,11 @@ class SetupIn(Credentials):
     display_name: str | None = Field(default=None, max_length=50)
 
 
+class FirstAccountIn(SetupIn):
+    # The code printed in the backend's log on first start (see auth.SETUP_CODE).
+    setup_code: str = Field(default="", max_length=32)
+
+
 class NewUserIn(SetupIn):
     is_admin: bool = False
     is_kid: bool = False
@@ -63,9 +68,14 @@ def auth_status(user: Annotated[CurrentUser | None, Depends(optional_user)], db:
 
 
 @router.post("/api/auth/setup", status_code=201)
-def setup(body: SetupIn, request: Request, response: Response, db: Session = Depends(get_db)) -> dict:
-    """Create the first account (an administrator) and sign in. Only works while there are no accounts."""
-    auth.create_first_admin(db, body.username, body.password, body.display_name)
+def setup(body: FirstAccountIn, request: Request, response: Response, db: Session = Depends(get_db)) -> dict:
+    """Create the first account (an administrator) and sign in.
+
+    Only works while there are no accounts, and needs the setup code from the
+    backend's log (403 if it's wrong), so another device on the network can't
+    claim the server first.
+    """
+    auth.create_first_admin(db, body.username, body.password, body.display_name, body.setup_code, _address(request))
     token, user = auth.login(db, body.username, body.password, _address(request))
     _set_session_cookie(response, token, request)
     return {"user": user.as_dict()}

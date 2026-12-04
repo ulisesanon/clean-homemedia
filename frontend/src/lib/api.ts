@@ -165,8 +165,11 @@ export const subtitleUrl = (id: number, trackId: string) => `${apiUrl()}/api/med
 
 // Sign-in and people.
 export const getAuthStatus = () => call<AuthStatus>("/api/auth/status");
-export const setupFirstAccount = (username: string, password: string, displayName: string) =>
-  call<{ user: User }>("/api/auth/setup", json("POST", { username, password, display_name: displayName }));
+export const setupFirstAccount = (username: string, password: string, displayName: string, setupCode: string) =>
+  call<{ user: User }>(
+    "/api/auth/setup",
+    json("POST", { username, password, display_name: displayName, setup_code: setupCode }),
+  );
 export const signIn = (username: string, password: string) =>
   call<{ user: User }>("/api/auth/login", json("POST", { username, password }));
 export const signOut = () => call<{ signed_out: boolean }>("/api/auth/logout", { method: "POST" });

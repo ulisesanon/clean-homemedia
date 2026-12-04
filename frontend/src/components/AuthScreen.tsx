@@ -13,6 +13,7 @@ export function AuthScreen({ needsSetup, onSignedIn }: Props) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
+  const [setupCode, setSetupCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -22,7 +23,7 @@ export function AuthScreen({ needsSetup, onSignedIn }: Props) {
     setError(null);
     try {
       const { user } = needsSetup
-        ? await setupFirstAccount(username, password, displayName || username)
+        ? await setupFirstAccount(username, password, displayName || username, setupCode)
         : await signIn(username, password);
       onSignedIn(user);
     } catch (err) {
@@ -42,6 +43,25 @@ export function AuthScreen({ needsSetup, onSignedIn }: Props) {
             ? "Welcome! Create the first account. It becomes the administrator, who can add everyone else (including kids' profiles)."
             : "Sign in to watch."}
         </p>
+        {needsSetup && (
+          <>
+            <input
+              className={field}
+              placeholder="Setup code"
+              aria-label="Setup code"
+              autoComplete="off"
+              spellCheck={false}
+              value={setupCode}
+              onChange={(e) => setSetupCode(e.target.value)}
+              required
+            />
+            <p className="text-xs text-white/50">
+              The setup code is in the server&apos;s log, so only whoever runs the server can create the first account.
+              On the server, run <code className="text-white/70">docker compose logs backend</code> and look for
+              &ldquo;setup code&rdquo;.
+            </p>
+          </>
+        )}
         <input className={field} placeholder="Username" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required />
         {needsSetup && (
           <input className={field} placeholder="Your name (shown to others)" value={displayName} onChange={(e) => setDisplayName(e.target.value)} />

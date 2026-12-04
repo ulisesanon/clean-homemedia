@@ -191,8 +191,38 @@ def has_users(db: Session) -> bool:
     return db.scalar(select(func.count()).select_from(User)) > 0
 
 
-def create_first_admin(db: Session, username: str, password: str, display_name: str | None) -> CurrentUser:
-    """Create the very first account (an administrator). Refused once any account exists."""
+# First-start setup code. Until the first account exists, anyone who can
+# reach the server could otherwise create the administrator account, so
+# creating it also needs this code. It's made fresh each time the backend
+# starts and is only printed in the backend's log (see main.py), which only
+# whoever runs the server can read: `docker compose logs backend`.
+SETUP_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I/L mix-ups
+SETUP_CODE = "".join(secrets.choice(SETUP_CODE_ALPHABET) for _ in range(8))
+
+
+def _check_setup_code(code: str, address: str) -> None:
+    key = ("setup code", address)
+    with _failures_lock:
+        if len(_recent_failures(key)) >= MAX_FAILED_LOGINS:
+            raise AuthError(429, "Too many wrong setup codes. Wait 15 minutes and try again.")
+        cleaned = re.sub(r"[\s-]", "", code).upper()
+        if not hmac.compare_digest(cleaned.encode(), SETUP_CODE.encode()):
+            _failures[key] = [*_recent_failures(key), time.monotonic()]
+            raise AuthError(
+                403,
+                "Wrong setup code. Find it in the server's log: run "
+                '"docker compose logs backend" on the server and look for "setup code".',
+            )
+
+
+def create_first_admin(
+    db: Session, username: str, password: str, display_name: str | None, setup_code: str, address: str
+) -> CurrentUser:
+    """Create the very first account (an administrator). Needs the setup code
+    from the backend's log; refused once any account exists."""
+    if has_users(db):
+        raise AuthError(409, "The first account has already been created. Sign in instead.")
+    _check_setup_code(setup_code, address)
     name = normalize_username(username)
     check_new_password(password)
     # An advisory lock makes two simultaneous "first account" requests take

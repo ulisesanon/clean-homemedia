@@ -87,7 +87,7 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **`LIBRARY_WATCH=false`:** turns off file watching (only the timer), e.g. if the system's limit on watched folders is reached with a very large library.
 
 ### Signing In, Profiles and the Kids' Lock
-- **First start:** the page asks you to create the first account (the administrator). Do this before other devices can reach the server; until an account exists, whoever opens the page first creates it.
+- **First start:** the page asks you to create the first account (the administrator), with a **setup code** from the server's log: `docker compose logs backend | grep "setup code"`. Only someone who can read the server's log can create this account. "Wrong setup code": the backend restarted and made a new code, so look in the log again (use the newest one).
 - **Adding people:** the administrator uses **People**. Each person has their own progress, watched marks and hidden videos.
 - **"Too many wrong passwords. Wait 15 minutes":** 10 wrong passwords in 15 minutes for one account from one address pause sign-in for it. (With Docker Desktop all devices may appear as one address, so a wrong-password spree on one device also pauses the others for that account.)
 - **Forgotten password:** an administrator resets it under **People**. If the only administrator forgot theirs, reset it in the database: ask for help with a command, it's a one-liner.

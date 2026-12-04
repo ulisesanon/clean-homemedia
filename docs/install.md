@@ -78,8 +78,15 @@ Terminal keeps showing messages while the server runs. It's ready when you see
    ```
 
 2. Open <http://localhost:3000>. The first time, it asks you to **create the
-   first account**: that's you, the administrator. (Later, add the rest of
-   the household under **People**.)
+   first account**: that's you, the administrator. It also asks for a
+   **setup code**, which only appears in the server's log (so no one else on
+   your network can create this account first). Find it with:
+
+   ```bash
+   docker compose logs backend | grep "setup code"
+   ```
+
+   (Later, add the rest of the household under **People**.)
 3. Your videos appear by themselves: the server notices files in the media
    folder (and checks again every few minutes). There's no Scan button. If
    you added nothing to `test-media`, the page says there are no videos yet.
