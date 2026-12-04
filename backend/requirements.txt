@@ -17,7 +17,9 @@ idna>=3.15
 watchfiles>=1.0
 
 # starlette comes with fastapi, and main.py also imports it directly (the host
-# check and request headers). It is pinned here as a minimum version so the
-# resolver cannot select an older release affected by known security
-# vulnerabilities (fixed in 1.0.1).
-starlette>=1.0.1
+# check, request headers and compression). It is pinned here as a minimum
+# version so the resolver cannot select an older release: 1.0.1 fixed known
+# security vulnerabilities, and 1.4 added compressing big answers in a worker
+# thread (CompressDataAnswers relies on it; older ones compress on the main
+# loop and stall other requests meanwhile).
+starlette>=1.4.1
