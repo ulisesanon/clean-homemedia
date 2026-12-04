@@ -28,3 +28,10 @@ starlette>=1.4.1
 # must not be able to use XML tricks like entity expansion). Imported by
 # livetv.py.
 defusedxml>=0.7.1
+
+# FastAPI (0.165+) needs OpenTelemetry's API, but 1.46.0 changed how
+# get_logger is called and FastAPI 0.165.1 still uses the old way: every
+# request then fails with "TypeError: get_logger() takes 1 positional
+# argument" (seen on a fresh install, 2026-12-04). Remove the upper limit once
+# FastAPI supports 1.46.
+opentelemetry-api>=1.44.0,<1.46
