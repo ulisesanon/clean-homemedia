@@ -879,7 +879,8 @@ async def _send_to_checked(
             return await client.send(request, stream=True)
         except (httpx.ConnectError, httpx.ConnectTimeout) as error:
             last_error = error  # e.g. IPv6 unreachable from the container: try the next address
-    assert last_error is not None  # ips is never empty (see _approved_addresses)
+    if last_error is None:  # no address to try (_approved_addresses never returns an empty list)
+        raise LiveTvError(502, "Couldn't reach the channel's video server.")
     raise last_error
 
 
