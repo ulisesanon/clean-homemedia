@@ -175,6 +175,7 @@ def search(db: Session, user: CurrentUser, query: str) -> dict:
             MediaItem.show_title.ilike(pattern, escape="\\"),
         ),
         ~exists().where(and_(HiddenItem.media_id == MediaItem.id, HiddenItem.user_id == user.id)),
+        MediaItem.missing_since.is_(None),
     )
     allowed = auth.allowed_certifications(user)
     if allowed is not None:
@@ -215,8 +216,12 @@ def _online_entry(db: Session, result: dict) -> dict:
     media_type = result["media_type"]
     title = result.get("title") or result.get("name") or "Untitled"
     year = _year(result.get("release_date") or result.get("first_air_date"))
+    # A video whose file is missing doesn't count as "in the library": it can be requested again.
+    present = MediaItem.missing_since.is_(None)
     in_library = db.scalar(
-        select(MediaItem.id).where(MediaItem.tmdb_id == result["id"], MediaItem.tmdb_type == media_type).limit(1)
+        select(MediaItem.id)
+        .where(MediaItem.tmdb_id == result["id"], MediaItem.tmdb_type == media_type, present)
+        .limit(1)
     )
     if in_library is None and media_type == "movie":
         # Not matched to TMDB yet (no details fetched): compare title and year.
@@ -224,6 +229,7 @@ def _online_entry(db: Session, result: dict) -> dict:
             select(MediaItem.id)
             .where(
                 MediaItem.tmdb_id.is_(None),
+                present,
                 func.lower(MediaItem.title) == title.lower(),
                 or_(MediaItem.year.is_(None), MediaItem.year == year),
             )
@@ -280,7 +286,10 @@ def request_title(db: Session, user: CurrentUser, tmdb_id: int, media_type: str)
     )
     if existing and existing.status in ("sent", "available"):
         return _request_dict(existing)
-    if db.scalar(select(MediaItem.id).where(MediaItem.tmdb_id == tmdb_id, MediaItem.tmdb_type == media_type).limit(1)):
+    in_library = select(MediaItem.id).where(
+        MediaItem.tmdb_id == tmdb_id, MediaItem.tmdb_type == media_type, MediaItem.missing_since.is_(None)
+    )
+    if db.scalar(in_library.limit(1)):
         raise RequestError(409, "That's already in the library.")
     try:
         with metadata.Tmdb() as tmdb:
@@ -312,7 +321,11 @@ def mark_available(_summary: dict | None = None) -> None:
 
     with SessionLocal() as db:
         arrived = exists().where(
-            and_(MediaItem.tmdb_id == MediaRequest.tmdb_id, MediaItem.tmdb_type == MediaRequest.media_type)
+            and_(
+                MediaItem.tmdb_id == MediaRequest.tmdb_id,
+                MediaItem.tmdb_type == MediaRequest.media_type,
+                MediaItem.missing_since.is_(None),
+            )
         )
         db.execute(
             update(MediaRequest)

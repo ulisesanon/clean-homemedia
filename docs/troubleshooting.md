@@ -66,8 +66,8 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **What to Do:** Run `docker compose restart backend`. If `backend/requirements.txt` or `backend/Dockerfile` changed, rebuild instead: `docker compose up --build`.
 
 ### New Frontend Packages Missing (`Module not found`)
-- **Issue:** The frontend only runs `npm install` the first time (when `node_modules/.bin` is missing), so packages added to `frontend/package.json` later aren't installed automatically.
-- **What to Do:** Run `docker compose run --rm frontend npm install`, then `docker compose restart frontend`.
+- **Issue:** Packages are kept in a Docker volume, so they survive restarts. The frontend runs `npm install` when it starts if `frontend/package.json` or `frontend/package-lock.json` changed since the last install (for example after merging a package update), so a restart should be enough.
+- **What to Do:** Run `docker compose restart frontend`. If it still says `Module not found`, run `docker compose run --rm frontend npm install`, then `docker compose restart frontend`.
 
 ### Next.js Writes `frontend/AGENTS.md`
 - **Issue:** Next.js 16 creates `frontend/AGENTS.md` (notes for AI coding tools) every time `next dev` runs.

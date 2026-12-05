@@ -79,6 +79,8 @@ def visible_media_query(user, include_hidden: bool = False):
         select(MediaItem, WatchProgress, HiddenItem.media_id)
         .outerjoin(WatchProgress, and_(WatchProgress.media_id == MediaItem.id, WatchProgress.user_id == user.id))
         .outerjoin(HiddenItem, and_(HiddenItem.media_id == MediaItem.id, HiddenItem.user_id == user.id))
+        # Videos whose file has gone missing are hidden (kept for a while; see indexer.remove_missing_files).
+        .where(MediaItem.missing_since.is_(None))
         .order_by(func.lower(func.coalesce(MediaItem.metadata_title, MediaItem.title)), MediaItem.id)
     )
     allowed = auth.allowed_certifications(user)

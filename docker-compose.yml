@@ -134,8 +134,8 @@ services:
       sh -c "if [ ! -f package.json ]; then
         echo 'Missing frontend/package.json — scaffold Next.js first';
         sleep infinity;
-      fi && if [ ! -d node_modules/.bin ]; then
-        npm install;
+      fi && wanted=$$(cat package.json package-lock.json | sha256sum | cut -c1-64) && if [ ! -d node_modules/.bin ] || [ $$wanted != $$(cat node_modules/.installed-from 2>/dev/null || echo none) ]; then
+        echo none > node_modules/.installed-from; npm install && echo $$wanted > node_modules/.installed-from;
       fi && if [ "$${FRONTEND_MODE}" = production ]; then
         npm run build && exec npm start -- -H 0.0.0.0;
       else

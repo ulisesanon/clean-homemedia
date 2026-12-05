@@ -131,6 +131,7 @@ def _add_missing_columns() -> None:
                 "trailer_key VARCHAR(64)",
                 "metadata_status VARCHAR(16)",
                 "metadata_checked_at TIMESTAMPTZ",
+                "missing_since TIMESTAMPTZ",
             )
         ),
         "CREATE INDEX IF NOT EXISTS ix_media_items_added_at ON media_items (added_at)",

@@ -76,6 +76,11 @@ class MediaItem(Base):
     file_mtime: Mapped[float | None]
     # When the file first appeared in the library ("Recently added").
     added_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    # When the scanner last noticed the file was gone (None = it's there).
+    # Missing videos are hidden but kept, with everyone's progress, for
+    # indexer.MISSING_KEEP_DAYS, so an unplugged drive or a file that's being
+    # replaced loses nothing; see indexer.remove_missing_files.
+    missing_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     # Worked out from the file name and folders (see naming.py):
     # "movie" or "episode", and for episodes the show, season and episode.
