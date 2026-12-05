@@ -57,7 +57,7 @@ export function PeopleView({ me }: { me: User }) {
           <li key={u.id} data-testid="user-row" className="flex flex-wrap items-center gap-3 rounded-2xl bg-surface p-3 ring-1 ring-white/10">
             <span className="min-w-40 flex-1">
               <span className="block font-semibold text-white">{u.display_name}</span>
-              <span className="block text-xs text-white/50">
+              <span className="block text-xs text-white/60">
                 @{u.username} · {u.is_admin ? "Administrator" : u.is_kid ? "Kid" : "Adult"}
               </span>
             </span>
@@ -121,9 +121,9 @@ export function PeopleView({ me }: { me: User }) {
 
       <form onSubmit={submit} className="grid gap-3 rounded-2xl bg-surface p-4 ring-1 ring-white/10 sm:grid-cols-2" aria-label="Add a person">
         <h3 className="font-semibold text-white sm:col-span-2">Add a person</h3>
-        <input className={field} placeholder="Username" required value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
-        <input className={field} placeholder="Name shown to others" value={form.display_name} onChange={(e) => setForm({ ...form, display_name: e.target.value })} />
-        <input className={field} type="password" placeholder="Password (8+ characters)" required minLength={8} autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+        <input className={field} aria-label="Username" placeholder="Username" required value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
+        <input className={field} aria-label="Name shown to others" placeholder="Name shown to others" value={form.display_name} onChange={(e) => setForm({ ...form, display_name: e.target.value })} />
+        <input className={field} type="password" aria-label="Password (8+ characters)" placeholder="Password (8+ characters)" required minLength={8} autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
         <div className="flex flex-wrap items-center gap-4 text-sm text-white/70">
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={form.is_kid} onChange={(e) => setForm({ ...form, is_kid: e.target.checked, is_admin: false })} /> Kid&apos;s profile
@@ -135,7 +135,7 @@ export function PeopleView({ me }: { me: User }) {
           )}
         </div>
         {form.is_kid && (
-          <select className={field} value={form.max_rating_level} onChange={(e) => setForm({ ...form, max_rating_level: Number(e.target.value) })}>
+          <select className={field} aria-label="Allowed ratings" value={form.max_rating_level} onChange={(e) => setForm({ ...form, max_rating_level: Number(e.target.value) })}>
             {[1, 2, 3].map((level) => (
               <option key={level} value={level}>
                 {KID_LEVELS[level]}
@@ -143,7 +143,7 @@ export function PeopleView({ me }: { me: User }) {
             ))}
           </select>
         )}
-        <p className="text-xs text-white/40 sm:col-span-2">
+        <p className="text-xs text-white/60 sm:col-span-2">
           Kids only see titles with a known age rating at or below their level (ratings come from TMDB), can&apos;t use Live TV and can&apos;t request titles.
         </p>
         <button type="submit" className="flex items-center justify-center gap-2 rounded-full bg-white py-2 font-semibold text-black sm:col-span-2">

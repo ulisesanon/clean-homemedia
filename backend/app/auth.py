@@ -328,9 +328,16 @@ def update_user(db: Session, actor: CurrentUser, user_id: int, changes: dict) ->
     return _snapshot(user)
 
 
-def change_own_password(db: Session, user: CurrentUser, current_password: str, new_password: str) -> CurrentUser:
+def change_own_password(
+    db: Session, user: CurrentUser, current_password: str, new_password: str
+) -> tuple[CurrentUser, str, str]:
     """Change your own password; needs the current one, so a browser someone
-    left signed in can't be used to take the account over."""
+    left signed in can't be used to take the account over. Kids can't (an
+    adult manages their password). Every other browser is signed out; this
+    one gets a fresh sign-in and known-device token: (person, session token,
+    device token)."""
+    if user.is_kid:
+        raise AuthError(403, "Ask an adult to change your password.")
     check_new_password(new_password)
     key = ("current password", str(user.id))
     with _failures_lock:
@@ -345,7 +352,11 @@ def change_own_password(db: Session, user: CurrentUser, current_password: str, n
         raise AuthError(403, "Your current password isn't right.")
     with _failures_lock:
         _failures.pop(key, None)
-    return update_user(db, user, user.id, {"password": new_password})
+    changed = update_user(db, user, user.id, {"password": new_password})  # signs everyone out
+    token, device_token = _start_session(db, user.id, None)
+    db.commit()
+    assert device_token is not None  # always new: the password change forgot every device
+    return changed, token, device_token
 
 
 def delete_user(db: Session, actor: CurrentUser, user_id: int) -> None:
@@ -436,10 +447,17 @@ def login(
         raise AuthError(401, "Wrong username or password.")
     with _failures_lock:
         _failures.pop(key, None)
+    token, new_device_token = _start_session(db, user.id, device)
+    db.commit()
+    return token, _snapshot(user), new_device_token
+
+
+def _start_session(db: Session, user_id: int, device: KnownDevice | None) -> tuple[str, str | None]:
+    """Add a sign-in (and a known-device entry, unless renewing `device`); the caller commits."""
     token = secrets.token_urlsafe(32)
     now = datetime.now(UTC)
     db.add(
-        UserSession(token_hash=_token_hash(token), user_id=user.id, created_at=now, expires_at=now + SESSION_LIFETIME)
+        UserSession(token_hash=_token_hash(token), user_id=user_id, created_at=now, expires_at=now + SESSION_LIFETIME)
     )
     new_device_token = None
     if device:
@@ -449,7 +467,7 @@ def login(
         db.add(
             KnownDevice(
                 token_hash=_token_hash(new_device_token),
-                user_id=user.id,
+                user_id=user_id,
                 created_at=now,
                 expires_at=now + DEVICE_LIFETIME,
             )
@@ -457,8 +475,7 @@ def login(
     # Tidy up: sign-ins and known devices that have expired.
     db.execute(delete(UserSession).where(UserSession.expires_at < now))
     db.execute(delete(KnownDevice).where(KnownDevice.expires_at < now))
-    db.commit()
-    return token, _snapshot(user), new_device_token
+    return token, new_device_token
 
 
 def user_for_token(db: Session, token: str | None) -> CurrentUser | None:

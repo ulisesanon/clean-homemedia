@@ -78,18 +78,22 @@ def _sign_in(db: Session, username: str, password: str, request: Request, respon
     token, user, device_token = auth.login(db, username, password, _device_tokens(request))
     _set_session_cookie(response, token, request)
     if device_token:
-        # Newest last; the oldest is forgotten past MAX_DEVICE_TOKENS accounts.
-        tokens = [*_device_tokens(request), device_token][-auth.MAX_DEVICE_TOKENS :]
-        response.set_cookie(
-            auth.DEVICE_COOKIE,
-            ".".join(tokens),
-            max_age=int(auth.DEVICE_LIFETIME.total_seconds()),
-            httponly=True,
-            samesite="lax",
-            secure=COOKIE_SECURE or request.url.scheme == "https",
-            path="/api/auth",  # only sign-in needs it
-        )
+        _remember_device(response, request, _device_tokens(request), device_token)
     return {"user": user.as_dict()}
+
+
+def _remember_device(response: Response, request: Request, kept: list[str], device_token: str) -> None:
+    # Newest last; the oldest is forgotten past MAX_DEVICE_TOKENS accounts.
+    tokens = [*kept, device_token][-auth.MAX_DEVICE_TOKENS :]
+    response.set_cookie(
+        auth.DEVICE_COOKIE,
+        ".".join(tokens),
+        max_age=int(auth.DEVICE_LIFETIME.total_seconds()),
+        httponly=True,
+        samesite="lax",
+        secure=COOKIE_SECURE or request.url.scheme == "https",
+        path="/api/auth",  # only sign-in needs it
+    )
 
 
 @router.get("/api/auth/status")
@@ -150,13 +154,19 @@ def remove_user(user_id: UserId, admin: Admin, db: Session = Depends(get_db)) ->
 
 
 @router.post("/api/auth/password")
-def change_own_password(body: OwnChangesIn, user: User, db: Session = Depends(get_db)) -> dict:
-    """Anyone can change their own display name, and their own password if
-    they give the current one (403 if it's wrong)."""
+def change_own_password(
+    body: OwnChangesIn, user: User, request: Request, response: Response, db: Session = Depends(get_db)
+) -> dict:
+    """Anyone can change their own display name, and adults their own password
+    if they give the current one (403 if it's wrong). A new password signs out
+    every other browser; this one stays signed in."""
     if body.password:
         if not body.current_password:
             raise auth.AuthError(422, "Enter your current password to choose a new one.")
-        user = auth.change_own_password(db, user, body.current_password, body.password)
+        user, token, device_token = auth.change_own_password(db, user, body.current_password, body.password)
+        _set_session_cookie(response, token, request)
+        # The old known-device tokens for this account no longer count; others are kept.
+        _remember_device(response, request, _device_tokens(request), device_token)
     if body.display_name is not None:
         user = auth.update_user(db, user, user.id, {"display_name": body.display_name})
     return user.as_dict()

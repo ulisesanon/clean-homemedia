@@ -34,9 +34,37 @@ def test_own_password_change_needs_the_current_password(admin):
         "/api/auth/password", json={"current_password": PASSWORD, "password": "a brand new pass"}, headers=ORIGIN
     )
     assert right.status_code == 200, right.text
-    assert admin.get("/api/auth/status").json()["user"] is None  # signed out everywhere
     assert _login(admin, PASSWORD).status_code == 401
     assert _login(admin, "a brand new pass").status_code == 200
+
+
+def test_a_password_change_keeps_this_browser_signed_in_and_signs_out_others(admin):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    other = TestClient(app, base_url="http://localhost")
+    assert _login(other, PASSWORD).status_code == 200
+    answer = admin.post(
+        "/api/auth/password", json={"current_password": PASSWORD, "password": "a brand new pass"}, headers=ORIGIN
+    )
+    assert answer.status_code == 200
+    assert admin.get("/api/auth/status").json()["user"]["username"] == "ulises"
+    assert other.get("/api/auth/status").json()["user"] is None
+
+
+def test_kids_cannot_change_their_own_password(admin):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    body = {"username": "kid", "password": "kid password 1", "is_kid": True, "max_rating_level": 2}
+    assert admin.post("/api/users", json=body, headers=ORIGIN).status_code == 201
+    kid = TestClient(app, base_url="http://localhost")
+    assert _login(kid, "kid password 1", "kid").status_code == 200
+    change = {"current_password": "kid password 1", "password": "kid password 2"}
+    assert kid.post("/api/auth/password", json=change, headers=ORIGIN).status_code == 403
+    assert _login(kid, "kid password 1", "kid").status_code == 200  # unchanged
 
 
 def test_a_wrong_current_password_changes_nothing_else(admin):
@@ -113,11 +141,20 @@ def test_one_browser_remembers_several_accounts(admin):
     assert len(admin.cookies.get(auth.DEVICE_COOKIE).split(".")) == 2
 
 
-def test_a_password_change_forgets_known_devices(admin):
+def test_a_password_change_forgets_other_known_devices(admin):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    # Another browser that had signed in before (it holds a copy of the old cookie).
+    old_browser = TestClient(app, base_url="http://localhost")
+    old_browser.cookies.set(auth.DEVICE_COOKIE, admin.cookies.get(auth.DEVICE_COOKIE), path="/api/auth")
     admin.post(
         "/api/auth/password", json={"current_password": PASSWORD, "password": "a brand new pass"}, headers=ORIGIN
     )
-    # The old cookie no longer counts: the account-wide limit applies to this browser.
+    # Its cookie no longer counts: the account-wide limit applies to it...
     for _ in range(auth.MAX_FAILED_LOGINS):
-        assert _login(admin, "guess").status_code == 401
-    assert _login(admin, "a brand new pass").status_code == 429
+        assert _login(old_browser, "guess").status_code == 401
+    assert _login(old_browser, "a brand new pass").status_code == 429
+    # ...while the browser that changed the password got a fresh one.
+    assert _login(admin, "a brand new pass").status_code == 200
