@@ -87,7 +87,14 @@ def test_device_errors_are_recognised(stderr):
 
 @pytest.mark.parametrize(
     "stderr",
-    [BAD_FILE, "Conversion failed!", "[h264_nvenc @ 0x1] 10 bit encode not supported"],
+    [
+        BAD_FILE,
+        "Conversion failed!",
+        "[h264_nvenc @ 0x1] 10 bit encode not supported",
+        # The card is fine; this file is too big for it.
+        "[h264_nvenc @ 0x1] Width 8192 exceeds 4096\n[h264_nvenc @ 0x1] No capable devices found",
+        "[h264_nvenc @ 0x1] 10 bit encode not supported\n[h264_nvenc @ 0x1] No capable devices found",
+    ],
 )
 def test_file_errors_are_not_device_errors(stderr):
     assert not streamer._is_device_error(stderr)

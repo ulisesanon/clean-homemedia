@@ -366,9 +366,17 @@ _DEVICE_ERROR_PHRASES = (
 )
 
 
+# FFmpeg's NVENC also says "No capable devices found" when the card works but
+# can't do this one file (too big, 10-bit, 4:4:4...); it first names the reason
+# with one of these. Those are file problems, not a broken card (CodeRabbit).
+_FILE_LIMIT_PHRASES = (" exceeds ", "not supported")
+
+
 def _is_device_error(stderr: str) -> bool:
     """True when FFmpeg's output says the graphics card or its driver is unusable."""
     text = stderr.lower()
+    if "no capable devices found" in text and any(phrase in text for phrase in _FILE_LIMIT_PHRASES):
+        return False
     return any(phrase in text for phrase in _DEVICE_ERROR_PHRASES)
 
 

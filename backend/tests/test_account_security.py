@@ -218,3 +218,44 @@ def test_a_password_change_waits_for_a_reset_in_progress_and_checks_the_new_pass
     change.join(10)
     assert answers[0].status_code == 403  # the old password no longer counts
     assert _login(admin, "reset by admin").status_code == 200
+
+
+def test_a_sign_in_that_checked_the_old_password_is_refused_after_a_change(admin, monkeypatch):
+    """A sign-in whose password check finished just before a change was saved
+    must not leave a session or known device behind."""
+    from fastapi.testclient import TestClient
+
+    from app.db import SessionLocal
+    from app.main import app
+
+    real_verify = auth.verify_password
+
+    def verify_then_change(password, stored):
+        ok = real_verify(password, stored)
+        # The owner changes the password right after this check.
+        other = SessionLocal()
+        row = auth._locked_user(other, 1)  # ulises, the first account
+        row.password_hash = auth.hash_password("changed meanwhile")
+        other.commit()
+        other.close()
+        return ok
+
+    stranger = TestClient(app, base_url="http://localhost")
+    monkeypatch.setattr(auth, "verify_password", verify_then_change)
+    assert _login(stranger, PASSWORD).status_code == 401
+    monkeypatch.setattr(auth, "verify_password", real_verify)
+    assert stranger.cookies.get(auth.DEVICE_COOKIE) is None
+
+
+def test_someone_made_a_kid_meanwhile_cannot_change_their_password(admin):
+    """The kid check uses the account as it is when the change is saved."""
+    from app.db import SessionLocal
+    from app.models import User
+
+    db = SessionLocal()
+    db.get(User, 1).is_kid = True  # ulises (id 1); the signed-in snapshot still says adult
+    db.commit()
+    db.close()
+    body = {"current_password": PASSWORD, "password": "a brand new pass"}
+    answer = admin.post("/api/auth/password", json=body, headers=ORIGIN)
+    assert answer.status_code == 403

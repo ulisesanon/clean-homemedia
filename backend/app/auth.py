@@ -300,8 +300,14 @@ def list_users(db: Session) -> list[dict]:
 
 def _locked_user(db: Session, user_id: int) -> User | None:
     """The account's row, locked until commit and freshly read (not a cached
-    copy), so password changes and resets for one account take turns."""
-    return db.scalar(select(User).where(User.id == user_id).with_for_update().execution_options(populate_existing=True))
+    copy), so password changes and resets for one account take turns.
+
+    FOR NO KEY UPDATE (key_share): it still makes changes take turns, but
+    doesn't block the key check of a sign-in being saved for this account
+    at the same moment, which could otherwise deadlock (CodeRabbit)."""
+    return db.scalar(
+        select(User).where(User.id == user_id).with_for_update(key_share=True).execution_options(populate_existing=True)
+    )
 
 
 def update_user(db: Session, actor: CurrentUser, user_id: int, changes: dict) -> CurrentUser:
@@ -356,6 +362,9 @@ def change_own_password(
     row = _locked_user(db, user.id)
     if row is None:
         raise AuthError(404, "No such account.")
+    if row.is_kid:  # made a kid since this request started
+        db.rollback()
+        raise AuthError(403, "Ask an adult to change your password.")
     # Checked against the password as it is now, after any change that got here first.
     if not verify_password(current_password[:PASSWORD_MAX_LENGTH], row.password_hash):
         db.rollback()  # release the lock
@@ -486,6 +495,19 @@ def login(
         raise AuthError(401, "Wrong username or password.")
     with _failures_lock:
         _failures.pop(key, None)
+    # The password may have been changed while it was being checked. Read it
+    # again under a shared lock (which waits for a change being saved): if it
+    # differs, this sign-in used the old password and must not leave a
+    # session or known device behind (CodeRabbit).
+    current_hash = db.scalar(
+        select(User.password_hash)
+        .where(User.id == user.id)
+        .with_for_update(read=True)
+        .execution_options(populate_existing=True)
+    )
+    if current_hash != user.password_hash:
+        db.rollback()
+        raise AuthError(401, "Wrong username or password.")
     token, new_device_token = _start_session(db, user.id, device)
     db.commit()
     return token, _snapshot(user), new_device_token
