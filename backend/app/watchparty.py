@@ -571,18 +571,23 @@ async def handle_websocket(
     await websocket.accept()
     # Choosing the member and joining the hub happen in one turn (see
     # RoomHub.membership), so no clean-up can delete the member in between.
+    refused: WatchPartyError | None = None
     async with hub.membership(code or ""):
         try:
             member = await run_db(join_room, code, display_name, member_id, hub.connected_member_ids(code))
         except WatchPartyError as error:
-            # Accept-then-close, so the client gets a readable reason and a clear
-            # close code instead of an anonymous refused connection.
-            with contextlib.suppress(Exception):
-                await websocket.send_json({"type": "error", "detail": error.message})
-                await websocket.close(code=CLOSE_ROOM_NOT_FOUND, reason=error.message)
-            return
-        connection = Connection(websocket, member["id"], member["display_name"], (client_id or "")[:64] or None)
-        hub.join(code, connection)
+            refused = error
+        else:
+            connection = Connection(websocket, member["id"], member["display_name"], (client_id or "")[:64] or None)
+            hub.join(code, connection)
+    if refused is not None:
+        # Accept-then-close, so the client gets a readable reason and a clear
+        # close code instead of an anonymous refused connection. (Outside the
+        # lock: a slow client mustn't hold up others joining or leaving.)
+        with contextlib.suppress(Exception):
+            await websocket.send_json({"type": "error", "detail": refused.message})
+            await websocket.close(code=CLOSE_ROOM_NOT_FOUND, reason=refused.message)
+        return
     logger.info("Watch party %s: %s joined (%d connected)", code, member["display_name"], hub.connection_count(code))
     try:
         # The snapshot must be the first thing this viewer receives. Holding

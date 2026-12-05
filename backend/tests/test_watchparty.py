@@ -1,7 +1,6 @@
 """Watch Party rooms (watchparty.py): state changes, members and the live connection."""
 
 import threading
-import time
 
 import anyio
 import pytest
@@ -208,14 +207,28 @@ def test_a_quick_reconnect_with_the_same_member_id_keeps_the_viewer_listed(admin
     """
     code = _new_room(admin, add_video())["room"]["room_code"]
     cleanup_started = threading.Event()
-    real_leave_room = watchparty.leave_room
+    cleanup_done = threading.Event()
+    reconnect_chose_member = threading.Event()
+    real_leave_room, real_join_room = watchparty.leave_room, watchparty.join_room
 
     def slow_leave_room(db, member_id):
         cleanup_started.set()
-        time.sleep(0.5)
+        # Without the fix the reconnect picks its member now, while this
+        # delete is pending: wait for that, so the delete comes after it. With
+        # the fix the reconnect waits for this clean-up, so this times out.
+        reconnect_chose_member.wait(1)
         real_leave_room(db, member_id)
+        cleanup_done.set()
+
+    def watched_join_room(*args):
+        try:
+            return real_join_room(*args)
+        finally:
+            if cleanup_started.is_set():
+                reconnect_chose_member.set()
 
     monkeypatch.setattr(watchparty, "leave_room", slow_leave_room)
+    monkeypatch.setattr(watchparty, "join_room", watched_join_room)
 
     async def scenario() -> tuple[int, list[int]]:
         old, new = _FakeSocket(), _FakeSocket()
@@ -231,7 +244,9 @@ def test_a_quick_reconnect_with_the_same_member_id_keeps_the_viewer_listed(admin
             tasks.start_soon(watchparty.handle_websocket, new, code, "Host", member_id, "tab")
             await new.snapshot.wait()
             me = new.sent[0]["you"]["id"]
-            await anyio.sleep(0.8)  # the old clean-up (0.5 s) has finished by now
+            with anyio.fail_after(5):
+                while not cleanup_done.is_set():
+                    await anyio.sleep(0.01)
             state = await watchparty.run_db(watchparty.get_room_state, code, watchparty.hub.connected_member_ids(code))
             await new.disconnect()
         return me, [m["id"] for m in state["members"]]
