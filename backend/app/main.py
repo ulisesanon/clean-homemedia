@@ -537,6 +537,12 @@ def stream_direct(
     """
     viewable_item(db, user, media_id)
     _item, path = streamer.get_media_file(db, media_id)
+    # Hand the database connection back before the video starts. FastAPI only
+    # closes this request's session once the whole response has been sent,
+    # which for a film is when it ends: 15 viewers (the pool's size) then
+    # froze every other request (measured: the library list failed after a
+    # 30 s wait). Nothing below needs the database.
+    db.close()
     file_size = path.stat().st_size
     headers = {
         "Accept-Ranges": "bytes",
