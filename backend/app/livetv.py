@@ -40,13 +40,13 @@ import io
 import ipaddress
 import logging
 import os
+import pyexpat
 import re
 import secrets
 import socket
 import threading
 import time
 import xml.etree.ElementTree as ET
-import defusedxml.ElementTree as DefusedET  # hardened XML parsing for untrusted input
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -54,8 +54,8 @@ from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
 import anyio
+import defusedxml.ElementTree as DefusedET  # hardened XML parsing for untrusted input
 import httpx
-import pyexpat
 from sqlalchemy import delete, func, insert, select
 from sqlalchemy.orm import Session
 

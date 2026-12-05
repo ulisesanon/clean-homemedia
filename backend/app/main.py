@@ -621,8 +621,9 @@ def hls_versioned_file(media_id: MediaId, version: str, file_name: str, user: Us
     """A playlist or segment of one specific conversion (version).
 
     A version's files never change once it's finished, so browsers may keep
-    them (while it's still converting, its playlist grows). Only names like "index.m3u8"/"seg_000.ts" and 16-hex-character
-    versions are accepted (see streamer.hls_file).
+    them (while it's still converting, its playlist grows). Only names like
+    "index.m3u8"/"seg_000.ts" and 16-hex-character versions are accepted (see
+    streamer.hls_file).
     """
     check_viewable(user, media_id)
     return _hls_response(streamer.hls_file(media_id, file_name, version), file_name, immutable=True)
