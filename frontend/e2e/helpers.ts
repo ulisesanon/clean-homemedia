@@ -117,6 +117,15 @@ export const play = (video: Locator) =>
     await playing;
   });
 
-export const pause = (video: Locator) => video.evaluate((v: HTMLVideoElement) => v.pause());
+/** Pause and wait for the "pause" event (it fires later, and the player saves on it). */
+export const pause = (video: Locator) =>
+  video.evaluate(
+    (v: HTMLVideoElement) =>
+      new Promise<void>((resolve) => {
+        if (v.paused) return resolve();
+        v.addEventListener("pause", () => resolve(), { once: true });
+        v.pause();
+      }),
+  );
 export const currentTime = (video: Locator) => video.evaluate((v: HTMLVideoElement) => v.currentTime);
 export const isPaused = (video: Locator) => video.evaluate((v: HTMLVideoElement) => v.paused);
