@@ -161,7 +161,7 @@ instead of at the next timed check.
 ## 7. Everyday use
 
 - **Stop:** `docker compose down`. **Start again:** the command from step 4.
-- **Update:** `git pull`, then the command from step 4.
+- **Update:** `git pull`, then the command from step 4 with `--force-recreate` added at the end (so the web page restarts and picks up new parts).
 - **Keep it awake:** in Windows power settings, set "When plugged in, put my
   device to sleep" to **Never**, or the server goes away when the Razer sleeps.
 - **Check the graphics card is used:** after converting something, the status
