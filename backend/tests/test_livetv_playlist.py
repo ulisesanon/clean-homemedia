@@ -174,3 +174,35 @@ def test_removing_the_playlist_turns_live_tv_off(admin):
     listed = admin.get("/api/livetv/channels").json()
     assert listed == {"m3u_configured": False, "xmltv_configured": False, "channels": []}
     assert admin.get("/api/livetv/playlist").json()["origin"] == "none"
+
+
+def test_a_removed_page_playlist_never_gets_the_local_file_exemption(admin, monkeypatch, tmp_path):
+    # .env names a local file that can't be read, so removing the page
+    # playlist leaves its channels in place (found by a CodeRabbit review).
+    monkeypatch.setattr(livetv, "ALLOWED_LOCAL_DIRS", [tmp_path])
+    monkeypatch.setattr(livetv, "LIVE_TV_M3U_URL", str(tmp_path / "missing.m3u"))
+    assert upload(admin, PLAYLIST).status_code == 200
+    summary = admin.delete("/api/livetv/playlist", headers=ORIGIN).json()
+    assert summary["status"] == "partial", summary
+    channels = admin.get("/api/livetv/channels").json()["channels"]
+    cartoons = next(c for c in channels if c["name"] == "Cartoons")
+    answer = admin.get(f"/api/livetv/stream/{cartoons['id']}")
+    assert answer.status_code == 403
+    assert "private network" in answer.json()["detail"]
+
+
+def test_only_channels_from_your_own_file_are_marked_local(admin, monkeypatch, tmp_path):
+    from sqlalchemy import select
+
+    from app.db import SessionLocal
+    from app.models import LiveChannel
+
+    (tmp_path / "mine.m3u").write_bytes(PLAYLIST)
+    monkeypatch.setattr(livetv, "ALLOWED_LOCAL_DIRS", [tmp_path])
+    monkeypatch.setattr(livetv, "LIVE_TV_M3U_URL", str(tmp_path / "mine.m3u"))
+    assert admin.post("/api/livetv/refresh", headers=ORIGIN).json()["status"] == "ok"
+    with SessionLocal() as db:
+        assert all(db.scalars(select(LiveChannel.from_local_file)))
+    assert upload(admin, PLAYLIST).status_code == 200  # same channels, now from the page
+    with SessionLocal() as db:
+        assert not any(db.scalars(select(LiveChannel.from_local_file)))

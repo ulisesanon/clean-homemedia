@@ -232,7 +232,7 @@ async def _download_checked(location: str) -> bytes:
     client = httpx.AsyncClient(timeout=TIMEOUTS, follow_redirects=False)
     try:
         with anyio.fail_after(FEED_DEADLINE_SECONDS):
-            response, _final = await _send_relayed(client, location, {}, None)
+            response, _final = await _send_relayed(client, location, {}, None, refuse_downgrade=True)
             try:
                 if response.status_code >= 400:
                     raise FeedError(f"{shown}: the server answered HTTP {response.status_code}")
@@ -641,7 +641,7 @@ def _refresh(db: Session, parsed: tuple[list[ParsedChannel], list[str]] | None =
             channels, m3u_warnings = parsed if parsed is not None else parse_m3u(_read_playlist(db, source))
             warnings += [f"playlist: {w}" for w in m3u_warnings]
             if channels:
-                _save_channels(db, channels)
+                _save_channels(db, channels, from_local_file=source_is_local(source))
             else:
                 errors.append("playlist: no channels found, so the channel list was left as it was")
         except FeedError as error:
@@ -682,7 +682,7 @@ def _channel_keys(channels: list[ParsedChannel]) -> list[str]:
     return keys
 
 
-def _save_channels(db: Session, channels: list[ParsedChannel]) -> None:
+def _save_channels(db: Session, channels: list[ParsedChannel], from_local_file: bool) -> None:
     """Update channels already saved, add new ones, remove ones no longer in the playlist.
 
     Existing rows are updated in place (not "insert or update"), so a channel
@@ -703,6 +703,7 @@ def _save_channels(db: Session, channels: list[ParsedChannel]) -> None:
         row.logo_url = channel.logo_url
         row.stream_url = channel.stream_url
         row.channel_number = channel.channel_number
+        row.from_local_file = from_local_file
         row.updated_at = now
     # Channels that left the playlist go (the database deletes their guide
     # entries with them: ondelete="CASCADE" in models.py).
@@ -923,21 +924,21 @@ class OpenStream:
 LIVE_TV_TRUSTED_HOSTS = {h.strip().lower() for h in os.environ.get("LIVE_TV_TRUSTED_HOSTS", "").split(",") if h.strip()}
 
 
-def playlist_is_local(db: Session) -> bool:
+def source_is_local(source: PlaylistSource) -> bool:
     """True when the channel list is your own file on the server (LIVE_TV_M3U_URL set to a path or file://).
 
     A playlist added on the Live TV page (link or upload) never counts: anyone
     with an administrator sign-in could add one, so its channels get the full
-    private-network check.
+    private-network check. Recorded on each channel when it's saved
+    (LiveChannel.from_local_file).
     """
-    source = playlist_source(db)
     return source.origin == "env" and urlsplit(source.location).scheme.lower() in ("", "file")
 
 
-def trusted_channel_host(stream_url: str, playlist_local: bool) -> str | None:
+def trusted_channel_host(channel: LiveChannel) -> str | None:
     """The channel's host if you chose it yourself (see above), else None (fully checked)."""
-    host = (urlsplit(stream_url).hostname or "").lower()
-    return host if host and playlist_local else None
+    host = (urlsplit(channel.stream_url).hostname or "").lower()
+    return host if host and channel.from_local_file else None
 
 
 RELAY_TOKEN_SECONDS = 10 * 60
@@ -1025,18 +1026,30 @@ async def _approved_addresses(host: str, port: int) -> list[str]:
 
 
 async def _send_relayed(
-    client: httpx.AsyncClient, address: str, headers: dict, channel_host: str | None
+    client: httpx.AsyncClient,
+    address: str,
+    headers: dict,
+    channel_host: str | None,
+    refuse_downgrade: bool = False,
 ) -> tuple[httpx.Response, str]:
     """Fetch an address from a provider's playlist, checking every hop (redirects too).
 
     Returns the response and the final address (by name, for resolving the
     playlist's relative addresses). The channel's own host, which you
-    configured, is connected to normally.
+    configured, is connected to normally. refuse_downgrade: an https address
+    may not redirect to plain http (used for playlist links added on the
+    page, whose ?query usually carries the IPTV login).
     """
+    previous_scheme = ""
     for _hop in range(MAX_RELAY_REDIRECTS + 1):
         target = httpx.URL(address)
         if target.scheme not in ("http", "https"):
             raise LiveTvError(502, "The channel's playlist points at an address the relay doesn't support.")
+        if refuse_downgrade and previous_scheme == "https" and target.scheme == "http":
+            raise LiveTvError(
+                502, "The secure (https) address redirected to an insecure (http) one, so it wasn't followed."
+            )
+        previous_scheme = target.scheme
         host = target.host.lower()
         if (channel_host and host == channel_host) or host in LIVE_TV_TRUSTED_HOSTS:
             request = client.build_request("GET", target, headers=headers)

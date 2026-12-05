@@ -27,6 +27,7 @@ from datetime import datetime
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
     DateTime,
     ForeignKey,
     Index,
@@ -177,6 +178,13 @@ class LiveChannel(Base):
     # for raw streams; the backend relays it (GET /api/livetv/stream/{id}).
     stream_url: Mapped[str] = mapped_column(Text)
     channel_number: Mapped[int | None]
+    # True only when this channel was read from your own playlist file on the
+    # server (LIVE_TV_M3U_URL set to a path). Only then may its host be on
+    # your home network. Stored per channel, not worked out from the current
+    # setting: after a page-added playlist is removed, its channels stay in
+    # the database until the next playlist replaces them, and must never get
+    # the exemption meant for your own file (found by a CodeRabbit review).
+    from_local_file: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 

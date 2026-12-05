@@ -792,7 +792,7 @@ async def livetv_stream(channel_id: ChannelId, _adult: Adult) -> Response:
             channel = db.get(LiveChannel, channel_id)
             if channel is None:
                 return None
-            return channel.stream_url, livetv.trusted_channel_host(channel.stream_url, livetv.playlist_is_local(db))
+            return channel.stream_url, livetv.trusted_channel_host(channel)
 
     found = await anyio.to_thread.run_sync(find_stream_url)
     if found is None:
