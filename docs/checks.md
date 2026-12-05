@@ -12,7 +12,7 @@ means it's safe to merge.
 | Check | What it catches |
 |---|---|
 | **Backend: ruff** | Mistakes in the Python code (unused imports, likely bugs, untidy formatting) |
-| **Backend: pytest** | The backend's tests, run against a real PostgreSQL: file-name parsing, byte ranges, Live TV playlists and guides, sign-in rules, progress saving, the kids' lock |
+| **Backend: pytest** | The backend's tests, run against a real PostgreSQL: file-name parsing, byte ranges, Live TV playlists and guides, sign-in rules, managing people, progress saving, the kids' lock, HLS conversion jobs and the cache size limit, Watch Party rooms and live connections, the Live TV relay's safety checks, the poster proxy, Radarr/Sonarr requests and the library webhook (TMDB, Radarr, Sonarr and IPTV providers are faked; nothing goes on the internet) |
 | **Frontend: eslint** | Mistakes in the web page's code (React and Next.js rules) |
 | **Frontend: tsc** | Type errors in the TypeScript |
 | **Frontend: vitest** | The page's helper functions: titles, grouping shows, Continue Watching, sorting, Pick for Me, Direct-vs-HLS choice |
