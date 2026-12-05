@@ -29,13 +29,13 @@ class PinLoginIn(BaseModel):
 class FirstAccountIn(BaseModel):
     setup_code: str = Field(default="", max_length=32)
     display_name: str | None = Field(default=None, max_length=50)
-    pin: str = Field(min_length=4, max_length=6)
+    pin: str | None = Field(default=None, max_length=6)
     username: str | None = Field(default=None, max_length=50)
 
 
 class NewUserIn(BaseModel):
     display_name: str = Field(min_length=1, max_length=50)
-    pin: str = Field(min_length=4, max_length=6)
+    pin: str | None = Field(default=None, max_length=6)
     username: str | None = Field(default=None, max_length=50)
     is_admin: bool = False
     is_kid: bool = False
@@ -44,10 +44,11 @@ class NewUserIn(BaseModel):
 
 class UserChangesIn(BaseModel):
     display_name: str | None = Field(default=None, max_length=50)
-    pin: str | None = Field(default=None, min_length=4, max_length=6)
+    pin: str | None = Field(default=None, max_length=6)
     # Accepted as an alias so older clients that still say "password" keep working
-    # until they are updated (value must still be a 4- or 6-digit PIN).
-    password: str | None = Field(default=None, min_length=4, max_length=6)
+    # until they are updated (value must still be a 4- or 6-digit PIN when set).
+    password: str | None = Field(default=None, max_length=6)
+    clear_pin: bool | None = None
     is_admin: bool | None = None
     is_kid: bool | None = None
     max_rating_level: int | None = Field(default=None, ge=1, le=4)
@@ -55,7 +56,15 @@ class UserChangesIn(BaseModel):
 
 class AdminUnlockIn(BaseModel):
     admin_profile_id: int = Field(ge=1, le=MAX_ROW_ID)
-    pin: str = Field(min_length=4, max_length=6)
+    pin: str | None = Field(default=None, max_length=6)
+
+
+class ResetPinIn(BaseModel):
+    profile_id: int = Field(ge=1, le=MAX_ROW_ID)
+    admin_profile_id: int = Field(ge=1, le=MAX_ROW_ID)
+    admin_pin: str | None = Field(default=None, max_length=6)
+    new_pin: str | None = Field(default=None, max_length=6)
+    clear_pin: bool = False
 
 
 def _cookie_secure(request: Request) -> bool:
@@ -154,6 +163,21 @@ def admin_unlock_logout(request: Request, response: Response, _user: User) -> di
     return {"admin_search_unlocked": False}
 
 
+@router.post("/api/auth/reset-pin")
+def reset_pin(body: ResetPinIn, request: Request, db: Session = Depends(get_db)) -> dict:
+    """Set or clear any profile's PIN using an administrator (forgot-PIN / People)."""
+    user = auth.reset_pin_with_admin(
+        db,
+        body.profile_id,
+        body.admin_profile_id,
+        body.admin_pin,
+        body.new_pin,
+        _address(request),
+        clear_pin=body.clear_pin,
+    )
+    return {"ok": True, "profile": {**user.as_dict(), "uses_pin": bool(db.get(UserRow, user.id).uses_pin)}}
+
+
 @router.get("/api/users")
 def users(_admin: Admin, db: Session = Depends(get_db)) -> list[dict]:
     return auth.list_users(db)
@@ -164,15 +188,15 @@ def add_user(body: NewUserIn, _admin: Admin, db: Session = Depends(get_db)) -> d
     user = auth.create_user(
         db, body.pin, body.display_name, body.is_admin, body.is_kid, body.max_rating_level, body.username
     )
-    return {**user.as_dict(), "needs_pin": False}
+    row = db.get(UserRow, user.id)
+    return {**user.as_dict(), "uses_pin": bool(row.uses_pin) if row else False}
 
 
 @router.patch("/api/users/{user_id}")
 def change_user(user_id: UserId, body: UserChangesIn, admin: Admin, db: Session = Depends(get_db)) -> dict:
     updated = auth.update_user(db, admin, user_id, body.model_dump(exclude_unset=True))
     row = db.get(UserRow, user_id)
-    needs_pin = not bool(row.uses_pin) if row else False
-    return {**updated.as_dict(), "needs_pin": needs_pin}
+    return {**updated.as_dict(), "uses_pin": bool(row.uses_pin) if row else False}
 
 
 @router.delete("/api/users/{user_id}")
@@ -183,9 +207,13 @@ def remove_user(user_id: UserId, admin: Admin, db: Session = Depends(get_db)) ->
 
 @router.post("/api/auth/password")
 def change_own_pin(body: UserChangesIn, user: User, db: Session = Depends(get_db)) -> dict:
-    """Anyone can change their own PIN (and display name). Path kept for older clients."""
-    changes = {k: v for k, v in body.model_dump(exclude_unset=True).items() if k in ("pin", "password", "display_name")}
-    return auth.update_user(db, user, user.id, changes).as_dict()
+    """Anyone can set, change, or clear their own PIN (and display name)."""
+    changes = {
+        k: v for k, v in body.model_dump(exclude_unset=True).items() if k in ("pin", "password", "display_name", "clear_pin")
+    }
+    updated = auth.update_user(db, user, user.id, changes)
+    row = db.get(UserRow, user.id)
+    return {**updated.as_dict(), "uses_pin": bool(row.uses_pin) if row else False}
 
 
 def _address(request: Request) -> str:

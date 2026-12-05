@@ -26,6 +26,7 @@ PUBLIC_PATHS = {
     "/api/auth/login",
     "/api/auth/setup",
     "/api/auth/profiles",
+    "/api/auth/reset-pin",
     "/api/hooks/library",
 }
 

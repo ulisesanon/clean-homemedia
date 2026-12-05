@@ -1,10 +1,11 @@
 "use client";
 
-// For administrators: add people, set up kids' profiles, reset PINs, remove accounts.
+// For administrators: add people, optional PINs, kids' profiles, remove accounts.
 
-import { Trash2, UserPlus } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { PinPad } from "@/components/PinPad";
 import { addUser, changeUser, listUsers, removeUser, type User } from "@/lib/api";
+import { KeyRound, Trash2, UserPlus, X } from "lucide-react";
+import { type FormEvent, useCallback, useEffect, useState } from "react";
 
 export const KID_LEVELS: Record<number, string> = {
   1: "Little kids (G, TV-Y, TV-G)",
@@ -16,9 +17,13 @@ export const KID_LEVELS: Record<number, string> = {
 export function PeopleView({ me }: { me: User }) {
   const [users, setUsers] = useState<User[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [resetting, setResetting] = useState<User | null>(null);
+  const [newPin, setNewPin] = useState("");
+  const [resetBusy, setResetBusy] = useState(false);
   const [form, setForm] = useState({
     display_name: "",
     pin: "",
+    use_pin: false,
     is_admin: false,
     is_kid: false,
     max_rating_level: 2,
@@ -35,6 +40,38 @@ export function PeopleView({ me }: { me: User }) {
     void load();
   }, [load]);
 
+  useEffect(() => {
+    if (!resetting) return;
+    if (newPin.length !== 4 && newPin.length !== 6) return;
+    const delay = newPin.length === 4 ? 700 : 0;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        setResetBusy(true);
+        setError(null);
+        try {
+          await changeUser(resetting.id, { pin: newPin });
+          if (!cancelled) {
+            setResetting(null);
+            setNewPin("");
+            await load();
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setError(err instanceof Error ? err.message : String(err));
+            setNewPin("");
+          }
+        } finally {
+          if (!cancelled) setResetBusy(false);
+        }
+      })();
+    }, delay);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [newPin, resetting, load]);
+
   async function run(action: () => Promise<unknown>) {
     setError(null);
     try {
@@ -47,12 +84,20 @@ export function PeopleView({ me }: { me: User }) {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (form.pin.length !== 4 && form.pin.length !== 6) {
-      setError("PIN must be 4 or 6 digits.");
+    if (form.use_pin && form.pin.length !== 4 && form.pin.length !== 6) {
+      setError("PIN must be 4 or 6 digits, or turn Require PIN off.");
       return;
     }
-    await run(() => addUser({ ...form }));
-    setForm({ ...form, display_name: "", pin: "" });
+    await run(() =>
+      addUser({
+        display_name: form.display_name,
+        pin: form.use_pin ? form.pin : null,
+        is_admin: form.is_admin,
+        is_kid: form.is_kid,
+        max_rating_level: form.max_rating_level,
+      }),
+    );
+    setForm({ ...form, display_name: "", pin: "", use_pin: false });
   }
 
   const field = "rounded-xl bg-white/5 px-3 py-2 text-white ring-1 ring-white/10";
@@ -60,6 +105,43 @@ export function PeopleView({ me }: { me: User }) {
     <section aria-label="People" className="space-y-5">
       <h2 className="text-2xl font-bold tracking-tight text-white">People</h2>
       {error && <p role="alert" className="text-rose-300">{error}</p>}
+
+      {resetting && (
+        <div className="space-y-4 rounded-2xl bg-surface p-5 ring-1 ring-white/10" data-testid="reset-pin-panel">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h3 className="font-semibold text-white">PIN for {resetting.display_name}</h3>
+              <p className="text-sm text-white/50">Enter a new 4- or 6-digit PIN, or remove it.</p>
+            </div>
+            <button
+              type="button"
+              aria-label="Cancel"
+              className="rounded-full bg-white/10 p-2 text-white"
+              onClick={() => {
+                setResetting(null);
+                setNewPin("");
+              }}
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <PinPad value={newPin} onChange={setNewPin} disabled={resetBusy} label={`New PIN for ${resetting.display_name}`} />
+          <button
+            type="button"
+            disabled={resetBusy}
+            className="text-sm text-white/55 hover:text-white disabled:opacity-40"
+            onClick={() => void run(async () => {
+              await changeUser(resetting.id, { clear_pin: true });
+              setResetting(null);
+              setNewPin("");
+            })}
+          >
+            Remove PIN (tap to enter)
+          </button>
+          {resetBusy && <p className="text-sm text-white/50">Saving…</p>}
+        </div>
+      )}
+
       <ul className="space-y-2">
         {users.map((u) => (
           <li key={u.id} data-testid="user-row" className="flex flex-wrap items-center gap-3 rounded-2xl bg-surface p-3 ring-1 ring-white/10">
@@ -73,7 +155,7 @@ export function PeopleView({ me }: { me: User }) {
               <span className="block font-semibold text-white">{u.display_name}</span>
               <span className="block text-xs text-white/50">
                 {u.is_admin ? "Administrator" : u.is_kid ? "Kid" : "Adult"}
-                {u.needs_pin ? " · needs PIN" : ""}
+                {u.uses_pin ? " · PIN on" : " · no PIN"}
               </span>
             </span>
             {u.is_kid && (
@@ -92,13 +174,15 @@ export function PeopleView({ me }: { me: User }) {
             )}
             <button
               type="button"
-              className="rounded-full bg-white/10 px-3 py-1.5 text-sm text-white"
+              data-testid="reset-pin"
+              className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-sm text-white"
               onClick={() => {
-                const pin = window.prompt(`New PIN for ${u.display_name} (4 or 6 digits):`);
-                if (pin) void run(() => changeUser(u.id, { pin }));
+                setError(null);
+                setNewPin("");
+                setResetting(u);
               }}
             >
-              Reset PIN
+              <KeyRound size={14} /> {u.uses_pin ? "Reset PIN" : "Add PIN"}
             </button>
             {u.id !== me.id && (
               <button
@@ -125,17 +209,27 @@ export function PeopleView({ me }: { me: User }) {
           value={form.display_name}
           onChange={(e) => setForm({ ...form, display_name: e.target.value })}
         />
-        <input
-          className={field}
-          inputMode="numeric"
-          pattern="\d{4}|\d{6}"
-          placeholder="PIN (4 or 6 digits)"
-          required
-          autoComplete="new-password"
-          value={form.pin}
-          onChange={(e) => setForm({ ...form, pin: e.target.value.replace(/\D/g, "").slice(0, 6) })}
-        />
-        <div className="flex flex-wrap items-center gap-4 text-sm text-white/70">
+        <label className="flex items-center gap-2 text-sm text-white/70">
+          <input
+            type="checkbox"
+            checked={form.use_pin}
+            onChange={(e) => setForm({ ...form, use_pin: e.target.checked, pin: e.target.checked ? form.pin : "" })}
+          />
+          Require a PIN
+        </label>
+        {form.use_pin && (
+          <input
+            className={field}
+            inputMode="numeric"
+            pattern="\d{4}|\d{6}"
+            placeholder="PIN (4 or 6 digits)"
+            required
+            autoComplete="new-password"
+            value={form.pin}
+            onChange={(e) => setForm({ ...form, pin: e.target.value.replace(/\D/g, "").slice(0, 6) })}
+          />
+        )}
+        <div className="flex flex-wrap items-center gap-4 text-sm text-white/70 sm:col-span-2">
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={form.is_kid} onChange={(e) => setForm({ ...form, is_kid: e.target.checked, is_admin: false })} /> Kid&apos;s
             profile
@@ -156,7 +250,7 @@ export function PeopleView({ me }: { me: User }) {
           </select>
         )}
         <p className="text-xs text-white/40 sm:col-span-2">
-          Kids only see titles with a known age rating at or below their level, can&apos;t use Live TV, and need an Admin PIN for Admin search.
+          PIN is optional. Without one, that profile opens with a tap. Kids still can&apos;t use Live TV; Admin search needs an administrator.
         </p>
         <button type="submit" className="flex items-center justify-center gap-2 rounded-full bg-white py-2 font-semibold text-black sm:col-span-2">
           <UserPlus size={16} /> Add

@@ -114,6 +114,8 @@ class CurrentUser:
             "is_kid": self.is_kid,
             "max_rating_level": self.max_rating_level,
             "avatar_color": avatar_color(self.id),
+            # uses_pin is added by list/public helpers from the DB row; session
+            # snapshots don't always need it, but clients may read it when present.
         }
 
 
@@ -227,14 +229,28 @@ def _check_setup_code(code: str, address: str) -> None:
             )
 
 
+def _pin_or_open(pin: str | None) -> tuple[str, bool]:
+    """Return (password_hash, uses_pin). Empty/None pin means open profile (tap to enter)."""
+    cleaned = (pin or "").strip()
+    if not cleaned:
+        # Unusable random hash; login skips checking when uses_pin is False.
+        return hash_password(secrets.token_urlsafe(32)), False
+    return hash_password(check_new_pin(cleaned)), True
+
+
 def create_first_admin(
-    db: Session, pin: str, display_name: str | None, setup_code: str, address: str, username: str | None = None
+    db: Session,
+    pin: str | None,
+    display_name: str | None,
+    setup_code: str,
+    address: str,
+    username: str | None = None,
 ) -> CurrentUser:
-    """Create the very first account (an administrator) with a PIN."""
+    """Create the very first account (an administrator). PIN is optional."""
     if has_users(db):
         raise AuthError(409, "The first account has already been created. Sign in instead.")
     _check_setup_code(setup_code, address)
-    cleaned_pin = check_new_pin(pin)
+    password_hash, uses_pin = _pin_or_open(pin)
     db.execute(text("SELECT pg_advisory_xact_lock(726354)"))
     if has_users(db):
         raise AuthError(409, "The first account has already been created. Sign in instead.")
@@ -243,8 +259,8 @@ def create_first_admin(
     user = User(
         username=name,
         display_name=shown,
-        password_hash=hash_password(cleaned_pin),
-        uses_pin=True,
+        password_hash=password_hash,
+        uses_pin=uses_pin,
         is_admin=True,
         is_kid=False,
         max_rating_level=4,
@@ -259,14 +275,14 @@ def create_first_admin(
 
 def create_user(
     db: Session,
-    pin: str,
+    pin: str | None,
     display_name: str | None,
     is_admin: bool,
     is_kid: bool,
     max_rating_level: int,
     username: str | None = None,
 ) -> CurrentUser:
-    cleaned_pin = check_new_pin(pin)
+    password_hash, uses_pin = _pin_or_open(pin)
     shown = _clean_display_name(display_name, "Profile")
     name = normalize_username(username) if username else username_from_display(db, shown)
     if db.scalar(select(User.id).where(User.username == name)) is not None:
@@ -274,8 +290,8 @@ def create_user(
     user = User(
         username=name,
         display_name=shown,
-        password_hash=hash_password(cleaned_pin),
-        uses_pin=True,
+        password_hash=password_hash,
+        uses_pin=uses_pin,
         is_admin=is_admin and not is_kid,
         is_kid=is_kid,
         max_rating_level=max_rating_level if is_kid else 4,
@@ -295,17 +311,14 @@ def public_profiles(db: Session) -> list[dict]:
             "is_kid": u.is_kid,
             "is_admin": u.is_admin,
             "avatar_color": avatar_color(u.id),
-            "needs_pin": not bool(u.uses_pin),
+            "uses_pin": bool(u.uses_pin),
         }
         for u in db.scalars(select(User).order_by(User.id))
     ]
 
 
 def list_users(db: Session) -> list[dict]:
-    return [
-        {**_snapshot(u).as_dict(), "needs_pin": not bool(u.uses_pin)}
-        for u in db.scalars(select(User).order_by(User.id))
-    ]
+    return [{**_snapshot(u).as_dict(), "uses_pin": bool(u.uses_pin)} for u in db.scalars(select(User).order_by(User.id))]
 
 
 def list_admins(db: Session) -> list[dict]:
@@ -315,7 +328,7 @@ def list_admins(db: Session) -> list[dict]:
             "id": u.id,
             "display_name": u.display_name,
             "avatar_color": avatar_color(u.id),
-            "needs_pin": not bool(u.uses_pin),
+            "uses_pin": bool(u.uses_pin),
         }
         for u in db.scalars(select(User).where(User.is_admin.is_(True)).order_by(User.id))
     ]
@@ -327,6 +340,9 @@ def update_user(db: Session, actor: CurrentUser, user_id: int, changes: dict) ->
         raise AuthError(404, "No such account.")
     if "display_name" in changes and changes["display_name"] is not None:
         user.display_name = _clean_display_name(changes["display_name"], user.username)
+    if changes.get("clear_pin"):
+        user.password_hash, user.uses_pin = _pin_or_open(None)
+        db.execute(delete(UserSession).where(UserSession.user_id == user.id))
     pin = changes.get("pin") or changes.get("password")
     if pin:
         cleaned = check_new_pin(pin)
@@ -400,27 +416,26 @@ def _token_hash(token: str) -> str:
 def login(
     db: Session, profile_id: int, address: str, *, pin: str | None = None, password: str | None = None
 ) -> tuple[str, CurrentUser, bool]:
-    """Check a profile PIN (or one-time legacy password); return token, user, must_set_pin."""
+    """Unlock a profile. PIN only when uses_pin; open profiles unlock on tap."""
     key = (f"profile:{profile_id}", address)
     with _failures_lock:
         if len(_recent_failures(key)) >= MAX_FAILED_LOGINS:
             raise AuthError(429, "Too many wrong tries. Wait 15 minutes and try again.")
     user = db.get(User, profile_id)
-    if user is not None and not user.uses_pin:
-        # Old password accounts: unlock once with the previous password, then the
-        # page asks them to pick a 4- or 6-digit PIN.
-        secret = (password or "").strip()[:PASSWORD_MAX_LENGTH]
-        if not secret:
-            raise AuthError(403, "This profile still needs a PIN. Enter the old password once, then choose a PIN.")
-        valid = verify_password(secret, user.password_hash)
-        wrong_message = "Wrong password."
-        must_set_pin = True
-    else:
-        secret = (pin or "").strip()[:PASSWORD_MAX_LENGTH]
-        valid = verify_password(secret, user.password_hash if user else _DUMMY_HASH)
+    # Always burn a hash slot so missing profiles take as long as a PIN check.
+    if user is None:
+        verify_password((pin or password or "x")[:PASSWORD_MAX_LENGTH], _DUMMY_HASH)
+        with _failures_lock:
+            _failures[key] = [*_recent_failures(key), time.monotonic()]
+        raise AuthError(401, "Wrong PIN.")
+    if not user.uses_pin:
+        valid = True
         wrong_message = "Wrong PIN."
-        must_set_pin = False
-    if user is None or not valid:
+    else:
+        secret = (pin or password or "").strip()[:PASSWORD_MAX_LENGTH]
+        valid = verify_password(secret, user.password_hash)
+        wrong_message = "Wrong PIN."
+    if not valid:
         with _failures_lock:
             _failures[key] = [*_recent_failures(key), time.monotonic()]
         raise AuthError(401, wrong_message)
@@ -433,7 +448,7 @@ def login(
     )
     db.execute(delete(UserSession).where(UserSession.expires_at < now))
     db.commit()
-    return token, _snapshot(user), must_set_pin
+    return token, _snapshot(user), False
 
 
 def user_for_token(db: Session, token: str | None) -> CurrentUser | None:
@@ -460,8 +475,8 @@ def logout(db: Session, token: str | None) -> None:
 # ---------------------------------------------------------------------------
 
 
-def create_admin_unlock(db: Session, kid: CurrentUser, admin_profile_id: int, pin: str, address: str) -> str:
-    """Verify an admin PIN while a kid is signed in; return unlock cookie value."""
+def create_admin_unlock(db: Session, kid: CurrentUser, admin_profile_id: int, pin: str | None, address: str) -> str:
+    """Unlock Admin search on a kids' profile. Admin PIN only if that admin uses one."""
     if not kid.is_kid:
         raise AuthError(409, "Admin search unlock is only for kids' profiles.")
     key = (f"admin-unlock:{admin_profile_id}", address)
@@ -469,12 +484,16 @@ def create_admin_unlock(db: Session, kid: CurrentUser, admin_profile_id: int, pi
         if len(_recent_failures(key)) >= MAX_FAILED_LOGINS:
             raise AuthError(429, "Too many wrong PINs. Wait 15 minutes and try again.")
     admin = db.get(User, admin_profile_id)
-    cleaned = (pin or "").strip()[:PASSWORD_MAX_LENGTH]
-    valid = verify_password(cleaned, admin.password_hash if admin else _DUMMY_HASH)
-    if admin is None or not admin.is_admin or not valid or not admin.uses_pin:
+    if admin is None or not admin.is_admin:
         with _failures_lock:
             _failures[key] = [*_recent_failures(key), time.monotonic()]
         raise AuthError(401, "Wrong administrator PIN.")
+    if admin.uses_pin:
+        cleaned = (pin or "").strip()[:PASSWORD_MAX_LENGTH]
+        if not verify_password(cleaned, admin.password_hash):
+            with _failures_lock:
+                _failures[key] = [*_recent_failures(key), time.monotonic()]
+            raise AuthError(401, "Wrong administrator PIN.")
     with _failures_lock:
         _failures.pop(key, None)
     token = secrets.token_urlsafe(32)
@@ -508,6 +527,47 @@ def clear_admin_unlock(token: str | None) -> None:
         return
     with _admin_unlocks_lock:
         _admin_unlocks.pop(_token_hash(token), None)
+
+
+def reset_pin_with_admin(
+    db: Session,
+    profile_id: int,
+    admin_profile_id: int,
+    admin_pin: str | None,
+    new_pin: str | None,
+    address: str,
+    *,
+    clear_pin: bool = False,
+) -> CurrentUser:
+    """Set or clear a profile PIN after an administrator confirms (PIN if they use one)."""
+    key = (f"reset-pin:{admin_profile_id}", address)
+    with _failures_lock:
+        if len(_recent_failures(key)) >= MAX_FAILED_LOGINS:
+            raise AuthError(429, "Too many wrong PINs. Wait 15 minutes and try again.")
+    admin = db.get(User, admin_profile_id)
+    target = db.get(User, profile_id)
+    if admin is None or not admin.is_admin:
+        with _failures_lock:
+            _failures[key] = [*_recent_failures(key), time.monotonic()]
+        raise AuthError(401, "Wrong administrator PIN.")
+    if admin.uses_pin:
+        cleaned_admin = (admin_pin or "").strip()[:PASSWORD_MAX_LENGTH]
+        if not verify_password(cleaned_admin, admin.password_hash):
+            with _failures_lock:
+                _failures[key] = [*_recent_failures(key), time.monotonic()]
+            raise AuthError(401, "Wrong administrator PIN.")
+    if target is None:
+        raise AuthError(404, "No such profile.")
+    with _failures_lock:
+        _failures.pop(key, None)
+    if clear_pin or not (new_pin or "").strip():
+        target.password_hash, target.uses_pin = _pin_or_open(None)
+    else:
+        target.password_hash = hash_password(check_new_pin(new_pin or ""))
+        target.uses_pin = True
+    db.execute(delete(UserSession).where(UserSession.user_id == target.id))
+    db.commit()
+    return _snapshot(target)
 
 
 # ---------------------------------------------------------------------------

@@ -113,7 +113,7 @@ export type User = {
   is_kid: boolean;
   max_rating_level: number;
   avatar_color?: string;
-  needs_pin?: boolean;
+  uses_pin?: boolean;
 };
 
 export type PublicProfile = {
@@ -122,7 +122,7 @@ export type PublicProfile = {
   is_kid: boolean;
   is_admin: boolean;
   avatar_color: string;
-  needs_pin: boolean;
+  uses_pin: boolean;
 };
 
 export type AuthStatus = { user: User | null; needs_setup: boolean; admin_search_unlocked: boolean };
@@ -178,35 +178,56 @@ export const subtitleUrl = (id: number, trackId: string) => `${apiUrl()}/api/med
 // Sign-in and people (profile tiles + PIN).
 export const getAuthStatus = () => call<AuthStatus>("/api/auth/status");
 export const listProfiles = () => call<{ profiles: PublicProfile[]; needs_setup: boolean }>("/api/auth/profiles");
-export const setupFirstAccount = (displayName: string, pin: string, setupCode: string) =>
+export const setupFirstAccount = (displayName: string, pin: string | null, setupCode: string) =>
   call<{ user: User; must_set_pin: boolean }>(
     "/api/auth/setup",
-    json("POST", { display_name: displayName, pin, setup_code: setupCode }),
+    json("POST", { display_name: displayName, pin: pin || null, setup_code: setupCode }),
   );
-export const signInWithPin = (profileId: number, pin: string) =>
-  call<{ user: User; must_set_pin: boolean }>("/api/auth/login", json("POST", { profile_id: profileId, pin }));
-export const signInWithLegacyPassword = (profileId: number, password: string) =>
-  call<{ user: User; must_set_pin: boolean }>("/api/auth/login", json("POST", { profile_id: profileId, password }));
+export const signInProfile = (profileId: number, pin?: string) =>
+  call<{ user: User; must_set_pin: boolean }>(
+    "/api/auth/login",
+    json("POST", pin ? { profile_id: profileId, pin } : { profile_id: profileId }),
+  );
 export const signOut = () => call<{ signed_out: boolean }>("/api/auth/logout", { method: "POST" });
 export const changeOwnPin = (pin: string) => call<User>("/api/auth/password", json("POST", { pin }));
+export const clearOwnPin = () => call<User>("/api/auth/password", json("POST", { clear_pin: true }));
 export const listAdmins = () => call<{ admins: PublicProfile[] }>("/api/auth/admins");
-export const unlockAdminSearch = (adminProfileId: number, pin: string) =>
+export const unlockAdminSearch = (adminProfileId: number, pin?: string) =>
   call<{ admin_search_unlocked: boolean }>(
     "/api/auth/admin-unlock",
-    json("POST", { admin_profile_id: adminProfileId, pin }),
+    json("POST", { admin_profile_id: adminProfileId, pin: pin || null }),
   );
 export const lockAdminSearch = () =>
   call<{ admin_search_unlocked: boolean }>("/api/auth/admin-unlock/logout", { method: "POST" });
+export const resetPinWithAdmin = (
+  profileId: number,
+  adminProfileId: number,
+  adminPin: string | null,
+  newPin: string | null,
+  clearPin = false,
+) =>
+  call<{ ok: boolean; profile: User }>(
+    "/api/auth/reset-pin",
+    json("POST", {
+      profile_id: profileId,
+      admin_profile_id: adminProfileId,
+      admin_pin: adminPin,
+      new_pin: newPin,
+      clear_pin: clearPin,
+    }),
+  );
 export const listUsers = () => call<User[]>("/api/users");
 export const addUser = (user: {
   display_name: string;
-  pin: string;
+  pin?: string | null;
   is_admin: boolean;
   is_kid: boolean;
   max_rating_level: number;
-}) => call<User>("/api/users", json("POST", user));
-export const changeUser = (id: number, changes: Partial<Omit<User, "id" | "username">> & { pin?: string }) =>
-  call<User>(`/api/users/${id}`, json("PATCH", changes));
+}) => call<User>("/api/users", json("POST", { ...user, pin: user.pin || null }));
+export const changeUser = (
+  id: number,
+  changes: Partial<Omit<User, "id" | "username">> & { pin?: string; clear_pin?: boolean },
+) => call<User>(`/api/users/${id}`, json("PATCH", changes));
 export const removeUser = (id: number) => call<{ deleted: boolean }>(`/api/users/${id}`, { method: "DELETE" });
 
 // Search and requests.

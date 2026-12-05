@@ -1,19 +1,18 @@
 "use client";
 
-// Who's watching (HBO Max–style tiles), then a PIN pad. First start creates
-// the administrator with a setup code from the server log and a PIN.
+// Who's watching (HBO Max–style tiles). PIN is optional: open profiles unlock
+// on tap; profiles with a PIN show the pad. First start creates the admin.
 
 import { PinPad } from "@/components/PinPad";
 import {
-  changeOwnPin,
   listProfiles,
   type PublicProfile,
+  resetPinWithAdmin,
   setupFirstAccount,
-  signInWithLegacyPassword,
-  signInWithPin,
+  signInProfile,
   type User,
 } from "@/lib/api";
-import { ArrowLeft, LogIn, UserPlus } from "lucide-react";
+import { ArrowLeft, UserPlus } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 
 type Props = { needsSetup: boolean; onSignedIn: (user: User) => void };
@@ -27,20 +26,21 @@ function FirstSetup({ onSignedIn }: { onSignedIn: (user: User) => void }) {
   const [displayName, setDisplayName] = useState("");
   const [setupCode, setSetupCode] = useState("");
   const [pin, setPin] = useState("");
+  const [usePin, setUsePin] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const field = "w-full rounded-xl bg-white/5 px-4 py-3 text-white ring-1 ring-white/10 outline-none focus:ring-2 focus:ring-accent";
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (pin.length !== 4 && pin.length !== 6) {
-      setError("Choose a 4- or 6-digit PIN.");
+    if (usePin && pin.length !== 4 && pin.length !== 6) {
+      setError("Choose a 4- or 6-digit PIN, or turn PIN off.");
       return;
     }
     setBusy(true);
     setError(null);
     try {
-      const { user } = await setupFirstAccount(displayName || "Admin", pin, setupCode);
+      const { user } = await setupFirstAccount(displayName || "Admin", usePin ? pin : null, setupCode);
       onSignedIn(user);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -68,7 +68,11 @@ function FirstSetup({ onSignedIn }: { onSignedIn: (user: User) => void }) {
           Find the setup code in the server log: <code className="text-white/70">docker compose logs backend</code>
         </p>
         <input className={field} placeholder="Your name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} required />
-        <PinPad value={pin} onChange={setPin} disabled={busy} label="Choose a PIN" />
+        <label className="flex items-center gap-2 text-sm text-white/70">
+          <input type="checkbox" checked={usePin} onChange={(e) => { setUsePin(e.target.checked); setPin(""); }} />
+          Require a PIN for this profile
+        </label>
+        {usePin && <PinPad value={pin} onChange={setPin} disabled={busy} label="Choose a PIN" />}
         {error && (
           <p role="alert" data-testid="auth-error" className="text-sm text-rose-300">
             {error}
@@ -87,8 +91,8 @@ function ProfilePicker({ onSignedIn }: { onSignedIn: (user: User) => void }) {
   const [profiles, setProfiles] = useState<PublicProfile[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selected, setSelected] = useState<PublicProfile | null>(null);
-  const [mustSetPin, setMustSetPin] = useState(false);
-  const [pendingUser, setPendingUser] = useState<User | null>(null);
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [tapError, setTapError] = useState<string | null>(null);
 
   useEffect(() => {
     listProfiles()
@@ -96,13 +100,21 @@ function ProfilePicker({ onSignedIn }: { onSignedIn: (user: User) => void }) {
       .catch((err: unknown) => setLoadError(err instanceof Error ? err.message : String(err)));
   }, []);
 
-  if (mustSetPin && pendingUser) {
-    return (
-      <SetPinAfterLegacy
-        user={pendingUser}
-        onDone={() => onSignedIn(pendingUser)}
-      />
-    );
+  async function openProfile(profile: PublicProfile) {
+    setTapError(null);
+    if (profile.uses_pin) {
+      setSelected(profile);
+      return;
+    }
+    setBusyId(profile.id);
+    try {
+      const { user } = await signInProfile(profile.id);
+      onSignedIn(user);
+    } catch (err) {
+      setTapError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
   }
 
   if (selected) {
@@ -110,14 +122,7 @@ function ProfilePicker({ onSignedIn }: { onSignedIn: (user: User) => void }) {
       <UnlockProfile
         profile={selected}
         onBack={() => setSelected(null)}
-        onSignedIn={(user, needsPin) => {
-          if (needsPin) {
-            setPendingUser(user);
-            setMustSetPin(true);
-          } else {
-            onSignedIn(user);
-          }
-        }}
+        onSignedIn={(user) => onSignedIn(user)}
       />
     );
   }
@@ -125,8 +130,9 @@ function ProfilePicker({ onSignedIn }: { onSignedIn: (user: User) => void }) {
   return (
     <main className="room flex min-h-screen flex-col items-center justify-center px-4 py-16">
       <h1 className="mb-3 text-center text-4xl font-bold tracking-tight text-white sm:text-5xl">Who&apos;s watching?</h1>
-      <p className="mb-12 text-center text-white/50">Tap a profile, then enter the PIN.</p>
+      <p className="mb-12 text-center text-white/50">Tap a profile to continue. Some profiles ask for a PIN.</p>
       {loadError && <p className="mb-6 text-rose-300">{loadError}</p>}
+      {tapError && <p className="mb-6 text-rose-300">{tapError}</p>}
       {!profiles && !loadError && <p className="text-white/50">Loading profiles…</p>}
       {profiles && profiles.length === 0 && <p className="text-white/50">No profiles yet.</p>}
       <ul className="flex flex-wrap items-start justify-center gap-8 sm:gap-10">
@@ -135,8 +141,9 @@ function ProfilePicker({ onSignedIn }: { onSignedIn: (user: User) => void }) {
             <button
               type="button"
               data-testid="profile-tile"
-              onClick={() => setSelected(profile)}
-              className="group flex w-28 flex-col items-center gap-3 sm:w-36"
+              disabled={busyId === profile.id}
+              onClick={() => void openProfile(profile)}
+              className="group flex w-28 flex-col items-center gap-3 sm:w-36 disabled:opacity-60"
             >
               <span
                 className="flex h-24 w-24 items-center justify-center rounded-2xl text-4xl font-bold text-white shadow-lg transition group-hover:scale-105 group-focus-visible:ring-2 group-focus-visible:ring-white sm:h-32 sm:w-32 sm:text-5xl"
@@ -146,7 +153,15 @@ function ProfilePicker({ onSignedIn }: { onSignedIn: (user: User) => void }) {
               </span>
               <span className="text-center text-base font-medium text-white/90 sm:text-lg">{profile.display_name}</span>
               <span className="text-xs text-white/40">
-                {profile.needs_pin ? "Set PIN" : profile.is_kid ? "Kids" : profile.is_admin ? "Admin" : ""}
+                {busyId === profile.id
+                  ? "Opening…"
+                  : profile.uses_pin
+                    ? "PIN"
+                    : profile.is_kid
+                      ? "Kids"
+                      : profile.is_admin
+                        ? "Admin"
+                        : ""}
               </span>
             </button>
           </li>
@@ -163,17 +178,16 @@ function UnlockProfile({
 }: {
   profile: PublicProfile;
   onBack: () => void;
-  onSignedIn: (user: User, mustSetPin: boolean) => void;
+  onSignedIn: (user: User) => void;
 }) {
   const [pin, setPin] = useState("");
-  const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [resetting, setResetting] = useState(false);
 
   useEffect(() => {
-    if (profile.needs_pin) return;
+    if (resetting) return;
     if (pin.length !== 4 && pin.length !== 6) return;
-    // At 4 digits wait briefly so a 6-digit PIN can still be finished.
     const delay = pin.length === 4 ? 700 : 0;
     let cancelled = false;
     const timer = window.setTimeout(() => {
@@ -181,8 +195,8 @@ function UnlockProfile({
         setBusy(true);
         setError(null);
         try {
-          const { user, must_set_pin } = await signInWithPin(profile.id, pin);
-          if (!cancelled) onSignedIn(user, must_set_pin);
+          const { user } = await signInProfile(profile.id, pin);
+          if (!cancelled) onSignedIn(user);
         } catch (err) {
           if (!cancelled) {
             setError(err instanceof Error ? err.message : String(err));
@@ -197,20 +211,24 @@ function UnlockProfile({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [pin, profile.id, profile.needs_pin, onSignedIn]);
+  }, [pin, profile.id, resetting, onSignedIn]);
 
-  async function submitLegacy(event: FormEvent) {
-    event.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      const { user, must_set_pin } = await signInWithLegacyPassword(profile.id, password);
-      onSignedIn(user, must_set_pin);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+  if (resetting) {
+    return (
+      <ResetPinFlow
+        profile={profile}
+        onBack={() => {
+          setResetting(false);
+          setError(null);
+          setPin("");
+        }}
+        onDone={() => {
+          setResetting(false);
+          setError(null);
+          setPin("");
+        }}
+      />
+    );
   }
 
   return (
@@ -225,64 +243,82 @@ function UnlockProfile({
         {(profile.display_name.trim()[0] || "?").toUpperCase()}
       </div>
       <h2 className="mb-8 text-2xl font-semibold text-white">{profile.display_name}</h2>
-
-      {profile.needs_pin ? (
-        <form onSubmit={submitLegacy} className="w-full max-w-sm space-y-4">
-          <p className="text-center text-sm text-white/55">Enter the old password once, then you&apos;ll choose a PIN.</p>
-          <input
-            type="password"
-            className="w-full rounded-xl bg-white/5 px-4 py-3 text-white ring-1 ring-white/10 outline-none focus:ring-2 focus:ring-accent"
-            placeholder="Old password"
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            required
-          />
-          {error && (
-            <p role="alert" data-testid="auth-error" className="text-sm text-rose-300">
-              {error}
-            </p>
-          )}
-          <button type="submit" disabled={busy} className="flex w-full items-center justify-center gap-2 rounded-full bg-white py-3 font-semibold text-black disabled:opacity-50">
-            <LogIn size={18} />
-            {busy ? "One moment…" : "Continue"}
-          </button>
-        </form>
-      ) : (
-        <div className="w-full max-w-sm space-y-4">
-          <PinPad value={pin} onChange={setPin} disabled={busy} />
-          {error && (
-            <p role="alert" data-testid="auth-error" className="text-center text-sm text-rose-300">
-              {error}
-            </p>
-          )}
-          {busy && <p className="text-center text-sm text-white/50">Signing in…</p>}
-        </div>
-      )}
+      <div className="w-full max-w-sm space-y-4">
+        <PinPad value={pin} onChange={setPin} disabled={busy} />
+        {error && (
+          <p role="alert" data-testid="auth-error" className="text-center text-sm text-rose-300">
+            {error}
+          </p>
+        )}
+        {busy && <p className="text-center text-sm text-white/50">Signing in…</p>}
+        <button
+          type="button"
+          data-testid="forgot-pin"
+          onClick={() => setResetting(true)}
+          className="w-full text-center text-sm text-white/55 hover:text-white"
+        >
+          Forgot PIN? Reset with an administrator
+        </button>
+      </div>
     </main>
   );
 }
 
-function SetPinAfterLegacy({ user, onDone }: { user: User; onDone: () => void }) {
-  const [pin, setPin] = useState("");
+function ResetPinFlow({ profile, onBack, onDone }: { profile: PublicProfile; onBack: () => void; onDone: () => void }) {
+  const [admins, setAdmins] = useState<PublicProfile[]>([]);
+  const [admin, setAdmin] = useState<PublicProfile | null>(null);
+  const [adminPin, setAdminPin] = useState("");
+  const [newPin, setNewPin] = useState("");
+  const [step, setStep] = useState<"pick" | "admin-pin" | "new-pin">("pick");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (pin.length !== 4 && pin.length !== 6) return;
-    const delay = pin.length === 4 ? 700 : 0;
+    listProfiles()
+      .then((data) => setAdmins(data.profiles.filter((p) => p.is_admin)))
+      .catch((err: unknown) => setLoadError(err instanceof Error ? err.message : String(err)));
+  }, []);
+
+  async function pickAdmin(person: PublicProfile) {
+    setAdmin(person);
+    setAdminPin("");
+    setError(null);
+    if (person.uses_pin) {
+      setStep("admin-pin");
+      return;
+    }
+    setStep("new-pin");
+  }
+
+  useEffect(() => {
+    if (step !== "admin-pin" || !admin) return;
+    if (adminPin.length !== 4 && adminPin.length !== 6) return;
+    const delay = adminPin.length === 4 ? 700 : 0;
+    const timer = window.setTimeout(() => setStep("new-pin"), delay);
+    return () => window.clearTimeout(timer);
+  }, [adminPin, admin, step]);
+
+  useEffect(() => {
+    if (step !== "new-pin" || !admin) return;
+    if (newPin.length !== 4 && newPin.length !== 6) return;
+    const delay = newPin.length === 4 ? 700 : 0;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void (async () => {
         setBusy(true);
         setError(null);
         try {
-          await changeOwnPin(pin);
+          await resetPinWithAdmin(profile.id, admin.id, admin.uses_pin ? adminPin : null, newPin);
           if (!cancelled) onDone();
         } catch (err) {
           if (!cancelled) {
             setError(err instanceof Error ? err.message : String(err));
-            setPin("");
+            setNewPin("");
+            if (admin.uses_pin) {
+              setAdminPin("");
+              setStep("admin-pin");
+            }
           }
         } finally {
           if (!cancelled) setBusy(false);
@@ -293,20 +329,72 @@ function SetPinAfterLegacy({ user, onDone }: { user: User; onDone: () => void })
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [pin, onDone]);
+  }, [newPin, step, admin, adminPin, profile.id, onDone]);
 
   return (
     <main className="room flex min-h-screen flex-col items-center justify-center px-4 py-10">
-      <h1 className="mb-2 text-3xl font-bold text-white">Choose a PIN</h1>
-      <p className="mb-8 text-sm text-white/55">Hi {user.display_name}. Pick a 4- or 6-digit PIN for this profile.</p>
-      <div className="w-full max-w-sm space-y-4">
-        <PinPad value={pin} onChange={setPin} disabled={busy} />
-        {error && (
-          <p role="alert" className="text-center text-sm text-rose-300">
-            {error}
-          </p>
-        )}
-      </div>
+      <button type="button" onClick={onBack} className="mb-8 flex items-center gap-2 text-sm text-white/60 hover:text-white">
+        <ArrowLeft size={16} /> Back
+      </button>
+      <h2 className="mb-2 text-2xl font-semibold text-white">Reset PIN</h2>
+      <p className="mb-8 max-w-sm text-center text-sm text-white/55">
+        An administrator can set a new PIN for <span className="text-white/80">{profile.display_name}</span>.
+      </p>
+      {loadError && <p className="mb-4 text-sm text-rose-300">{loadError}</p>}
+      {error && (
+        <p role="alert" className="mb-4 text-sm text-rose-300">
+          {error}
+        </p>
+      )}
+
+      {step === "pick" && (
+        <ul className="flex flex-wrap justify-center gap-6">
+          {admins.map((person) => (
+            <li key={person.id}>
+              <button type="button" onClick={() => void pickAdmin(person)} className="flex w-28 flex-col items-center gap-2">
+                <span
+                  className="flex h-20 w-20 items-center justify-center rounded-2xl text-3xl font-bold text-white"
+                  style={{ backgroundColor: person.avatar_color }}
+                >
+                  {(person.display_name.trim()[0] || "?").toUpperCase()}
+                </span>
+                <span className="text-sm text-white/80">{person.display_name}</span>
+              </button>
+            </li>
+          ))}
+          {admins.length === 0 && !loadError && <p className="text-sm text-white/50">No administrator profiles yet.</p>}
+        </ul>
+      )}
+
+      {step === "admin-pin" && admin && (
+        <div className="w-full max-w-sm space-y-4">
+          <p className="text-center text-white/70">{admin.display_name}&apos;s PIN</p>
+          <PinPad value={adminPin} onChange={setAdminPin} disabled={busy} label="Administrator PIN" />
+        </div>
+      )}
+
+      {step === "new-pin" && (
+        <div className="w-full max-w-sm space-y-4">
+          <p className="text-center text-white/70">New PIN for {profile.display_name}</p>
+          <PinPad value={newPin} onChange={setNewPin} disabled={busy} label="New PIN" />
+          <button
+            type="button"
+            disabled={busy || !admin}
+            className="w-full text-center text-sm text-white/55 hover:text-white disabled:opacity-40"
+            onClick={() => {
+              if (!admin) return;
+              setBusy(true);
+              void resetPinWithAdmin(profile.id, admin.id, admin.uses_pin ? adminPin : null, null, true)
+                .then(() => onDone())
+                .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))
+                .finally(() => setBusy(false));
+            }}
+          >
+            Remove PIN instead (tap to enter)
+          </button>
+          {busy && <p className="text-center text-sm text-white/50">Saving…</p>}
+        </div>
+      )}
     </main>
   );
 }

@@ -1,7 +1,6 @@
 "use client";
 
-// On a kids' profile: lock the full catalog/request search behind an Admin PIN.
-// Unlock has its own Log out (does not sign the kid out of the profile).
+// On a kids' profile: Admin search unlock. Admin PIN only if that admin uses one.
 
 import { PinPad } from "@/components/PinPad";
 import { SearchBar } from "@/components/SearchBar";
@@ -32,12 +31,33 @@ export function AdminSearch({ unlocked, onUnlockedChange, onOpenLibraryHit }: Pr
   useEffect(() => {
     if (!open || unlocked) return;
     listAdmins()
-      .then((data) => setAdmins(data.admins.filter((a) => !a.needs_pin)))
+      .then((data) => setAdmins(data.admins))
       .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
   }, [open, unlocked]);
 
+  async function chooseAdmin(admin: PublicProfile) {
+    setError(null);
+    if (admin.uses_pin) {
+      setPicked(admin);
+      setPin("");
+      return;
+    }
+    setBusy(true);
+    try {
+      await unlockAdminSearch(admin.id);
+      onUnlockedChange(true);
+      setPicked(null);
+      setOpen(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   useEffect(() => {
-    if (!picked || (pin.length !== 4 && pin.length !== 6)) return;
+    if (!picked?.uses_pin) return;
+    if (pin.length !== 4 && pin.length !== 6) return;
     const delay = pin.length === 4 ? 700 : 0;
     let cancelled = false;
     const timer = window.setTimeout(() => {
@@ -96,13 +116,13 @@ export function AdminSearch({ unlocked, onUnlockedChange, onOpenLibraryHit }: Pr
           <ArrowLeft size={16} /> Back
         </button>
         <h3 className="text-xl font-semibold text-white">Admin search</h3>
-        <p className="text-sm text-white/55">Only an Administrator can unlock this. Pick a profile and enter their PIN.</p>
+        <p className="text-sm text-white/55">Only an Administrator can unlock this. Pick a profile{picked?.uses_pin ? " and enter their PIN" : ""}.</p>
         {error && <p className="text-sm text-rose-300">{error}</p>}
         {!picked ? (
           <ul className="flex flex-wrap gap-4">
             {admins.map((admin) => (
               <li key={admin.id}>
-                <button type="button" onClick={() => setPicked(admin)} className="flex w-24 flex-col items-center gap-2">
+                <button type="button" disabled={busy} onClick={() => void chooseAdmin(admin)} className="flex w-24 flex-col items-center gap-2 disabled:opacity-50">
                   <span
                     className="flex h-16 w-16 items-center justify-center rounded-2xl text-2xl font-bold text-white"
                     style={{ backgroundColor: admin.avatar_color }}
@@ -110,10 +130,11 @@ export function AdminSearch({ unlocked, onUnlockedChange, onOpenLibraryHit }: Pr
                     {(admin.display_name.trim()[0] || "?").toUpperCase()}
                   </span>
                   <span className="text-center text-sm text-white/80">{admin.display_name}</span>
+                  <span className="text-xs text-white/40">{admin.uses_pin ? "PIN" : ""}</span>
                 </button>
               </li>
             ))}
-            {admins.length === 0 && <p className="text-sm text-white/50">No administrator with a PIN yet.</p>}
+            {admins.length === 0 && <p className="text-sm text-white/50">No administrator profiles yet.</p>}
           </ul>
         ) : (
           <div className="space-y-4">
