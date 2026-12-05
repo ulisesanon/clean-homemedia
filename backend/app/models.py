@@ -333,6 +333,23 @@ class UserSession(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class KnownDevice(Base):
+    """A browser that has signed in to an account before (see auth.login).
+
+    Wrong passwords typed on a known device only slow down that device, so
+    someone guessing from elsewhere can't lock the owner out. The browser
+    keeps a random token in a cookie; only its hash is stored here.
+    """
+
+    __tablename__ = "known_devices"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class HiddenItem(Base):
     """A video one person chose to hide from their library."""
 

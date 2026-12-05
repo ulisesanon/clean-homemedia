@@ -5,6 +5,7 @@
 import { Trash2, UserPlus } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { addUser, changeUser, listUsers, removeUser, type User } from "@/lib/api";
+import { PasswordForm } from "./PasswordForm";
 
 export const KID_LEVELS: Record<number, string> = {
   1: "Little kids (G, TV-Y, TV-G)",
@@ -16,6 +17,7 @@ export const KID_LEVELS: Record<number, string> = {
 export function PeopleView({ me }: { me: User }) {
   const [users, setUsers] = useState<User[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [resetting, setResetting] = useState<number | null>(null); // whose password form is open
   const [form, setForm] = useState({ username: "", display_name: "", password: "", is_admin: false, is_kid: false, max_rating_level: 2 });
 
   const load = useCallback(async () => {
@@ -73,16 +75,17 @@ export function PeopleView({ me }: { me: User }) {
                 ))}
               </select>
             )}
-            <button
-              type="button"
-              className="rounded-full bg-white/10 px-3 py-1.5 text-sm text-white"
-              onClick={() => {
-                const password = window.prompt(`New password for ${u.display_name} (at least 8 characters):`);
-                if (password) void run(() => changeUser(u.id, { password }));
-              }}
-            >
-              Reset password
-            </button>
+            {u.id !== me.id && (
+              // Your own password is changed from the profile menu, which asks for the current one.
+              <button
+                type="button"
+                aria-expanded={resetting === u.id}
+                className="rounded-full bg-white/10 px-3 py-1.5 text-sm text-white"
+                onClick={() => setResetting(resetting === u.id ? null : u.id)}
+              >
+                Reset password
+              </button>
+            )}
             {u.id !== me.id && (
               <button
                 type="button"
@@ -94,6 +97,23 @@ export function PeopleView({ me }: { me: User }) {
               >
                 <Trash2 size={16} />
               </button>
+            )}
+            {resetting === u.id && (
+              <div className="basis-full">
+                <div className="max-w-sm">
+                  <PasswordForm
+                    title={`New password for ${u.display_name}`}
+                    askCurrent={false}
+                    submitLabel="Set password"
+                    note="They'll be signed out everywhere."
+                    onSubmit={async (_current, next) => {
+                      await changeUser(u.id, { password: next });
+                      setResetting(null);
+                    }}
+                    onCancel={() => setResetting(null)}
+                  />
+                </div>
+              </div>
             )}
           </li>
         ))}

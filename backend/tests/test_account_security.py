@@ -1,0 +1,123 @@
+"""Changing your own password, and the wrong-password limit (auth.py)."""
+
+import pytest
+
+from app import auth
+from tests.conftest import FRONTEND_ORIGIN
+
+ORIGIN = {"Origin": FRONTEND_ORIGIN}
+PASSWORD = "correct horse battery"
+
+
+@pytest.fixture(autouse=True)
+def forget_failures():
+    auth._failures.clear()
+    yield
+    auth._failures.clear()
+
+
+def _login(client, password: str, username: str = "ulises"):
+    return client.post("/api/auth/login", json={"username": username, "password": password}, headers=ORIGIN)
+
+
+def test_own_password_change_needs_the_current_password(admin):
+    no_current = admin.post("/api/auth/password", json={"password": "a brand new pass"}, headers=ORIGIN)
+    assert no_current.status_code == 422
+    wrong = admin.post(
+        "/api/auth/password", json={"current_password": "nope", "password": "a brand new pass"}, headers=ORIGIN
+    )
+    assert wrong.status_code == 403
+    assert admin.get("/api/auth/status").json()["user"]["username"] == "ulises"  # still signed in
+    assert _login(admin, PASSWORD).status_code == 200  # old password still works
+
+    right = admin.post(
+        "/api/auth/password", json={"current_password": PASSWORD, "password": "a brand new pass"}, headers=ORIGIN
+    )
+    assert right.status_code == 200, right.text
+    assert admin.get("/api/auth/status").json()["user"] is None  # signed out everywhere
+    assert _login(admin, PASSWORD).status_code == 401
+    assert _login(admin, "a brand new pass").status_code == 200
+
+
+def test_a_wrong_current_password_changes_nothing_else(admin):
+    answer = admin.post(
+        "/api/auth/password",
+        json={"display_name": "New name", "current_password": "nope", "password": "a brand new pass"},
+        headers=ORIGIN,
+    )
+    assert answer.status_code == 403
+    assert admin.get("/api/auth/status").json()["user"]["display_name"] == "ulises"
+
+
+def test_display_name_alone_needs_no_password(admin):
+    answer = admin.post("/api/auth/password", json={"display_name": "Uli"}, headers=ORIGIN)
+    assert answer.status_code == 200
+    assert answer.json()["display_name"] == "Uli"
+
+
+def test_guessing_the_current_password_is_limited(admin):
+    for _ in range(auth.MAX_FAILED_LOGINS):
+        body = {"current_password": "nope", "password": "a brand new pass"}
+        assert admin.post("/api/auth/password", json=body, headers=ORIGIN).status_code == 403
+    body = {"current_password": PASSWORD, "password": "a brand new pass"}
+    assert admin.post("/api/auth/password", json=body, headers=ORIGIN).status_code == 429
+
+
+def test_admins_cannot_skip_the_check_through_the_people_page(admin):
+    me = admin.get("/api/auth/status").json()["user"]["id"]
+    answer = admin.patch(f"/api/users/{me}", json={"password": "a brand new pass"}, headers=ORIGIN)
+    assert answer.status_code == 409
+    # Resetting someone else's password still works.
+    other = admin.post("/api/users", json={"username": "ana", "password": "ana password 1"}, headers=ORIGIN).json()
+    assert (
+        admin.patch(f"/api/users/{other['id']}", json={"password": "ana password 2"}, headers=ORIGIN).status_code == 200
+    )
+
+
+def test_a_strangers_guesses_do_not_lock_out_a_known_device(admin):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    # `admin` has signed in, so its browser holds a known-device cookie.
+    assert admin.cookies.get(auth.DEVICE_COOKIE)
+    stranger = TestClient(app, base_url="http://localhost")  # same address, no cookies
+    for _ in range(auth.MAX_FAILED_LOGINS):
+        assert _login(stranger, "guess").status_code == 401
+    # Strangers are now locked out of this account, even with the right password...
+    assert _login(stranger, PASSWORD).status_code == 429
+    # ...but the owner's browser still signs in.
+    assert _login(admin, PASSWORD).status_code == 200
+
+
+def test_a_known_device_has_its_own_limit(admin):
+    for _ in range(auth.MAX_FAILED_LOGINS):
+        assert _login(admin, "typo").status_code == 401
+    assert _login(admin, PASSWORD).status_code == 429
+
+
+def test_a_known_device_cookie_only_counts_for_its_own_account(admin):
+    admin.post("/api/users", json={"username": "ana", "password": "ana password 1"}, headers=ORIGIN)
+    # The browser knows "ulises", not "ana": guesses at "ana" use the account-wide limit.
+    for _ in range(auth.MAX_FAILED_LOGINS):
+        assert _login(admin, "guess", "ana").status_code == 401
+    assert _login(admin, "ana password 1", "ana").status_code == 429
+
+
+def test_one_browser_remembers_several_accounts(admin):
+    admin.post("/api/users", json={"username": "ana", "password": "ana password 1"}, headers=ORIGIN)
+    assert _login(admin, "ana password 1", "ana").status_code == 200
+    assert len(admin.cookies.get(auth.DEVICE_COOKIE).split(".")) == 2
+    # Signing in again doesn't add a second entry for the same account.
+    assert _login(admin, PASSWORD).status_code == 200
+    assert len(admin.cookies.get(auth.DEVICE_COOKIE).split(".")) == 2
+
+
+def test_a_password_change_forgets_known_devices(admin):
+    admin.post(
+        "/api/auth/password", json={"current_password": PASSWORD, "password": "a brand new pass"}, headers=ORIGIN
+    )
+    # The old cookie no longer counts: the account-wide limit applies to this browser.
+    for _ in range(auth.MAX_FAILED_LOGINS):
+        assert _login(admin, "guess").status_code == 401
+    assert _login(admin, "a brand new pass").status_code == 429

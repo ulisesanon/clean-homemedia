@@ -333,15 +333,54 @@ class Profile:
 QUALITY_HEIGHTS = {1080: "8M", 720: "3M", 480: "1500k"}
 _RECORD_NAME = re.compile(r"^current(-a\d{1,2}-(?:src|\d{3,4}))?\.json$", re.ASCII)
 
-# Set when a hardware conversion failed (e.g. the graphics card isn't visible
-# to the container): conversions then use the processor until the backend
-# restarts, instead of failing every time.
-_hardware_failed = False
+# Set when the graphics card itself couldn't be used (not visible to the
+# container, driver missing...): conversions then use the processor for
+# HARDWARE_RETRY_SECONDS, then the card is tried again. Only device and driver
+# errors count (_is_device_error); a file the card can't handle (an odd
+# format, a damaged file) falls back to the processor for that file alone,
+# so one bad file no longer turns the card off for everyone.
+HARDWARE_RETRY_SECONDS = 10 * 60
+_hardware_failed_until = 0.0  # time.monotonic() value; 0 = not failed
+
+# Phrases FFmpeg prints when the device or driver is unusable, as opposed to
+# a problem with one file. Lower case; matched anywhere in FFmpeg's output.
+_DEVICE_ERROR_PHRASES = (
+    # VAAPI (Intel/AMD)
+    "failed to initialise vaapi connection",
+    "no va display found",
+    "vainitialize failed",
+    "drm device",  # "Failed to open DRM device /dev/dri/..."
+    "for option 'vaapi_device'",  # the render node is missing or not readable
+    # NVENC / CUDA (NVIDIA)
+    "cannot load libcuda",
+    "cannot load libnvidia-encode",
+    "no nvenc capable devices found",
+    "cuinit(0) failed",
+    "cuda_error_no_device",
+    "cuda_error_not_initialized",
+    "driver does not support the required nvenc api version",
+    # Either
+    "device creation failed",
+    "failed to create a hardware device",
+)
+
+
+def _is_device_error(stderr: str) -> bool:
+    """True when FFmpeg's output says the graphics card or its driver is unusable."""
+    text = stderr.lower()
+    return any(phrase in text for phrase in _DEVICE_ERROR_PHRASES)
+
+
+def _mark_hardware_failed() -> None:
+    global _hardware_failed_until
+    _hardware_failed_until = time.monotonic() + HARDWARE_RETRY_SECONDS
 
 
 def effective_hw_accel() -> str:
-    """The hardware actually used for converting ("none" after a hardware failure)."""
-    return "none" if _hardware_failed else TRANSCODE_HW_ACCEL
+    """The hardware actually used for converting ("none" for a while after a device error)."""
+    if TRANSCODE_HW_ACCEL != "none" and time.monotonic() < _hardware_failed_until:
+        return "none"
+    return TRANSCODE_HW_ACCEL
 
 
 def _scale(height: int | None, tail: str = "") -> str:
@@ -1065,12 +1104,17 @@ def _run_attempts(source: Path, work_dir: Path, profile: Profile) -> subprocess.
             if index:
                 logger.info("HLS: %s worked after an earlier way failed", description)
             return result
-        if options.get("accel", "none") != "none":
-            # The graphics card couldn't do it (not visible to the container,
-            # driver missing...). Use the processor from now on, so playback
-            # still works, until the backend restarts.
-            global _hardware_failed
-            _hardware_failed = True
+        if options.get("accel", "none") != "none" and _is_device_error(result.stderr):
+            # The graphics card itself is unusable (not visible to the
+            # container, driver missing...): use the processor for a while
+            # instead of failing on the card every time. Any other failure
+            # (this one file) just moves on to the processor for this file.
+            logger.warning(
+                "HLS: the graphics card (%s) isn't usable; using the processor for the next %d minutes",
+                options["accel"],
+                HARDWARE_RETRY_SECONDS // 60,
+            )
+            _mark_hardware_failed()
         if (work_dir / "index.m3u8").exists():
             # It failed part-way: segments are out and may be playing, so
             # starting over in this folder would mix two conversions. Report it.

@@ -179,7 +179,8 @@ export const setupFirstAccount = (username: string, password: string, displayNam
 export const signIn = (username: string, password: string) =>
   call<{ user: User }>("/api/auth/login", json("POST", { username, password }));
 export const signOut = () => call<{ signed_out: boolean }>("/api/auth/logout", { method: "POST" });
-export const changeOwnPassword = (password: string) => call<User>("/api/auth/password", json("POST", { password }));
+export const changeOwnPassword = (currentPassword: string, password: string) =>
+  call<User>("/api/auth/password", json("POST", { current_password: currentPassword, password }));
 export const listUsers = () => call<User[]>("/api/users");
 export const addUser = (user: {
   username: string;
