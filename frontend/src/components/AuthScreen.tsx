@@ -13,7 +13,7 @@ import {
   type User,
 } from "@/lib/api";
 import { ArrowLeft, UserPlus } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 
 type Props = { needsSetup: boolean; onSignedIn: (user: User) => void };
 
@@ -87,18 +87,49 @@ function FirstSetup({ onSignedIn }: { onSignedIn: (user: User) => void }) {
   );
 }
 
+const ADMIN_HOLD_MS = 2000;
+
 function ProfilePicker({ onSignedIn }: { onSignedIn: (user: User) => void }) {
   const [profiles, setProfiles] = useState<PublicProfile[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selected, setSelected] = useState<PublicProfile | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [tapError, setTapError] = useState<string | null>(null);
+  // Admin tiles stay hidden until someone holds "Who's watching?" for ~2s.
+  const [showAdmins, setShowAdmins] = useState(false);
+  const [holding, setHolding] = useState(false);
+  const holdTimer = useRef<number | null>(null);
 
   useEffect(() => {
     listProfiles()
       .then((data) => setProfiles(data.profiles))
       .catch((err: unknown) => setLoadError(err instanceof Error ? err.message : String(err)));
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (holdTimer.current != null) window.clearTimeout(holdTimer.current);
+    };
+  }, []);
+
+  function startHold() {
+    if (showAdmins) return;
+    setHolding(true);
+    if (holdTimer.current != null) window.clearTimeout(holdTimer.current);
+    holdTimer.current = window.setTimeout(() => {
+      setShowAdmins(true);
+      setHolding(false);
+      holdTimer.current = null;
+    }, ADMIN_HOLD_MS);
+  }
+
+  function endHold() {
+    setHolding(false);
+    if (holdTimer.current != null) {
+      window.clearTimeout(holdTimer.current);
+      holdTimer.current = null;
+    }
+  }
 
   async function openProfile(profile: PublicProfile) {
     setTapError(null);
@@ -127,20 +158,47 @@ function ProfilePicker({ onSignedIn }: { onSignedIn: (user: User) => void }) {
     );
   }
 
+  const household = (profiles ?? []).filter((p) => !p.is_admin);
+  const admins = (profiles ?? []).filter((p) => p.is_admin);
+  const visible = showAdmins ? [...household, ...admins] : household;
+
   return (
     <main className="room flex min-h-screen flex-col items-center justify-center px-4 py-16">
-      <h1 className="mb-3 text-center text-4xl font-bold tracking-tight text-white sm:text-5xl">Who&apos;s watching?</h1>
-      <p className="mb-12 text-center text-white/50">Tap a profile to continue. Some profiles ask for a PIN.</p>
+      <h1
+        className="mb-3 touch-none select-none text-center text-4xl font-bold tracking-tight text-white sm:text-5xl"
+        data-testid="whos-watching"
+        aria-label="Who's watching? Hold to show administrator profiles."
+        onPointerDown={startHold}
+        onPointerUp={endHold}
+        onPointerLeave={endHold}
+        onPointerCancel={endHold}
+        onContextMenu={(e) => e.preventDefault()}
+      >
+        Who&apos;s watching?
+      </h1>
+      <p className="mb-12 text-center text-white/50">
+        {holding
+          ? "Keep holding…"
+          : showAdmins
+            ? "Administrator profiles are visible. Tap one to continue."
+            : "Tap a profile to continue. Some profiles ask for a PIN."}
+      </p>
       {loadError && <p className="mb-6 text-rose-300">{loadError}</p>}
       {tapError && <p className="mb-6 text-rose-300">{tapError}</p>}
       {!profiles && !loadError && <p className="text-white/50">Loading profiles…</p>}
       {profiles && profiles.length === 0 && <p className="text-white/50">No profiles yet.</p>}
+      {profiles && visible.length === 0 && (
+        <p className="mb-6 max-w-sm text-center text-white/50">
+          No family profiles yet. Press and hold &ldquo;Who&apos;s watching?&rdquo; to open the administrator profile.
+        </p>
+      )}
       <ul className="flex flex-wrap items-start justify-center gap-8 sm:gap-10">
-        {(profiles ?? []).map((profile) => (
+        {visible.map((profile) => (
           <li key={profile.id}>
             <button
               type="button"
               data-testid="profile-tile"
+              data-admin={profile.is_admin ? "true" : "false"}
               disabled={busyId === profile.id}
               onClick={() => void openProfile(profile)}
               className="group flex w-28 flex-col items-center gap-3 sm:w-36 disabled:opacity-60"
