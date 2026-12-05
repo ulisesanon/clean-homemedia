@@ -1,5 +1,9 @@
 """Watch Party rooms (watchparty.py): state changes, members and the live connection."""
 
+import threading
+import time
+
+import anyio
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
@@ -166,6 +170,74 @@ def test_a_member_id_is_reused_only_when_no_connection_holds_it(admin):
         # A second tab while the first is still connected: a member of its own.
         second_tab = watchparty.join_room(db, code, "Ana", first["id"], {first["id"]})
     assert second_tab["id"] != first["id"]
+
+
+class _FakeSocket:
+    """Just enough of a WebSocket for handle_websocket, driven by the test."""
+
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+        self.snapshot = anyio.Event()
+        self._incoming = anyio.create_memory_object_stream(10)
+
+    async def accept(self) -> None:
+        pass
+
+    async def send_json(self, message: dict) -> None:
+        self.sent.append(message)
+        if message["type"] == "snapshot":
+            self.snapshot.set()
+
+    async def receive(self) -> dict:
+        return await self._incoming[1].receive()
+
+    async def disconnect(self) -> None:
+        await self._incoming[0].send({"type": "websocket.disconnect"})
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        pass
+
+
+def test_a_quick_reconnect_with_the_same_member_id_keeps_the_viewer_listed(admin, monkeypatch):
+    """The old connection's clean-up must not delete the member the new one took over.
+
+    The old connection's database clean-up is made slow (it starts, then
+    waits), and the new connection arrives in the middle of it every time, as
+    with React's development mode reconnecting. Before the fix, the new
+    connection reused the member and the late delete removed it from the room.
+    """
+    code = _new_room(admin, add_video())["room"]["room_code"]
+    cleanup_started = threading.Event()
+    real_leave_room = watchparty.leave_room
+
+    def slow_leave_room(db, member_id):
+        cleanup_started.set()
+        time.sleep(0.5)
+        real_leave_room(db, member_id)
+
+    monkeypatch.setattr(watchparty, "leave_room", slow_leave_room)
+
+    async def scenario() -> tuple[int, list[int]]:
+        old, new = _FakeSocket(), _FakeSocket()
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(watchparty.handle_websocket, old, code, "Host", None, "tab")
+            await old.snapshot.wait()
+            member_id = old.sent[0]["you"]["id"]
+            await old.disconnect()
+            # Wait (without blocking the event loop) until the clean-up is on
+            # its way: the old connection has left the hub by then.
+            while not cleanup_started.is_set():
+                await anyio.sleep(0.01)
+            tasks.start_soon(watchparty.handle_websocket, new, code, "Host", member_id, "tab")
+            await new.snapshot.wait()
+            me = new.sent[0]["you"]["id"]
+            await anyio.sleep(0.8)  # the old clean-up (0.5 s) has finished by now
+            state = await watchparty.run_db(watchparty.get_room_state, code, watchparty.hub.connected_member_ids(code))
+            await new.disconnect()
+        return me, [m["id"] for m in state["members"]]
+
+    me, listed = anyio.run(scenario)
+    assert me in listed
 
 
 def test_a_member_of_another_room_isnt_borrowed(admin):
