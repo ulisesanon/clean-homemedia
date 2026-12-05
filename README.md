@@ -43,8 +43,9 @@ What it does now:
   app ("Add to Home Screen"). On the Razer it can use the NVIDIA graphics card
   for conversions: see [docs/install-razer.md](docs/install-razer.md).
 
-Not built yet: Chromecast, native phone/TV apps, Infuse handoff, and
-automatic quality switching while playing (you pick the quality).
+Not built yet: Chromecast, native phone/TV apps, Infuse handoff, chat in
+Watch Party, and automatic quality switching while playing (you pick the
+quality).
 
 The full build order is in [CLAUDE.md](CLAUDE.md).
 
