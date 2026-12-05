@@ -5,6 +5,7 @@
 // LivePlayer above. The page checks for channels and guide data while this tab is open.
 // Until channels exist, a sample guide shows what it will look like.
 
+import { LivePlaylistPanel } from "@/components/LivePlaylistPanel";
 import { TvGuide } from "@/components/TvGuide";
 import type { GuideEntry, LiveChannel, LiveChannelList } from "@/lib/api";
 import { type GuideBlock, type GuideRow, sampleGuide, sampleGuideMarks } from "@/lib/samples";
@@ -66,9 +67,11 @@ type Props = {
   loadError: string | null;
   playingId: number | null;
   onPlay: (channel: LiveChannel) => void;
+  isAdmin: boolean; // administrators can add or change the channel playlist here
+  onPlaylistChanged: () => void;
 };
 
-export function LiveTvView({ list, loadError, playingId, onPlay }: Props) {
+export function LiveTvView({ list, loadError, playingId, onPlay, isAdmin, onPlaylistChanged }: Props) {
   const channels = list?.channels ?? [];
   const real = channels.length > 0 ? guideRows(channels) : null;
 
@@ -87,11 +90,10 @@ export function LiveTvView({ list, loadError, playingId, onPlay }: Props) {
 
       {loadError && <p className="text-rose-300">Couldn&apos;t load the channels: {loadError}</p>}
 
-      {list && !list.m3u_configured && (
+      {list && isAdmin && <LivePlaylistPanel configured={list.m3u_configured} onChanged={onPlaylistChanged} />}
+      {list && !list.m3u_configured && !isAdmin && (
         <p className="rounded-xl bg-surface p-4 text-sm text-white/60 ring-1 ring-white/10">
-          Live TV isn&apos;t set up yet. Add your channel playlist (<code>LIVE_TV_M3U_URL</code>) and, optionally, a
-          guide (<code>LIVE_TV_XMLTV_URL</code>) to the <code>.env</code> file and restart the backend.
-          The steps are in <code>livetv/README.md</code>.
+          Live TV isn&apos;t set up yet. An administrator can add the channel playlist on this page.
         </p>
       )}
       {list?.m3u_configured && channels.length === 0 && (

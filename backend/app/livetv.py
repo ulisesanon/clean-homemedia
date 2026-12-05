@@ -2,8 +2,10 @@
 
 How it fits together:
 
-1. M3U playlist (LIVE_TV_M3U_URL). A plain text list of channels, used by
-   most IPTV services. Each channel is two lines:
+1. M3U playlist. A plain text list of channels, used by most IPTV services.
+   An administrator adds it on the Live TV page, as a link or an uploaded
+   file (stored in the live_tv_playlist table); otherwise LIVE_TV_M3U_URL
+   from the .env file is used. Each channel is two lines:
 
        #EXTINF:-1 tvg-id="news.one" tvg-logo="http://.../logo.png" group-title="News",News One
        http://provider.example/live/news-one.ts
@@ -59,7 +61,7 @@ import httpx
 from sqlalchemy import delete, func, insert, select
 from sqlalchemy.orm import Session
 
-from app.models import LiveChannel, ProgramGuideEntry
+from app.models import LiveChannel, LiveTvPlaylist, ProgramGuideEntry
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -95,6 +97,9 @@ FEED_DEADLINE_SECONDS = 120  # downloading a playlist or guide
 PLAYLIST_DEADLINE_SECONDS = 15  # fetching one HLS playlist for the player
 # Biggest playlist/guide file accepted (guides for many channels can be large).
 MAX_FEED_BYTES = 200 * 1024 * 1024
+# Biggest playlist file accepted from the Live TV page (an upload is kept in
+# the database so the automatic refresh can read it again).
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 # Biggest HLS playlist relayed (they're small text files).
 MAX_PLAYLIST_BYTES = 2 * 1024 * 1024
 # Live video is relayed in pieces of this size.
@@ -131,19 +136,26 @@ class LiveTvError(Exception):
 
 
 def redact(location: str) -> str:
-    """An address safe to show and log: without user name, password or ?query.
+    """An address safe to show and log: without user name, password, ?query or inner folders.
 
-    IPTV addresses often carry the account's credentials (for example
-    http://host/get.php?username=...&password=...), and messages end up on the
-    web page and in the logs.
+    IPTV addresses often carry the account's credentials, in the query
+    (http://host/get.php?username=...&password=...) or in the path
+    (http://host/live/USER/PASS/list.m3u), and messages end up on the web
+    page and in the logs. So only the host and the file name are kept:
+    http://host/…/list.m3u (path credentials found by a CodeRabbit review).
     """
     parts = urlsplit(location)
     if not parts.scheme or parts.scheme == "file":
         return location
     host = parts.hostname or ""
-    if parts.port:
-        host += f":{parts.port}"
-    return urlunsplit((parts.scheme, host, parts.path, "…" if parts.query else "", ""))
+    try:
+        if parts.port:
+            host += f":{parts.port}"
+    except ValueError:
+        pass  # a malformed port number: leave it out
+    segments = parts.path.split("/")
+    path = parts.path if len(segments) <= 2 else f"/…/{segments[-1]}"
+    return urlunsplit((parts.scheme, host, path, "…" if parts.query else "", ""))
 
 
 def _clean(value: str | None, limit: int) -> str | None:
@@ -212,6 +224,56 @@ def load_feed(location: str) -> bytes:
         except OSError as error:
             raise FeedError(f"{location}: couldn't read the file ({error.strerror})") from error
     raise FeedError(f"{redact(location)}: unsupported address (use http, https, file:// or a path)")
+
+
+async def _download_checked(location: str) -> bytes:
+    """Download a playlist whose address was typed on the Live TV page.
+
+    Unlike LIVE_TV_M3U_URL (which only the server's owner can set), this
+    address comes from the web page, so it gets the relay's protection: every
+    hop, redirects included, must be on the public internet, unless its host
+    is listed in LIVE_TV_TRUSTED_HOSTS. That stops the page being used to make
+    the server fetch addresses on your home network or the server itself.
+    """
+    shown = redact(location)
+    client = httpx.AsyncClient(timeout=TIMEOUTS, follow_redirects=False)
+    try:
+        with anyio.fail_after(FEED_DEADLINE_SECONDS):
+            response, _final = await _send_relayed(client, location, {}, None, refuse_downgrade=True)
+            try:
+                if response.status_code >= 400:
+                    raise FeedError(f"{shown}: the server answered HTTP {response.status_code}")
+                data = bytearray()
+                async for chunk in response.aiter_bytes():
+                    data.extend(chunk)
+                    if len(data) > MAX_FEED_BYTES:
+                        raise FeedError(f"{shown}: larger than {MAX_FEED_BYTES // (1024 * 1024)} MB")
+                return bytes(data)
+            finally:
+                await response.aclose()
+    except TimeoutError as error:
+        raise FeedError(f"{shown}: took longer than {FEED_DEADLINE_SECONDS} s to download") from error
+    except LiveTvError as error:
+        if error.status_code == 403:
+            raise FeedError(
+                f"{shown}: points at a private network address, which isn't allowed for a playlist added on "
+                "the page (list the host in LIVE_TV_TRUSTED_HOSTS if it's a device you trust)"
+            ) from error
+        raise FeedError(f"{shown}: {error.message}") from error
+    except httpx.TimeoutException as error:
+        raise FeedError(f"{shown}: timed out") from error
+    except httpx.HTTPError as error:
+        raise FeedError(f"{shown}: couldn't connect ({type(error).__name__})") from error
+    finally:
+        with anyio.CancelScope(shield=True):
+            await client.aclose()
+
+
+def load_checked_feed(location: str) -> bytes:
+    """_download_checked for the synchronous refresh code (runs in a worker thread)."""
+    if urlsplit(location).scheme.lower() not in ("http", "https"):
+        raise FeedError(f"{redact(location)}: only http and https links can be added on the page")
+    return anyio.run(_download_checked, location)
 
 
 def _as_text(data: bytes) -> str:
@@ -293,7 +355,8 @@ def parse_m3u(text: str) -> tuple[list[ParsedChannel], list[str]]:
         elif pending is None:
             warnings.append(f"line {number}: stream address without a #EXTINF line before it; skipped")
         else:
-            name = pending.pop("name") or _clean(line, 255) or "Unnamed channel"
+            # No name: show the address shortened (it may carry the login), never in full.
+            name = pending.pop("name") or _clean(redact(line), 255) or "Unnamed channel"
             channels.append(ParsedChannel(name=name, stream_url=line.replace("\x00", ""), **pending))
             pending = None
     if not channels:
@@ -423,8 +486,148 @@ def parse_xmltv(data: bytes) -> ParsedGuide:
 _refresh_lock = threading.Lock()
 
 
-def is_configured() -> dict:
-    return {"m3u_configured": bool(LIVE_TV_M3U_URL), "xmltv_configured": bool(LIVE_TV_XMLTV_URL)}
+@dataclass
+class PlaylistSource:
+    """Where the channel list comes from right now.
+
+    origin: "url" or "file" (added on the Live TV page), "env"
+    (LIVE_TV_M3U_URL), or "none" (Live TV isn't set up).
+    """
+
+    origin: str
+    location: str = ""  # the address or path ("" for an uploaded file)
+    file_name: str | None = None
+    updated_at: datetime | None = None
+
+
+def _stored_playlist(db: Session) -> LiveTvPlaylist | None:
+    return db.get(LiveTvPlaylist, 1)
+
+
+def playlist_source(db: Session) -> PlaylistSource:
+    """The page's playlist if one was added there, else LIVE_TV_M3U_URL, else none."""
+    stored = _stored_playlist(db)
+    if stored is not None:
+        return PlaylistSource(stored.kind, stored.url or "", stored.file_name, stored.updated_at)
+    if LIVE_TV_M3U_URL:
+        return PlaylistSource("env", LIVE_TV_M3U_URL)
+    return PlaylistSource("none")
+
+
+def is_configured(db: Session) -> dict:
+    return {
+        "m3u_configured": playlist_source(db).origin != "none",
+        "xmltv_configured": bool(LIVE_TV_XMLTV_URL),
+    }
+
+
+def playlist_info(db: Session) -> dict:
+    """What the Live TV page shows about the playlist (never the full address: it may hold a login)."""
+    source = playlist_source(db)
+    shown = redact(source.location) if source.origin in ("url", "env") and source.location else None
+    if source.origin == "env" and urlsplit(source.location).scheme.lower() in ("", "file"):
+        shown = source.location  # a path on the server carries no login
+    return {
+        "origin": source.origin,
+        "address": shown,
+        "file_name": source.file_name,
+        "updated_at": source.updated_at,
+        "env_configured": bool(LIVE_TV_M3U_URL),
+    }
+
+
+def _read_playlist(db: Session, source: PlaylistSource) -> str:
+    if source.origin == "file":
+        stored = _stored_playlist(db)
+        return (stored.content if stored else None) or ""
+    if source.origin == "url":
+        return _as_text(load_checked_feed(source.location))
+    return _as_text(load_feed(source.location))
+
+
+@contextlib.contextmanager
+def _hold_refresh_lock():
+    """Only one refresh (or playlist change) at a time; a second one gets 409."""
+    if not _refresh_lock.acquire(blocking=False):
+        raise LiveTvError(409, "A Live TV refresh is already running. Try again in a moment.")
+    try:
+        yield
+    finally:
+        _refresh_lock.release()
+
+
+def set_playlist_url(db: Session, url: str) -> dict:
+    """Use the playlist at this web address from now on (checked first). Returns the refresh summary.
+
+    The playlist is downloaded and read before anything is saved, so a wrong
+    link leaves the current channels as they are (400 with the reason).
+    """
+    url = url.strip()
+    try:
+        httpx.URL(url)  # refuses what the downloader couldn't use (e.g. a port above 65535)
+        valid = urlsplit(url).scheme.lower() in ("http", "https") and bool(urlsplit(url).hostname)
+        urlsplit(url).port  # noqa: B018 - raises ValueError for a malformed port
+    except (ValueError, httpx.InvalidURL):
+        valid = False
+    if not valid:
+        raise LiveTvError(400, "Enter a web address starting with http:// or https://.")
+    if len(url) > 2000:
+        raise LiveTvError(400, "That address is too long.")
+    with _hold_refresh_lock():
+        try:
+            text = _as_text(load_checked_feed(url))
+        except FeedError as error:
+            raise LiveTvError(400, f"Couldn't load that playlist: {error}") from error
+        parsed = parse_m3u(text)
+        if not parsed[0]:
+            raise LiveTvError(400, "No channels were found at that address. Is it an M3U playlist?")
+        _store_playlist(db, kind="url", url=url, file_name=None, content=None)
+        return _refresh(db, parsed)
+
+
+def set_playlist_file(db: Session, file_name: str, data: bytes) -> dict:
+    """Use an uploaded playlist file from now on. Returns the refresh summary."""
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise LiveTvError(413, f"That file is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB.")
+    text = _as_text(data).replace("\x00", "")
+    parsed = parse_m3u(text)
+    if not parsed[0]:
+        raise LiveTvError(400, "No channels were found in that file. Is it an M3U playlist?")
+    with _hold_refresh_lock():
+        name = _clean(Path(file_name.replace("\\", "/")).name, 255) or "playlist.m3u"
+        _store_playlist(db, kind="file", url=None, file_name=name, content=text)
+        return _refresh(db, parsed)
+
+
+def remove_playlist(db: Session) -> dict:
+    """Forget the playlist added on the page (LIVE_TV_M3U_URL is used again, if set)."""
+    with _hold_refresh_lock():
+        stored = _stored_playlist(db)
+        if stored is not None:
+            db.delete(stored)
+            db.commit()
+        if LIVE_TV_M3U_URL:
+            return _refresh(db)
+        return {
+            **is_configured(db),
+            "status": "not_configured",
+            "channels_count": 0,
+            "guide_entries_count": 0,
+            "warnings": [],
+            "errors": [],
+        }
+
+
+def _store_playlist(db: Session, *, kind: str, url: str | None, file_name: str | None, content: str | None) -> None:
+    """Remember the page's playlist. Not committed here: saving the channels commits both together."""
+    stored = _stored_playlist(db) or LiveTvPlaylist(id=1)
+    stored.kind = kind
+    stored.url = url
+    stored.file_name = file_name
+    stored.content = content
+    stored.updated_at = datetime.now(UTC)
+    db.add(stored)
+    db.flush()
 
 
 def refresh(db: Session) -> dict:
@@ -433,28 +636,26 @@ def refresh(db: Session) -> dict:
     Returns a summary: status ("ok", "partial", "not_configured", "error"),
     how many channels and guide entries are stored, and any warnings.
     """
-    if not _refresh_lock.acquire(blocking=False):
-        raise LiveTvError(409, "A Live TV refresh is already running. Try again in a moment.")
-    try:
+    with _hold_refresh_lock():
         return _refresh(db)
-    finally:
-        _refresh_lock.release()
 
 
-def _refresh(db: Session) -> dict:
+def _refresh(db: Session, parsed: tuple[list[ParsedChannel], list[str]] | None = None) -> dict:
+    """The refresh itself (the caller holds _refresh_lock). `parsed`: a playlist already read."""
     warnings: list[str] = []
     errors: list[str] = []
-    summary = {**is_configured(), "status": "ok", "channels_count": 0, "guide_entries_count": 0}
+    source = playlist_source(db)
+    summary = {**is_configured(db), "status": "ok", "channels_count": 0, "guide_entries_count": 0}
 
-    if not LIVE_TV_M3U_URL:
-        warnings.append("Live TV isn't set up: LIVE_TV_M3U_URL is empty (see livetv/README.md).")
+    if source.origin == "none":
+        warnings.append("Live TV isn't set up: add a channel playlist on the Live TV page (see livetv/README.md).")
         summary["status"] = "not_configured"
     else:
         try:
-            channels, m3u_warnings = parse_m3u(_as_text(load_feed(LIVE_TV_M3U_URL)))
+            channels, m3u_warnings = parsed if parsed is not None else parse_m3u(_read_playlist(db, source))
             warnings += [f"playlist: {w}" for w in m3u_warnings]
             if channels:
-                _save_channels(db, channels)
+                _save_channels(db, channels, from_local_file=source_is_local(source))
             else:
                 errors.append("playlist: no channels found, so the channel list was left as it was")
         except FeedError as error:
@@ -469,7 +670,7 @@ def _refresh(db: Session) -> dict:
                 warnings.append(f"guide: {unmatched} programme(s) didn't match any channel in the playlist")
         except FeedError as error:
             errors.append(f"guide: {error}; the guide was left as it was")
-    elif LIVE_TV_M3U_URL:
+    elif source.origin != "none":
         warnings.append("No programme guide: LIVE_TV_XMLTV_URL is empty, so Now/Next won't show.")
 
     summary["channels_count"] = db.scalar(select(func.count()).select_from(LiveChannel))
@@ -495,7 +696,7 @@ def _channel_keys(channels: list[ParsedChannel]) -> list[str]:
     return keys
 
 
-def _save_channels(db: Session, channels: list[ParsedChannel]) -> None:
+def _save_channels(db: Session, channels: list[ParsedChannel], from_local_file: bool) -> None:
     """Update channels already saved, add new ones, remove ones no longer in the playlist.
 
     Existing rows are updated in place (not "insert or update"), so a channel
@@ -516,6 +717,7 @@ def _save_channels(db: Session, channels: list[ParsedChannel]) -> None:
         row.logo_url = channel.logo_url
         row.stream_url = channel.stream_url
         row.channel_number = channel.channel_number
+        row.from_local_file = from_local_file
         row.updated_at = now
     # Channels that left the playlist go (the database deletes their guide
     # entries with them: ondelete="CASCADE" in models.py).
@@ -736,15 +938,27 @@ class OpenStream:
 LIVE_TV_TRUSTED_HOSTS = {h.strip().lower() for h in os.environ.get("LIVE_TV_TRUSTED_HOSTS", "").split(",") if h.strip()}
 
 
-def playlist_is_local() -> bool:
-    """True when the channel list is your own file (a path or file://), not a provider's web address."""
-    return urlsplit(LIVE_TV_M3U_URL).scheme.lower() in ("", "file")
+def source_is_local(source: PlaylistSource) -> bool:
+    """True when the channel list is your own file on the server (LIVE_TV_M3U_URL set to a path or file://).
+
+    A playlist added on the Live TV page (link or upload) never counts: anyone
+    with an administrator sign-in could add one, so its channels get the full
+    private-network check. Recorded on each channel when it's saved
+    (LiveChannel.from_local_file).
+    """
+    return source.origin == "env" and urlsplit(source.location).scheme.lower() in ("", "file")
 
 
-def trusted_channel_host(stream_url: str) -> str | None:
-    """The channel's host if you chose it yourself (see above), else None (fully checked)."""
-    host = (urlsplit(stream_url).hostname or "").lower()
-    return host if host and playlist_is_local() else None
+def trusted_channel_host(channel: LiveChannel, source: PlaylistSource) -> str | None:
+    """The channel's host if you chose it yourself (see above), else None (fully checked).
+
+    Both must hold: the channel was read from your own file, and your own
+    file is still the playlist in use. So channels left from a removed page
+    playlist, or from a local file you've since replaced in .env with a web
+    address, get the full check even before a refresh replaces them.
+    """
+    host = (urlsplit(channel.stream_url).hostname or "").lower()
+    return host if host and channel.from_local_file and source_is_local(source) else None
 
 
 RELAY_TOKEN_SECONDS = 10 * 60
@@ -832,18 +1046,30 @@ async def _approved_addresses(host: str, port: int) -> list[str]:
 
 
 async def _send_relayed(
-    client: httpx.AsyncClient, address: str, headers: dict, channel_host: str | None
+    client: httpx.AsyncClient,
+    address: str,
+    headers: dict,
+    channel_host: str | None,
+    refuse_downgrade: bool = False,
 ) -> tuple[httpx.Response, str]:
     """Fetch an address from a provider's playlist, checking every hop (redirects too).
 
     Returns the response and the final address (by name, for resolving the
     playlist's relative addresses). The channel's own host, which you
-    configured, is connected to normally.
+    configured, is connected to normally. refuse_downgrade: an https address
+    may not redirect to plain http (used for playlist links added on the
+    page, whose ?query usually carries the IPTV login).
     """
+    previous_scheme = ""
     for _hop in range(MAX_RELAY_REDIRECTS + 1):
         target = httpx.URL(address)
         if target.scheme not in ("http", "https"):
             raise LiveTvError(502, "The channel's playlist points at an address the relay doesn't support.")
+        if refuse_downgrade and previous_scheme == "https" and target.scheme == "http":
+            raise LiveTvError(
+                502, "The secure (https) address redirected to an insecure (http) one, so it wasn't followed."
+            )
+        previous_scheme = target.scheme
         host = target.host.lower()
         if (channel_host and host == channel_host) or host in LIVE_TV_TRUSTED_HOSTS:
             request = client.build_request("GET", target, headers=headers)

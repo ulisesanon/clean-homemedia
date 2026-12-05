@@ -134,6 +134,8 @@ def _add_missing_columns() -> None:
                 "missing_since TIMESTAMPTZ",
             )
         ),
+        # Live TV: which channels came from your own playlist file (see models.LiveChannel).
+        "ALTER TABLE live_channels ADD COLUMN IF NOT EXISTS from_local_file BOOLEAN NOT NULL DEFAULT FALSE",
         "CREATE INDEX IF NOT EXISTS ix_media_items_added_at ON media_items (added_at)",
         "CREATE INDEX IF NOT EXISTS ix_media_items_show_title ON media_items (show_title)",
         "CREATE INDEX IF NOT EXISTS ix_media_items_tmdb_id ON media_items (tmdb_id)",

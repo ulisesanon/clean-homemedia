@@ -53,6 +53,8 @@ def test_identical_twins_get_distinct_keys():
 def test_redact_hides_credentials_and_query():
     assert redact("http://user:secret@host:8080/get.php?username=u&password=p") == "http://host:8080/get.php?…"
     assert redact("https://host/path") == "https://host/path"
+    assert redact("https://host/live/alice/s3cret/list.m3u") == "https://host/…/list.m3u"
+    assert redact("http://host:99999/a/b") == "http://host/…/b"
     assert redact("/livetv/local.m3u") == "/livetv/local.m3u"
     assert redact("file:///livetv/local.m3u") == "file:///livetv/local.m3u"
 

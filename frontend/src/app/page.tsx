@@ -138,6 +138,8 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
   // Live TV (adults only).
   const [live, setLive] = useState<LiveChannelList | null>(null);
   const [liveError, setLiveError] = useState<string | null>(null);
+  // Bumped after the channel playlist changes, to reload the channels at once.
+  const [liveReload, setLiveReload] = useState(0);
   const [watchingId, setWatchingId] = useState<number | null>(null);
   const watching = live?.channels.find((channel) => channel.id === watchingId) ?? null;
 
@@ -203,7 +205,7 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [user.is_kid, view]);
+  }, [user.is_kid, view, liveReload]);
 
   // Something plays on another tab than the one it started on: it's in the corner.
   const playerDocked = (playing !== null && view !== playView) || (watching !== null && view !== watchView);
@@ -517,7 +519,14 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
 
         {!user.is_kid && (
           <TabPanel id="live" active={view === "live"}>
-            <LiveTvView list={live} loadError={liveError} playingId={watchingId} onPlay={watch} />
+            <LiveTvView
+              list={live}
+              loadError={liveError}
+              playingId={watchingId}
+              onPlay={watch}
+              isAdmin={user.is_admin}
+              onPlaylistChanged={() => setLiveReload((n) => n + 1)}
+            />
           </TabPanel>
         )}
 

@@ -8,6 +8,8 @@ Tables:
 - "live_channels": the Live TV channels from your M3U playlist.
 - "program_guide": what's on each channel and when, from your XMLTV guide.
   Both are filled in by livetv.py (POST /api/livetv/refresh).
+- "live_tv_playlist": the channel playlist chosen on the Live TV page (a
+  link or an uploaded file), at most one row (livetv.py).
 - "watch_party_rooms": a shared viewing of one video, with its playback state
   (where it is, playing or paused), so everyone in the room stays in step.
 - "watch_party_members": who is in each room. Both are managed by
@@ -25,6 +27,7 @@ from datetime import datetime
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
     DateTime,
     ForeignKey,
     Index,
@@ -175,6 +178,13 @@ class LiveChannel(Base):
     # for raw streams; the backend relays it (GET /api/livetv/stream/{id}).
     stream_url: Mapped[str] = mapped_column(Text)
     channel_number: Mapped[int | None]
+    # True only when this channel was read from your own playlist file on the
+    # server (LIVE_TV_M3U_URL set to a path). Only then may its host be on
+    # your home network. Stored per channel, not worked out from the current
+    # setting: after a page-added playlist is removed, its channels stay in
+    # the database until the next playlist replaces them, and must never get
+    # the exemption meant for your own file (found by a CodeRabbit review).
+    from_local_file: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
@@ -202,6 +212,26 @@ class ProgramGuideEntry(Base):
     # Always stored in UTC (converted from whatever time zone the guide uses).
     start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class LiveTvPlaylist(Base):
+    """The channel playlist added on the Live TV page (one row at most, id 1).
+
+    When it exists it is used instead of LIVE_TV_M3U_URL from the .env file.
+    """
+
+    __tablename__ = "live_tv_playlist"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(10))  # "url" or "file"
+    # The playlist's web address. IPTV addresses usually carry the account's
+    # login, so it's never sent back to the page (only a shortened form).
+    url: Mapped[str | None] = mapped_column(Text)
+    file_name: Mapped[str | None] = mapped_column(String(255))
+    # An uploaded playlist's text, kept so the automatic refresh can read it
+    # again. deferred: only loaded when it's actually read (it can be large).
+    content: Mapped[str | None] = mapped_column(Text, deferred=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class WatchPartyRoom(Base):

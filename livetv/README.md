@@ -5,7 +5,20 @@ Live TV needs two things from your TV provider (or any IPTV source):
 1. **A channel playlist** (an `.m3u` or `.m3u8` file). It lists the channels and where each one's video comes from.
 2. **A programme guide** (an XMLTV file, usually `.xml`). It lists what's on and when. This one is optional: without it, channels still play, but "Now" and "Next" stay empty.
 
-## Setting it up
+## Setting it up (the easy way: on the Live TV page)
+
+Sign in with an administrator account, open **Live TV**, and use the **Channel playlist** box at the top:
+
+- **Paste a link**: paste the M3U link your provider gave you (it often looks like `http://provider.example/get.php?username=...&password=...&type=m3u_plus`) and press **Use this link**.
+- **Upload a file**: pick the `.m3u` or `.m3u8` file from your computer (up to 50 MB).
+
+The server reads the playlist straight away. If it finds channels, they appear in the guide below; if not (a wrong link, or a file that isn't a playlist), you get a message and nothing changes. The link is kept on your server and only ever shown shortened, because IPTV links usually contain your account's login. An uploaded file is kept in the database, so the hourly refresh keeps working.
+
+For safety, a link added on the page must be on the public internet: links to your home network (for example a TV tuner at `192.168.1.20`) are refused, and so are channels in a page-added playlist that point there. To allow a device you trust, list its address in `LIVE_TV_TRUSTED_HOSTS` in `.env` (e.g. `LIVE_TV_TRUSTED_HOSTS=192.168.1.20`) and restart the backend.
+
+A playlist added on the page is used instead of `LIVE_TV_M3U_URL`. **Remove** forgets it (the `.env` setting is used again, if there is one). The programme guide is still set with `LIVE_TV_XMLTV_URL` below.
+
+## Setting it up with the `.env` file
 
 Open (or create) the `.env` file next to `docker-compose.yml` and add:
 
