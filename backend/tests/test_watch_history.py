@@ -2,6 +2,7 @@
 "watched" when you start it again. Needs the test database (see conftest)."""
 
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -49,6 +50,13 @@ def _age_finishes(media_id, by: timedelta) -> None:
             .values(finished_at=WatchHistory.finished_at - by)
         )
         db.commit()
+
+
+def _run_at_once(work, count: int = 5) -> None:
+    """Run `work` in `count` threads at once; fail if any of them raised."""
+    with ThreadPoolExecutor(count) as pool:
+        for future in [pool.submit(work) for _ in range(count)]:
+            future.result()
 
 
 def test_a_finish_is_recorded_once_and_survives_a_restart(admin):
@@ -103,17 +111,15 @@ def test_two_saves_crossing_the_end_at_once_record_one_finish(admin):
         with SessionLocal() as db:
             progress.save_progress(db, user_id, media_id, 97)
 
-    threads = [threading.Thread(target=finish) for _ in range(5)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+    _run_at_once(finish)
     assert _finishes(media_id) == 1
 
 
 def test_mark_watched_and_unwatched_by_hand(admin):
     media_id = add_video()
-    assert _mark(admin, media_id, True)["times_finished"] == 1
+    marked = _mark(admin, media_id, True)
+    assert marked["times_finished"] == 1
+    assert marked["completed"] is True and marked["position_seconds"] == 100  # the answer shows the saved row
     assert _mark(admin, media_id, True)["times_finished"] == 1  # already marked: no second finish
     _age_finishes(media_id, timedelta(days=1))
     _save(admin, media_id, 20)  # started again (a rewatch)
@@ -162,11 +168,7 @@ def test_two_first_mark_watched_clicks_at_once_record_one_finish(admin):
         with SessionLocal() as db:
             progress.set_watched(db, user_id, media_id, True)
 
-    threads = [threading.Thread(target=mark) for _ in range(5)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+    _run_at_once(mark)
     assert _finishes(media_id) == 1
 
 

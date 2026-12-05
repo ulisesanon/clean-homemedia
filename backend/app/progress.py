@@ -225,7 +225,8 @@ def set_watched(db: Session, user_id: int, media_id: int, watched: bool) -> dict
         .where(WatchProgress.media_id == media_id, WatchProgress.user_id == user_id)
         .with_for_update()
     )
-    if not current.completed:
+    # No row here means a "Mark unwatched" deleted it just now: never seen.
+    if current is None or not current.completed:
         db.add(WatchHistory(user_id=user_id, media_id=media_id, finished_at=datetime.now(UTC)))
     position = item.duration_seconds or 0.0
     statement = insert(WatchProgress).values(
@@ -249,6 +250,9 @@ def set_watched(db: Session, user_id: int, media_id: int, watched: bool) -> dict
         )
     )
     db.commit()
+    # The row loaded above still holds its old values (the upsert went
+    # straight to the database), so forget it and read the saved row.
+    db.expire_all()
     return get_progress(db, user_id, media_id)
 
 
