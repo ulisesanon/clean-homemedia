@@ -22,6 +22,11 @@ export function episodeLabel(item: MediaItem): string {
 
 export const isStarted = (item: MediaItem) => !item.completed && item.position_seconds > 0;
 
+// "Watched" = finished at least once (the server's watch history), so a film
+// you start again stays watched. `completed` is only where the play head is
+// now (used for resuming and "Continue Watching").
+export const isWatched = (item: MediaItem) => item.times_finished > 0 || item.completed;
+
 export type Season = { number: number; episodes: MediaItem[] };
 export type Show = {
   key: string; // the show name from the files (what groups the episodes)
@@ -157,30 +162,64 @@ export function similarTo(item: MediaItem, items: MediaItem[], limit = 12): Medi
 
 export type PickFilters = {
   kind: "any" | "movie" | "show";
-  genre: string;
-  unwatchedOnly: boolean;
+  genres: string[]; // any of these (empty = any genre)
+  minRating: 0 | 6 | 7 | 8; // lowest TMDB score (0 = any; titles without a score then count too)
+  watched: "unwatched" | "watched" | "any"; // never finished / finished before / either
   // How much time there is: "short" = under 45 minutes, "evening" = under 2 hours.
   length: "any" | "short" | "evening";
 };
 
+export const DEFAULT_PICK_FILTERS: PickFilters = { kind: "any", genres: [], minRating: 0, watched: "unwatched", length: "any" };
+
 const MAX_MINUTES: Record<PickFilters["length"], number> = { any: Infinity, short: 45, evening: 120 };
 
-// "Pick something for me": a random title matching the filters (a show
-// counts once, and is played from its next unwatched episode).
-export function pickForMe(items: MediaItem[], filters: PickFilters): MediaItem | null {
-  const candidates: MediaItem[] = [];
+type Candidate = { play: MediaItem; genres: string[]; rating: number | null };
+
+// The episode to play for a show, given the watched choice (null = the show doesn't fit it).
+function showPick(show: Show, watched: PickFilters["watched"]): MediaItem | null {
+  const firstNew = show.episodes.find((e) => !isWatched(e));
+  // Where the play head says to go on: the first episode not finished right
+  // now (a rewatch in progress), else the start.
+  const onward = show.episodes.find((e) => !e.completed) ?? show.episodes[0];
+  if (watched === "unwatched") return firstNew ?? null;
+  // "Watched before": shows you've finished every episode of.
+  if (watched === "watched") return firstNew ? null : onward;
+  return firstNew ?? onward;
+}
+
+// "Pick something for me": a random title matching the filters. A show counts
+// once (its genres and score), and is played from its next new episode.
+// `avoid` (the previous pick) is skipped when anything else matches, so
+// pressing the button again gives something different.
+export function pickForMe(items: MediaItem[], filters: PickFilters, avoid?: number): MediaItem | null {
+  const candidates: Candidate[] = [];
   if (filters.kind !== "show") {
-    candidates.push(...items.filter((i) => i.media_type === "movie" && (!filters.unwatchedOnly || !i.completed)));
+    for (const i of items) {
+      if (i.media_type !== "movie") continue;
+      if (filters.watched === "unwatched" && isWatched(i)) continue;
+      if (filters.watched === "watched" && !isWatched(i)) continue;
+      candidates.push({ play: i, genres: i.genres ?? [], rating: i.rating });
+    }
   }
   if (filters.kind !== "movie") {
     for (const show of groupShows(items)) {
-      const next = show.episodes.find((e) => !e.completed) ?? (filters.unwatchedOnly ? null : show.episodes[0]);
-      if (next) candidates.push(next);
+      const play = showPick(show, filters.watched);
+      if (play) candidates.push({ play, genres: show.genres, rating: show.rating });
     }
   }
-  const fits = (i: MediaItem) => !i.duration_seconds || i.duration_seconds / 60 <= MAX_MINUTES[filters.length];
-  const matching = candidates.filter((i) => fits(i) && (!filters.genre || (i.genres ?? []).includes(filters.genre)));
-  return matching.length ? matching[Math.floor(Math.random() * matching.length)] : null;
+  const matching = candidates
+    .filter(({ play, genres, rating }) => {
+      if (play.duration_seconds && play.duration_seconds / 60 > MAX_MINUTES[filters.length]) return false;
+      if (filters.genres.length && !genres.some((g) => filters.genres.includes(g))) return false;
+      return !filters.minRating || (rating ?? 0) >= filters.minRating;
+    })
+    .map((c) => c.play);
+  // The previous pick's title: a show counts as one title, whichever episode.
+  const avoided = items.find((i) => i.id === avoid);
+  const titleKey = (i: MediaItem) => (i.media_type === "episode" && i.show_title ? `s:${i.show_title}` : `m:${i.id}`);
+  const others = avoided ? matching.filter((i) => titleKey(i) !== titleKey(avoided)) : matching;
+  const fresh = others.length ? others : matching;
+  return fresh.length ? fresh[Math.floor(Math.random() * fresh.length)] : null;
 }
 
 // "Because you watched X": the most recently finished (or watched-into) title,
@@ -188,10 +227,10 @@ export function pickForMe(items: MediaItem[], filters: PickFilters): MediaItem |
 // person's own watch history on this server.
 export function becauseYouWatched(items: MediaItem[]): { source: MediaItem; picks: MediaItem[] } | null {
   const watched = items
-    .filter((i) => i.progress_updated_at && (i.completed || i.position_seconds > 60))
+    .filter((i) => i.progress_updated_at && (isWatched(i) || i.position_seconds > 60))
     .sort((a, b) => (b.progress_updated_at ?? "").localeCompare(a.progress_updated_at ?? ""));
   for (const source of watched.slice(0, 5)) {
-    const picks = similarTo(source, items).filter((i) => !i.completed);
+    const picks = similarTo(source, items).filter((i) => !isWatched(i));
     if (picks.length) return { source, picks };
   }
   return null;
