@@ -1,6 +1,6 @@
 # Troubleshooting Reference (Docker, Fedora 45, FastAPI & Next.js, Live TV, Watch Party)
 
-Use this guide when something fails to build, start, or connect during Vertical Slice 1 setup on macOS (M5 MacBook Pro + OrbStack/Docker CLI) or Linux containers.
+Use this guide when something fails to build, start, or connect on macOS (M5 MacBook Pro + OrbStack/Docker CLI) or Linux containers.
 
 ---
 
@@ -48,7 +48,7 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **What to Check If It Fails:** `docker compose logs backend` shows the Python error. `docker compose ps` shows the frontend stuck as "Created" while it waits.
 
 ### "Invalid host header" (400) or "Requests from other websites aren't allowed" (403)
-- **Why:** the backend has no login yet, so it protects itself two ways: it only answers requests addressed to `localhost` or `127.0.0.1` (this blocks a trick called DNS rebinding, where a malicious website could read your library), and it refuses requests made by any website other than the media server's own page at `http://localhost:3000` or `http://127.0.0.1:3000`: changes (scan, convert, save progress), and also videos embedded in another site's page (which could otherwise play your videos and reveal what's in your library). Apps and tools that aren't web pages (curl, later Infuse) aren't affected.
+- **Why:** besides sign-in, the backend protects itself two ways: it only answers requests addressed to `localhost` or `127.0.0.1` (this blocks a trick called DNS rebinding, where a malicious website could read your library), and it refuses requests made by any website other than the media server's own page at `http://localhost:3000` or `http://127.0.0.1:3000`: changes (convert, save progress, sign in), and also videos embedded in another site's page (which could otherwise play your videos and reveal what's in your library). Apps and tools that aren't web pages (curl, later Infuse) aren't affected.
 - **What to Do:** open the web page at `http://localhost:3000` (not another address). If you later reach the backend by another name, add it to the `ALLOWED_HOSTS` environment variable (comma-separated, for example `localhost,127.0.0.1,mediaserver.local`). Plain `curl` commands keep working.
 
 ### "The transcode cache folder isn't writable" / Permission Denied
@@ -82,7 +82,7 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **Windows drives, network drives (NAS):** they don't report changes, so new files appear at the next timed check (up to 10 minutes). Lower `LIBRARY_RESCAN_SECONDS` (e.g. 120) for quicker pickup.
 - **A file is "skipped":** the last check's summary (`last_summary.errors` in `/api/library/status`) gives the reason, e.g. *ffprobe could not read this file* (damaged or not a video), *no video track found*, *ffprobe took longer than 15 seconds*. The backend log has it too: `docker compose logs backend | grep Library`.
 - **Movie or show?** Files named like `Show Name - S01E02 - Title.mkv`, `Show.Name.S01E02.mkv`, `1x02`, or kept in `Show Name/Season 1/` folders are episodes; everything else is a movie. Names like `Movie Name (2020).mkv` give the year too.
-- **Deleted videos:** catalog entries for files no longer in the folder are removed (your files are never touched). **Safety rule:** if the folder looks empty, or a subfolder can't be opened, nothing is removed (an unplugged drive must not wipe your library and watch progress). Reconnect it; the next check picks everything up.
+- **Deleted or renamed videos:** your files are never touched. A video whose file disappears is hidden from the library at once but kept for 30 days (with everyone's progress), and comes back if the file returns. If a file was only renamed, for example when Sonarr or Radarr upgrade it, the new file takes over the old entry, progress included, as long as it's clearly the same video: the same show, season and episode, or the same film title and year (films without a year in the name don't match, and two copies of one film the server can see move nothing). After 30 days a missing video is removed for good. **Safety rule:** nothing is marked missing if the check finds no videos at all, or if a subfolder can't be opened (an unplugged drive must not wipe your library and watch progress). An empty folder next to folders that do have videos isn't protected, though: for example, a second drive whose folder is still there but empty. Its videos count as missing and are removed after 30 days, so reconnect the drive within that time. One more catch: if a folder can't be opened, a copy of the same film somewhere else can take over that folder's entry, so fix the folder's permissions quickly.
 - **"file name has unusual characters; rename it to add it":** the name contains bytes that aren't valid text. Rename the file.
 - **`LIBRARY_WATCH=false`:** turns off file watching (only the timer), e.g. if the system's limit on watched folders is reached with a very large library.
 
@@ -98,7 +98,7 @@ Use this guide when something fails to build, start, or connect during Vertical 
 - **No posters:** set `TMDB_API_KEY` in `.env` (free from themoviedb.org: Settings → API; either the long "Read Access Token" or the short "API Key" works), then `docker compose up -d backend`. Details are fetched in the background in batches; new videos get them within a minute or so.
 - **Wrong match:** matching uses the file name (and year, if present). Renaming the file to `Title (Year).ext` usually fixes it.
 - **"TMDB refused the key":** the key is wrong or was copied with spaces. The backend log has `Metadata:` lines.
-- **Posters load from image.tmdb.org** directly in the browser; if a network blocks it, the coloured placeholders are shown instead.
+- **Posters come through the server:** the backend downloads each picture from TMDB once and keeps it (posters are fetched right after details), so the browser never contacts TMDB and browsing works without internet. If the server can't reach TMDB, pictures it hasn't kept yet show the coloured placeholders instead.
 
 ### Search and "Request title"
 - **No "Not in your library" results:** searching for titles you don't have needs `TMDB_API_KEY`.
@@ -125,10 +125,10 @@ Use this guide when something fails to build, start, or connect during Vertical 
 
 ### Watch Progress
 - **How it works:** while a video plays, the player saves your position every ~10 seconds, and also when you pause, reach the end, or switch videos (`PUT /api/progress/{id}`). It's stored in PostgreSQL, so it survives restarts. Reaching 95% marks a video **Watched**; watched videos start from the beginning.
-- **It doesn't resume:** positions in the first 5 seconds, or the last 5 seconds, aren't resumed. Check what's saved with `curl http://localhost:8000/api/progress/1` (use the video's id from `GET /api/media`).
+- **It doesn't resume:** positions in the first 5 seconds, or the last 5 seconds, aren't resumed. Check what's saved with `curl -b cookies.txt http://localhost:8000/api/progress/1` (use the video's id from `GET /api/media`, and the cookie from "Signing In").
 - **"Couldn't save your place":** the backend or database isn't reachable; check `docker compose ps`. Playback continues; the next save tries again.
 - **Two tabs or devices playing the same video:** the one opened (or reloaded) most recently "wins": saves from an older tab are ignored until that tab is reloaded. This is what stops a slow save from an old tab overwriting your newer position.
-- **Progress disappeared:** progress belongs to a catalog entry. If a video is removed from the catalog (its file was deleted or renamed), its progress goes too. Renaming a file counts as a new video. `docker compose down -v` erases all progress.
+- **Progress disappeared:** progress belongs to a catalog entry. While a video's file is missing its progress is kept (30 days), and a renamed file keeps it when it's clearly the same video (see "Deleted or renamed videos" above). A renamed file that can't be matched, such as a film without a year in its name, counts as a new video, and the old entry's progress goes after 30 days. `docker compose down -v` erases all progress.
 - **Backend log says "Database not ready yet (try N of 10)":** normal on first start; the backend waits for PostgreSQL and tries again.
 
 ### Playback Problems
@@ -162,9 +162,10 @@ Setup steps are in `livetv/README.md`. The channels and guide load by themselves
 - **"This channel's video format can't be played in this browser":** the channel works, but sends a continuous MPEG-TS stream, which most browsers can't decode. Channels with an `.m3u8` (HLS) address play in every browser. (Converting MPEG-TS for the browser isn't built yet.)
 - **HLS channel loads the playlist, then fails ("This channel stopped playing…"):** the backend relays the playlist and every piece of video (so your provider's addresses, which often contain your login, never reach the browser). Check `docker compose logs backend` for the reason; "points at a private network address" means a channel or its pieces are on a home-network address, which the relay refuses for safety when the channel list comes from a provider's web address (so a provider can't use your server to reach other devices at home). Your own local playlist file (in `livetv/`) may use home-network addresses, e.g. a tuner box. With a provider's playlist and a tuner at home, list the tuner's address in `LIVE_TV_TRUSTED_HOSTS` in `.env`.
 
-### Watch Party (backend only so far)
-- **Start a room:** `curl -X POST -H 'Origin: http://localhost:3000' -H 'Content-Type: application/json' -d '{"media_id": 1, "display_name": "Ana"}' http://localhost:8000/api/watchparty/rooms` (use an id from `GET /api/media`). The answer has the invite code (`room_code`) and your `member` id. `GET /api/watchparty/rooms/CODE` shows the room.
-- **"No video with that id in the catalog" (404):** scan first, then use an id from `GET /api/media`.
+### Watch Party
+- **Start a room:** open a video's details and press **Watch Party**; share the 6-letter code. Others open the **Watch Party** tab and type it. Play, pause and seeking stay in step for everyone. There's no chat yet.
+- **From the command line:** `curl -X POST -H 'Origin: http://localhost:3000' -H 'Content-Type: application/json' -d '{"media_id": 1, "display_name": "Ana"}' http://localhost:8000/api/watchparty/rooms` (use an id from `GET /api/media`). The answer has the invite code (`room_code`) and your `member` id. `GET /api/watchparty/rooms/CODE` shows the room.
+- **"No video with that id in the catalog" (404):** the video isn't in the library (yet); use an id from `GET /api/media`.
 - **"No watch party with that code" (404, or WebSocket closed with code 4404):** the code is mistyped (codes never contain 0, O, 1, I or L; lowercase is fine), or the room's video left the catalog: deleting a video deletes its rooms.
 - **WebSocket refused with 403:** it was opened from a page other than the media server's own (`http://localhost:3000`). That's deliberate: browsers don't protect WebSockets with CORS, so the backend checks the page's address itself. Tools without an Origin header (scripts, apps) are allowed.
 - **WebSocket closed with code 1009:** a message was over 64 KB (`UVICORN_WS_MAX_SIZE`); real messages are tiny.
@@ -180,7 +181,7 @@ Setup steps are in `livetv/README.md`. The channels and guide load by themselves
 
 1. **Validate Compose Config:** `docker compose config`
 2. **Check Service Status & Logs:** `docker compose ps` and `docker compose logs -f`
-3. **Test Backend Health:** `curl -fsS http://localhost:8000/health` should print `{"status":"ok","transcode_hw_accel":"none","media_dir":"/media"}`
+3. **Test Backend Health:** `curl -fsS http://localhost:8000/health` should print `{"status":"ok","transcode_hw_accel":"none","transcode_hw_accel_requested":"none","media_dir":"/media"}`
 4. **Open Web UI:** Visit `http://localhost:3000`, sign in (or create the first account), and confirm the **Library** tab shows your test videos under Recently Added, without console errors. Copy a video into the media folder: it appears within seconds without pressing anything.
    For the `curl` checks below, sign in first (see "Signing In" above) and add `-b cookies.txt` to each command.
 5. **Test Streaming:** `curl -sS -D - -o /dev/null -H 'Range: bytes=0-1023' http://localhost:8000/api/stream/1/direct` should show `206 Partial Content` and `Content-Range: bytes 0-1023/…` (use an id from `GET /api/media`). On the web page, click **Play**, then try **HLS (converted)**.
