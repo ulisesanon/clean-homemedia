@@ -3,25 +3,22 @@
 How it works:
 
 - First start: there are no accounts yet, so the web page asks you to create
-  the first one (the administrator). After that, that page is gone for good.
-- Signing in: the server checks the password and gives the browser a long
-  random "session token" in a cookie. The cookie is HttpOnly (the page's own
-  scripts can't read it, so a malicious script couldn't steal it) and
-  SameSite=Lax (other websites can't use it). Only a hash of the token is
-  stored, so a copy of the database can't be used to sign in.
-- Passwords: never stored. Only a scrypt hash is kept: a slow, salted,
-  memory-hungry fingerprint (OWASP's recommended settings), so even a stolen
-  database doesn't reveal passwords. Repeated wrong passwords are slowed
-  down: after 10 failures in 15 minutes, that account (from that address)
-  has to wait.
+  the first one (the administrator) with a 4- or 6-digit PIN. After that,
+  that setup page is gone for good.
+- Signing in: pick a profile (HBO Max–style tiles), enter the PIN. The server
+  checks the PIN and gives the browser a long random "session token" in a
+  cookie. The cookie is HttpOnly and SameSite=Lax. Only a hash of the token
+  is stored.
+- PINs: never stored. Only a scrypt hash is kept (OWASP settings). Wrong
+  guesses are slowed: after 10 failures in 15 minutes, that profile (from
+  that address) has to wait.
 - Profiles: every person has their own account, with their own watch
   progress, "watched" marks and hidden videos. The administrator adds and
   removes people.
 - Kids' lock: a kid account only sees titles whose age rating is at or below
-  its level. Titles without a known rating (no TMDB details) are hidden from
-  kids, because "unknown" might be anything. This is checked by the server
-  for every list, search and video request, not just hidden on the page.
-  Kids also can't use Live TV (channels have no ratings) or request titles.
+  its level. Titles without a known rating are hidden from kids. Kids also
+  can't use Live TV. Admin search on a kids' profile needs an administrator's
+  PIN (separate short-lived unlock cookie); unlocking does not sign the kid out.
 """
 
 import base64
@@ -41,21 +38,31 @@ from app.models import User, UserSession, WatchProgress
 
 SESSION_COOKIE = "hm_session"
 SESSION_LIFETIME = timedelta(days=30)
+ADMIN_UNLOCK_COOKIE = "hm_admin_unlock"
+ADMIN_UNLOCK_LIFETIME = timedelta(minutes=30)
 
 USERNAME_PATTERN = re.compile(r"^[a-z0-9._-]{2,50}$")
-PASSWORD_MIN_LENGTH = 8
+PIN_PATTERN = re.compile(r"^(\d{4}|\d{6})$")
+# Kept for hashing buffer bounds (PIN is short; legacy hashes may be longer inputs).
 PASSWORD_MAX_LENGTH = 256
+
+# Tile colours for the profile picker (stable per profile id).
+AVATAR_COLORS = (
+    "#E85D4C",
+    "#F0A202",
+    "#2BB673",
+    "#4C6EF5",
+    "#B197FC",
+    "#22B8CF",
+    "#F76707",
+    "#E64980",
+)
 
 # scrypt settings recommended by OWASP's Password Storage Cheat Sheet
 # (N=2^17, r=8, p=1): about 128 MB of memory and a fraction of a second per
-# check, which makes guessing passwords from a stolen database very slow.
+# check, which makes guessing PINs from a stolen database very slow.
 _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2**17, 8, 1
 _SCRYPT_MAXMEM = 256 * 1024 * 1024
-# Each check uses ~128 MB for a moment, so only two run at once: a flood of
-# sign-in attempts then waits in line instead of using up the server's memory.
-# Waiting in line is capped too: a request that can't get a slot within a few
-# seconds is refused (429), so a flood can't tie up all the server's worker
-# threads and freeze everything else (found by a Greptile review).
 _hash_slots = threading.BoundedSemaphore(2)
 HASH_WAIT_SECONDS = 2
 
@@ -69,18 +76,9 @@ class _HashSlot:
         _hash_slots.release()
 
 
-# Login throttling: at most this many failures per (account, address) per
-# window. There is deliberately no limit for a whole address: everyone at home
-# usually shares one address (the router), so one device's wrong guesses would
-# lock the whole household out. Trying made-up names gains nothing (they can't
-# sign in), and password checks are slow and limited to two at a time
-# (_HashSlot), so guessing stays slow either way.
 MAX_FAILED_LOGINS = 10
 FAILED_LOGIN_WINDOW_SECONDS = 15 * 60
 
-# Age ratings and their kids'-lock level (US ratings, as TMDB reports them).
-#   1: for everyone / little kids   2: parental guidance
-#   3: teens (PG-13, TV-14)         4: adults only
 RATING_LEVELS = {
     "G": 1, "TV-Y": 1, "TV-Y7": 1, "TV-Y7-FV": 1, "TV-G": 1,
     "PG": 2, "TV-PG": 2,
@@ -115,6 +113,7 @@ class CurrentUser:
             "is_admin": self.is_admin,
             "is_kid": self.is_kid,
             "max_rating_level": self.max_rating_level,
+            "avatar_color": avatar_color(self.id),
         }
 
 
@@ -122,12 +121,17 @@ def _snapshot(user: User) -> CurrentUser:
     return CurrentUser(user.id, user.username, user.display_name, user.is_admin, user.is_kid, user.max_rating_level)
 
 
+def avatar_color(user_id: int) -> str:
+    return AVATAR_COLORS[user_id % len(AVATAR_COLORS)]
+
+
 # ---------------------------------------------------------------------------
-# Passwords
+# PINs (stored as scrypt hashes in password_hash)
 # ---------------------------------------------------------------------------
 
 
 def hash_password(password: str) -> str:
+    """Hash a PIN (or any secret). Name kept for older call sites / tests."""
     salt = secrets.token_bytes(16)
     with _HashSlot():
         digest = hashlib.scrypt(
@@ -155,19 +159,18 @@ def verify_password(password: str, stored: str) -> bool:
             )
     except (ValueError, TypeError):
         return False
-    # compare_digest takes the same time whether the first or last byte
-    # differs, so timing can't reveal how close a guess was.
     return hmac.compare_digest(actual, expected)
 
 
-# A real hash to check against when the account doesn't exist, so "no such
-# account" takes as long as "wrong password" and doesn't reveal which names exist.
 _DUMMY_HASH = hash_password(secrets.token_urlsafe(16))
 
 
-def check_new_password(password: str) -> None:
-    if not PASSWORD_MIN_LENGTH <= len(password) <= PASSWORD_MAX_LENGTH:
-        raise AuthError(422, f"Passwords must be {PASSWORD_MIN_LENGTH} to {PASSWORD_MAX_LENGTH} characters long.")
+def check_new_pin(pin: str) -> str:
+    """Return the cleaned PIN, or raise if it isn't 4 or 6 digits."""
+    cleaned = (pin or "").strip()
+    if not PIN_PATTERN.match(cleaned):
+        raise AuthError(422, "PINs must be 4 or 6 digits.")
+    return cleaned
 
 
 def normalize_username(username: str) -> str:
@@ -182,6 +185,20 @@ def _clean_display_name(name: str | None, fallback: str) -> str:
     return name or fallback
 
 
+def username_from_display(db: Session, display_name: str) -> str:
+    """Make a unique internal username from the name shown on the tile."""
+    base = re.sub(r"[^a-z0-9._-]+", "", display_name.strip().lower().replace(" ", "."))[:40] or "profile"
+    if len(base) < 2:
+        base = (base + "xx")[:2]
+    candidate = base
+    n = 2
+    while db.scalar(select(User.id).where(User.username == candidate)) is not None:
+        suffix = f".{n}"
+        candidate = f"{base[: 50 - len(suffix)]}{suffix}"
+        n += 1
+    return candidate
+
+
 # ---------------------------------------------------------------------------
 # Accounts
 # ---------------------------------------------------------------------------
@@ -191,11 +208,6 @@ def has_users(db: Session) -> bool:
     return db.scalar(select(func.count()).select_from(User)) > 0
 
 
-# First-start setup code. Until the first account exists, anyone who can
-# reach the server could otherwise create the administrator account, so
-# creating it also needs this code. It's made fresh each time the backend
-# starts and is only printed in the backend's log (see main.py), which only
-# whoever runs the server can read: `docker compose logs backend`.
 SETUP_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I/L mix-ups
 SETUP_CODE = "".join(secrets.choice(SETUP_CODE_ALPHABET) for _ in range(8))
 
@@ -216,24 +228,23 @@ def _check_setup_code(code: str, address: str) -> None:
 
 
 def create_first_admin(
-    db: Session, username: str, password: str, display_name: str | None, setup_code: str, address: str
+    db: Session, pin: str, display_name: str | None, setup_code: str, address: str, username: str | None = None
 ) -> CurrentUser:
-    """Create the very first account (an administrator). Needs the setup code
-    from the backend's log; refused once any account exists."""
+    """Create the very first account (an administrator) with a PIN."""
     if has_users(db):
         raise AuthError(409, "The first account has already been created. Sign in instead.")
     _check_setup_code(setup_code, address)
-    name = normalize_username(username)
-    check_new_password(password)
-    # An advisory lock makes two simultaneous "first account" requests take
-    # turns, so only one of them can succeed.
+    cleaned_pin = check_new_pin(pin)
     db.execute(text("SELECT pg_advisory_xact_lock(726354)"))
     if has_users(db):
         raise AuthError(409, "The first account has already been created. Sign in instead.")
+    shown = _clean_display_name(display_name, "Admin")
+    name = normalize_username(username) if username else username_from_display(db, shown)
     user = User(
         username=name,
-        display_name=_clean_display_name(display_name, name),
-        password_hash=hash_password(password),
+        display_name=shown,
+        password_hash=hash_password(cleaned_pin),
+        uses_pin=True,
         is_admin=True,
         is_kid=False,
         max_rating_level=4,
@@ -241,7 +252,6 @@ def create_first_admin(
     )
     db.add(user)
     db.flush()
-    # Watch progress saved before accounts existed becomes this person's.
     db.execute(update(WatchProgress).where(WatchProgress.user_id.is_(None)).values(user_id=user.id))
     db.commit()
     return _snapshot(user)
@@ -249,22 +259,24 @@ def create_first_admin(
 
 def create_user(
     db: Session,
-    username: str,
-    password: str,
+    pin: str,
     display_name: str | None,
     is_admin: bool,
     is_kid: bool,
     max_rating_level: int,
+    username: str | None = None,
 ) -> CurrentUser:
-    name = normalize_username(username)
-    check_new_password(password)
+    cleaned_pin = check_new_pin(pin)
+    shown = _clean_display_name(display_name, "Profile")
+    name = normalize_username(username) if username else username_from_display(db, shown)
     if db.scalar(select(User.id).where(User.username == name)) is not None:
         raise AuthError(409, "That username is taken.")
     user = User(
         username=name,
-        display_name=_clean_display_name(display_name, name),
-        password_hash=hash_password(password),
-        is_admin=is_admin and not is_kid,  # a kid can't be an administrator
+        display_name=shown,
+        password_hash=hash_password(cleaned_pin),
+        uses_pin=True,
+        is_admin=is_admin and not is_kid,
         is_kid=is_kid,
         max_rating_level=max_rating_level if is_kid else 4,
         created_at=datetime.now(UTC),
@@ -274,8 +286,39 @@ def create_user(
     return _snapshot(user)
 
 
+def public_profiles(db: Session) -> list[dict]:
+    """Safe fields for the Who's watching screen (no secrets)."""
+    return [
+        {
+            "id": u.id,
+            "display_name": u.display_name,
+            "is_kid": u.is_kid,
+            "is_admin": u.is_admin,
+            "avatar_color": avatar_color(u.id),
+            "needs_pin": not bool(u.uses_pin),
+        }
+        for u in db.scalars(select(User).order_by(User.id))
+    ]
+
+
 def list_users(db: Session) -> list[dict]:
-    return [_snapshot(u).as_dict() for u in db.scalars(select(User).order_by(User.id))]
+    return [
+        {**_snapshot(u).as_dict(), "needs_pin": not bool(u.uses_pin)}
+        for u in db.scalars(select(User).order_by(User.id))
+    ]
+
+
+def list_admins(db: Session) -> list[dict]:
+    """Admin tiles for the kids' Admin search unlock (id + display name + colour)."""
+    return [
+        {
+            "id": u.id,
+            "display_name": u.display_name,
+            "avatar_color": avatar_color(u.id),
+            "needs_pin": not bool(u.uses_pin),
+        }
+        for u in db.scalars(select(User).where(User.is_admin.is_(True)).order_by(User.id))
+    ]
 
 
 def update_user(db: Session, actor: CurrentUser, user_id: int, changes: dict) -> CurrentUser:
@@ -284,10 +327,11 @@ def update_user(db: Session, actor: CurrentUser, user_id: int, changes: dict) ->
         raise AuthError(404, "No such account.")
     if "display_name" in changes and changes["display_name"] is not None:
         user.display_name = _clean_display_name(changes["display_name"], user.username)
-    if changes.get("password"):
-        check_new_password(changes["password"])
-        user.password_hash = hash_password(changes["password"])
-        # A new password signs that person out everywhere else.
+    pin = changes.get("pin") or changes.get("password")
+    if pin:
+        cleaned = check_new_pin(pin)
+        user.password_hash = hash_password(cleaned)
+        user.uses_pin = True
         db.execute(delete(UserSession).where(UserSession.user_id == user.id))
     if "is_kid" in changes and changes["is_kid"] is not None:
         user.is_kid = changes["is_kid"]
@@ -312,7 +356,7 @@ def delete_user(db: Session, actor: CurrentUser, user_id: int) -> None:
     user = db.get(User, user_id)
     if user is None:
         raise AuthError(404, "No such account.")
-    db.delete(user)  # their sessions, progress and hidden list go with it (CASCADE)
+    db.delete(user)
     db.flush()
     _keep_an_admin(db)
     db.commit()
@@ -331,20 +375,19 @@ def _keep_an_admin(db: Session) -> None:
 _failures: dict[tuple[str, str], list[float]] = {}
 _failures_lock = threading.Lock()
 
+# token_hash -> (kid_user_id, admin_user_id, expires_at UTC datetime)
+_admin_unlocks: dict[str, tuple[int, int, datetime]] = {}
+_admin_unlocks_lock = threading.Lock()
+
 
 def _recent_failures(key: tuple[str, str]) -> list[float]:
-    """Recent failed attempts for one (account, address); expired entries are forgotten.
-
-    Entries with nothing recent are removed, so someone trying thousands of
-    made-up names can't make this list (and the server's memory) grow for ever.
-    """
     cutoff = time.monotonic() - FAILED_LOGIN_WINDOW_SECONDS
     attempts = [t for t in _failures.get(key, []) if t > cutoff]
     if attempts:
         _failures[key] = attempts
     else:
         _failures.pop(key, None)
-    if len(_failures) > 10_000:  # rare: tidy up everyone's expired entries
+    if len(_failures) > 10_000:
         for other in [k for k, times in _failures.items() if not times or times[-1] <= cutoff]:
             del _failures[other]
     return attempts
@@ -354,20 +397,33 @@ def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def login(db: Session, username: str, password: str, address: str) -> tuple[str, CurrentUser]:
-    """Check a password; on success return a new session token (for the cookie)."""
-    name = username.strip().lower()[:50]
-    key = (name, address)
+def login(
+    db: Session, profile_id: int, address: str, *, pin: str | None = None, password: str | None = None
+) -> tuple[str, CurrentUser, bool]:
+    """Check a profile PIN (or one-time legacy password); return token, user, must_set_pin."""
+    key = (f"profile:{profile_id}", address)
     with _failures_lock:
         if len(_recent_failures(key)) >= MAX_FAILED_LOGINS:
-            raise AuthError(429, "Too many wrong passwords. Wait 15 minutes and try again.")
-    user = db.scalar(select(User).where(User.username == name))
-    # Always run one password check, even for unknown names (see _DUMMY_HASH).
-    valid = verify_password(password[:PASSWORD_MAX_LENGTH], user.password_hash if user else _DUMMY_HASH)
+            raise AuthError(429, "Too many wrong tries. Wait 15 minutes and try again.")
+    user = db.get(User, profile_id)
+    if user is not None and not user.uses_pin:
+        # Old password accounts: unlock once with the previous password, then the
+        # page asks them to pick a 4- or 6-digit PIN.
+        secret = (password or "").strip()[:PASSWORD_MAX_LENGTH]
+        if not secret:
+            raise AuthError(403, "This profile still needs a PIN. Enter the old password once, then choose a PIN.")
+        valid = verify_password(secret, user.password_hash)
+        wrong_message = "Wrong password."
+        must_set_pin = True
+    else:
+        secret = (pin or "").strip()[:PASSWORD_MAX_LENGTH]
+        valid = verify_password(secret, user.password_hash if user else _DUMMY_HASH)
+        wrong_message = "Wrong PIN."
+        must_set_pin = False
     if user is None or not valid:
         with _failures_lock:
             _failures[key] = [*_recent_failures(key), time.monotonic()]
-        raise AuthError(401, "Wrong username or password.")
+        raise AuthError(401, wrong_message)
     with _failures_lock:
         _failures.pop(key, None)
     token = secrets.token_urlsafe(32)
@@ -375,10 +431,9 @@ def login(db: Session, username: str, password: str, address: str) -> tuple[str,
     db.add(
         UserSession(token_hash=_token_hash(token), user_id=user.id, created_at=now, expires_at=now + SESSION_LIFETIME)
     )
-    # Tidy up: sign-ins that have expired.
     db.execute(delete(UserSession).where(UserSession.expires_at < now))
     db.commit()
-    return token, _snapshot(user)
+    return token, _snapshot(user), must_set_pin
 
 
 def user_for_token(db: Session, token: str | None) -> CurrentUser | None:
@@ -398,6 +453,61 @@ def logout(db: Session, token: str | None) -> None:
     if token:
         db.execute(delete(UserSession).where(UserSession.token_hash == _token_hash(token)))
         db.commit()
+
+
+# ---------------------------------------------------------------------------
+# Admin search unlock (kids' profiles only)
+# ---------------------------------------------------------------------------
+
+
+def create_admin_unlock(db: Session, kid: CurrentUser, admin_profile_id: int, pin: str, address: str) -> str:
+    """Verify an admin PIN while a kid is signed in; return unlock cookie value."""
+    if not kid.is_kid:
+        raise AuthError(409, "Admin search unlock is only for kids' profiles.")
+    key = (f"admin-unlock:{admin_profile_id}", address)
+    with _failures_lock:
+        if len(_recent_failures(key)) >= MAX_FAILED_LOGINS:
+            raise AuthError(429, "Too many wrong PINs. Wait 15 minutes and try again.")
+    admin = db.get(User, admin_profile_id)
+    cleaned = (pin or "").strip()[:PASSWORD_MAX_LENGTH]
+    valid = verify_password(cleaned, admin.password_hash if admin else _DUMMY_HASH)
+    if admin is None or not admin.is_admin or not valid or not admin.uses_pin:
+        with _failures_lock:
+            _failures[key] = [*_recent_failures(key), time.monotonic()]
+        raise AuthError(401, "Wrong administrator PIN.")
+    with _failures_lock:
+        _failures.pop(key, None)
+    token = secrets.token_urlsafe(32)
+    expires = datetime.now(UTC) + ADMIN_UNLOCK_LIFETIME
+    with _admin_unlocks_lock:
+        _admin_unlocks[_token_hash(token)] = (kid.id, admin.id, expires)
+        # Drop expired entries so the dict can't grow without bound.
+        now = datetime.now(UTC)
+        for stale in [h for h, (_, _, exp) in _admin_unlocks.items() if exp < now]:
+            del _admin_unlocks[stale]
+    return token
+
+
+def admin_unlock_active(token: str | None, kid: CurrentUser) -> bool:
+    if not kid.is_kid or not token or len(token) > 100:
+        return False
+    digest = _token_hash(token)
+    with _admin_unlocks_lock:
+        row = _admin_unlocks.get(digest)
+        if row is None:
+            return False
+        kid_id, _admin_id, expires = row
+        if kid_id != kid.id or expires < datetime.now(UTC):
+            _admin_unlocks.pop(digest, None)
+            return False
+        return True
+
+
+def clear_admin_unlock(token: str | None) -> None:
+    if not token:
+        return
+    with _admin_unlocks_lock:
+        _admin_unlocks.pop(_token_hash(token), None)
 
 
 # ---------------------------------------------------------------------------

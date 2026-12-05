@@ -164,8 +164,8 @@ def _year(date: str | None) -> int | None:
     return int(date[:4]) if date and date[:4].isdigit() else None
 
 
-def search(db: Session, user: CurrentUser, query: str) -> dict:
-    """Library matches, plus TMDB titles (with library/request status) for adults."""
+def search(db: Session, user: CurrentUser, query: str, *, admin_unlocked: bool = False) -> dict:
+    """Library matches, plus TMDB titles (adults, or kids with Admin search unlocked)."""
     text = query.strip()
     pattern = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     matches = select(MediaItem).where(
@@ -176,7 +176,9 @@ def search(db: Session, user: CurrentUser, query: str) -> dict:
         ),
         ~exists().where(and_(HiddenItem.media_id == MediaItem.id, HiddenItem.user_id == user.id)),
     )
-    allowed = auth.allowed_certifications(user)
+    # Kids without Admin search stay on their rating filter. With unlock, search
+    # may look across the whole library (and TMDB) so a parent can find titles.
+    allowed = None if admin_unlocked else auth.allowed_certifications(user)
     if allowed is not None:
         matches = matches.where(MediaItem.certification.in_(allowed))
     library_results = []
@@ -199,7 +201,8 @@ def search(db: Session, user: CurrentUser, query: str) -> dict:
 
     online = []
     online_error = None
-    if metadata.configured() and not user.is_kid:
+    can_request = (not user.is_kid) or admin_unlocked
+    if metadata.configured() and can_request:
         try:
             with metadata.Tmdb() as tmdb:
                 online = tmdb.search_multi(text)[:SEARCH_LIMIT]
@@ -209,7 +212,7 @@ def search(db: Session, user: CurrentUser, query: str) -> dict:
         "library": library_results,
         "online": [_online_entry(db, result) for result in online],
         "online_error": online_error,
-        "can_request": not user.is_kid,
+        "can_request": can_request,
         **downloaders_status(),
     }
 
@@ -272,10 +275,10 @@ def list_requests(db: Session) -> list[dict]:
     return [_request_dict(r) for r in rows]
 
 
-def request_title(db: Session, user: CurrentUser, tmdb_id: int, media_type: str) -> dict:
+def request_title(db: Session, user: CurrentUser, tmdb_id: int, media_type: str, *, admin_unlocked: bool = False) -> dict:
     """Ask for a movie or show. Asking again retries a failed or pending request."""
-    if user.is_kid:
-        raise RequestError(403, "Kids' profiles can't request titles.")
+    if user.is_kid and not admin_unlocked:
+        raise RequestError(403, "Kids' profiles can't request titles without Admin search.")
     if not metadata.configured():
         raise RequestError(409, "Requests need TMDB to identify titles: set TMDB_API_KEY in .env.")
     existing = db.scalar(

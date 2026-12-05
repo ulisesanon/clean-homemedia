@@ -27,6 +27,7 @@
 
 import { Clapperboard, Film, Inbox, Library, MonitorPlay, Tv, UserCog, Users } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { AdminSearch } from "@/components/AdminSearch";
 import { AuthScreen } from "@/components/AuthScreen";
 import { DetailPanel } from "@/components/DetailPanel";
 import { type GridEntry, LibraryGrid } from "@/components/LibraryGrid";
@@ -86,18 +87,22 @@ const LIVE_TV_POLL_MS = 30_000;
 const errorText = (err: unknown) => plainError(err) || "Something went wrong.";
 
 export default function Page() {
-  const [auth, setAuth] = useState<{ user: User | null; needsSetup: boolean } | null>(null);
+  const [auth, setAuth] = useState<{ user: User | null; needsSetup: boolean; adminSearchUnlocked: boolean } | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
     getAuthStatus()
       .then((status) => {
-        setAuth({ user: status.user, needsSetup: status.needs_setup });
+        setAuth({
+          user: status.user,
+          needsSetup: status.needs_setup,
+          adminSearchUnlocked: status.admin_search_unlocked,
+        });
         setAuthError(null);
       })
       .catch((err: unknown) => setAuthError(errorText(err)));
     // The backend said "sign in first" (e.g. signed out elsewhere): back to the sign-in screen.
-    const onSignedOut = () => setAuth((a) => (a ? { ...a, user: null } : a));
+    const onSignedOut = () => setAuth((a) => (a ? { ...a, user: null, adminSearchUnlocked: false } : a));
     window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
     return () => window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut);
   }, []);
@@ -120,12 +125,35 @@ export default function Page() {
     );
   }
   if (!auth.user) {
-    return <AuthScreen needsSetup={auth.needsSetup} onSignedIn={(user) => setAuth({ user, needsSetup: false })} />;
+    return (
+      <AuthScreen
+        needsSetup={auth.needsSetup}
+        onSignedIn={(user) => setAuth({ user, needsSetup: false, adminSearchUnlocked: false })}
+      />
+    );
   }
-  return <App key={auth.user.id} user={auth.user} onSignedOut={() => setAuth({ user: null, needsSetup: false })} />;
+  return (
+    <App
+      key={auth.user.id}
+      user={auth.user}
+      adminSearchUnlocked={auth.adminSearchUnlocked}
+      onAdminSearchUnlockedChange={(unlocked) => setAuth((a) => (a ? { ...a, adminSearchUnlocked: unlocked } : a))}
+      onSignedOut={() => setAuth({ user: null, needsSetup: false, adminSearchUnlocked: false })}
+    />
+  );
 }
 
-function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
+function App({
+  user,
+  onSignedOut,
+  adminSearchUnlocked,
+  onAdminSearchUnlockedChange,
+}: {
+  user: User;
+  onSignedOut: () => void;
+  adminSearchUnlocked: boolean;
+  onAdminSearchUnlockedChange: (unlocked: boolean) => void;
+}) {
   const [view, setView] = useState<View>("home");
   const [health, setHealth] = useState<Health | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
@@ -395,7 +423,12 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
           <p data-testid="backend-status" className="sr-only">
             {health ? `Backend reachable (${health.status})` : healthError ? `Backend unreachable: ${healthError}` : "Checking the server…"}
           </p>
-          <ProfileMenu user={user} onSignedOut={onSignedOut} />
+          <ProfileMenu
+            user={user}
+            onSignedOut={onSignedOut}
+            adminSearchUnlocked={adminSearchUnlocked}
+            onAdminSearchLocked={() => onAdminSearchUnlockedChange(false)}
+          />
         </header>
 
         {libraryStatus?.scanning && (
@@ -404,6 +437,14 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
           </div>
         )}
         {mediaError && <p className="text-rose-300">{mediaError}</p>}
+
+        {user.is_kid && (
+          <AdminSearch
+            unlocked={adminSearchUnlocked}
+            onUnlockedChange={onAdminSearchUnlockedChange}
+            onOpenLibraryHit={openHit}
+          />
+        )}
 
         {sample && <SamplePreview sample={sample} onClose={() => setSample(null)} />}
         {watching && (

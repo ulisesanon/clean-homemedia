@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from app import auth, images, library, media_requests, progress, streamer
 from app.db import get_db
-from app.deps import MAX_ROW_ID, Adult, MediaId, User, viewable_item
+from app.deps import MAX_ROW_ID, MediaId, User, viewable_item
 from app.models import HiddenItem, MediaItem, WatchProgress
 
 router = APIRouter()
@@ -162,12 +162,14 @@ def subtitles(media_id: MediaId, track_id: str, user: User, db: Session = Depend
 
 @router.get("/api/search")
 def search(
+    request: Request,
     user: User,
     q: Annotated[str, Query(min_length=2, max_length=100, description="What to look for")],
     db: Session = Depends(get_db),
 ) -> dict:
-    """Search the library and (for adults, with a TMDB key) titles you don't have yet."""
-    return media_requests.search(db, user, q)
+    """Search the library and (for adults / Admin search, with a TMDB key) titles you don't have yet."""
+    unlocked = auth.admin_unlock_active(request.cookies.get(auth.ADMIN_UNLOCK_COOKIE), user)
+    return media_requests.search(db, user, q, admin_unlocked=unlocked)
 
 
 class RequestIn(BaseModel):
@@ -176,15 +178,21 @@ class RequestIn(BaseModel):
 
 
 @router.get("/api/requests")
-def requests_list(_adult: Adult, db: Session = Depends(get_db)) -> dict:
+def requests_list(request: Request, user: User, db: Session = Depends(get_db)) -> dict:
     """Everything people have requested, newest first, and which download apps are connected."""
+    unlocked = auth.admin_unlock_active(request.cookies.get(auth.ADMIN_UNLOCK_COOKIE), user)
+    if user.is_kid and not unlocked:
+        raise HTTPException(status_code=403, detail="That isn't available on a kids' profile.")
     return {"requests": media_requests.list_requests(db), **media_requests.downloaders_status()}
 
 
 @router.post("/api/requests")
-def request_title(body: RequestIn, user: Adult, db: Session = Depends(get_db)) -> dict:
+def request_title(body: RequestIn, request: Request, user: User, db: Session = Depends(get_db)) -> dict:
     """Request a movie or show: it's sent to Radarr/Sonarr (or saved as pending)."""
-    return media_requests.request_title(db, user, body.tmdb_id, body.media_type)
+    unlocked = auth.admin_unlock_active(request.cookies.get(auth.ADMIN_UNLOCK_COOKIE), user)
+    if user.is_kid and not unlocked:
+        raise HTTPException(status_code=403, detail="That isn't available on a kids' profile.")
+    return media_requests.request_title(db, user, body.tmdb_id, body.media_type, admin_unlocked=unlocked)
 
 
 @router.get("/api/images/{size}/{name}")

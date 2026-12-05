@@ -144,6 +144,9 @@ def _add_missing_columns() -> None:
         "DROP INDEX IF EXISTS ix_watch_progress_media_id",
         "CREATE INDEX IF NOT EXISTS ix_watch_progress_media_id ON watch_progress (media_id)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_watch_progress_user_media ON watch_progress (user_id, media_id)",
+        # Living-room PINs replaced long passwords. Existing rows stay False
+        # until an administrator sets a PIN (see auth.py).
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS uses_pin BOOLEAN NOT NULL DEFAULT FALSE",
     ]
     with engine.begin() as connection:
         for statement in statements:

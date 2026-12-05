@@ -112,9 +112,20 @@ export type User = {
   is_admin: boolean;
   is_kid: boolean;
   max_rating_level: number;
+  avatar_color?: string;
+  needs_pin?: boolean;
 };
 
-export type AuthStatus = { user: User | null; needs_setup: boolean };
+export type PublicProfile = {
+  id: number;
+  display_name: string;
+  is_kid: boolean;
+  is_admin: boolean;
+  avatar_color: string;
+  needs_pin: boolean;
+};
+
+export type AuthStatus = { user: User | null; needs_setup: boolean; admin_search_unlocked: boolean };
 
 // Told when the backend says "sign in first" (e.g. the sign-in expired), so
 // the page can show the sign-in screen again.
@@ -164,27 +175,37 @@ export const prepareHls = (id: number, audio = 0, quality: Quality = "original")
   call<HlsInfo>(`/api/stream/${id}/hls?audio=${audio}&quality=${quality}`, { method: "POST" });
 export const subtitleUrl = (id: number, trackId: string) => `${apiUrl()}/api/media/${id}/subtitles/${trackId}.vtt`;
 
-// Sign-in and people.
+// Sign-in and people (profile tiles + PIN).
 export const getAuthStatus = () => call<AuthStatus>("/api/auth/status");
-export const setupFirstAccount = (username: string, password: string, displayName: string, setupCode: string) =>
-  call<{ user: User }>(
+export const listProfiles = () => call<{ profiles: PublicProfile[]; needs_setup: boolean }>("/api/auth/profiles");
+export const setupFirstAccount = (displayName: string, pin: string, setupCode: string) =>
+  call<{ user: User; must_set_pin: boolean }>(
     "/api/auth/setup",
-    json("POST", { username, password, display_name: displayName, setup_code: setupCode }),
+    json("POST", { display_name: displayName, pin, setup_code: setupCode }),
   );
-export const signIn = (username: string, password: string) =>
-  call<{ user: User }>("/api/auth/login", json("POST", { username, password }));
+export const signInWithPin = (profileId: number, pin: string) =>
+  call<{ user: User; must_set_pin: boolean }>("/api/auth/login", json("POST", { profile_id: profileId, pin }));
+export const signInWithLegacyPassword = (profileId: number, password: string) =>
+  call<{ user: User; must_set_pin: boolean }>("/api/auth/login", json("POST", { profile_id: profileId, password }));
 export const signOut = () => call<{ signed_out: boolean }>("/api/auth/logout", { method: "POST" });
-export const changeOwnPassword = (password: string) => call<User>("/api/auth/password", json("POST", { password }));
+export const changeOwnPin = (pin: string) => call<User>("/api/auth/password", json("POST", { pin }));
+export const listAdmins = () => call<{ admins: PublicProfile[] }>("/api/auth/admins");
+export const unlockAdminSearch = (adminProfileId: number, pin: string) =>
+  call<{ admin_search_unlocked: boolean }>(
+    "/api/auth/admin-unlock",
+    json("POST", { admin_profile_id: adminProfileId, pin }),
+  );
+export const lockAdminSearch = () =>
+  call<{ admin_search_unlocked: boolean }>("/api/auth/admin-unlock/logout", { method: "POST" });
 export const listUsers = () => call<User[]>("/api/users");
 export const addUser = (user: {
-  username: string;
-  password: string;
   display_name: string;
+  pin: string;
   is_admin: boolean;
   is_kid: boolean;
   max_rating_level: number;
 }) => call<User>("/api/users", json("POST", user));
-export const changeUser = (id: number, changes: Partial<Omit<User, "id" | "username">> & { password?: string }) =>
+export const changeUser = (id: number, changes: Partial<Omit<User, "id" | "username">> & { pin?: string }) =>
   call<User>(`/api/users/${id}`, json("PATCH", changes));
 export const removeUser = (id: number) => call<{ deleted: boolean }>(`/api/users/${id}`, { method: "DELETE" });
 
