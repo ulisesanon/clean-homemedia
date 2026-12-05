@@ -110,7 +110,7 @@ services:
         condition: service_healthy
 
   frontend:
-    image: node:22-alpine
+    image: node:25-alpine
     working_dir: /app
     environment:
       # "auto" = the backend is at the same address as the page, port 8000
