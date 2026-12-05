@@ -22,3 +22,6 @@ livetv/*
 !livetv/README.md
 !livetv/sample.m3u
 !livetv/sample.xmltv
+
+# Nightly database backups (made by the backup container; keep them out of GitHub)
+backups/

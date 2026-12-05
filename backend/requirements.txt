@@ -1,7 +1,7 @@
 fastapi>=0.163.2
 uvicorn[standard]>=0.30.0
 sqlalchemy>=2.0.36
-psycopg[binary]>=3.2.0
+psycopg[binary]>=3.3.9
 alembic>=1.13.0
 # Fetches Live TV playlists/guides and relays live streams (with timeouts).
 # Kept below 0.29 until that release has been out a little longer.
@@ -10,7 +10,7 @@ httpx>=0.28.1,<0.29
 # installed system-wide) can't be used: these fix known CVEs (TLS certificate
 # checks, trusted root certificates). Found by a Greptile review.
 anyio>=4.14.2
-certifi>=2026.10.18
+certifi>=2026.11.20
 idna>=3.15
 # Notices new or changed files in the media folder (library.py). Also part of
 # uvicorn[standard]; listed because the code imports it directly.
@@ -22,7 +22,7 @@ watchfiles>=1.0
 # security vulnerabilities, and 1.4 added compressing big answers in a worker
 # thread (CompressDataAnswers relies on it; older ones compress on the main
 # loop and stall other requests meanwhile).
-starlette>=1.4.1
+starlette>=1.10.0
 
 # Safe XML reading for the Live TV guide (XMLTV comes from outside, so it
 # must not be able to use XML tricks like entity expansion). Imported by
@@ -34,4 +34,4 @@ defusedxml>=0.7.1
 # request then fails with "TypeError: get_logger() takes 1 positional
 # argument" (seen on a fresh install, 2026-12-04). Remove the upper limit once
 # FastAPI supports 1.46.
-opentelemetry-api>=1.44.0,<1.46
+opentelemetry-api>=1.45.3,<1.46

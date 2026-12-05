@@ -1,0 +1,9 @@
+# Tools for checking the backend (not installed in the container).
+#   pip install -r requirements.txt -r requirements-dev.txt
+#   ruff check . && ruff format --check . && pytest
+-r requirements.txt
+# Pinned to a minor version: a new ruff release can add rules and turn the
+# checks red on a pull request that changed nothing. Move it on purpose.
+pytest>=9.2.0,<10
+ruff>=0.15,<0.16
+# httpx is already a runtime dependency (Live TV); FastAPI's TestClient uses it too.

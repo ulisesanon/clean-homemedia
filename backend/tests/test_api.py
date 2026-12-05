@@ -1,0 +1,151 @@
+"""The running backend against a real database: sign-in, access rules and
+saving watch progress. Skipped when no test database answers (see conftest)."""
+
+import pytest
+
+from app import auth
+from tests.conftest import FRONTEND_ORIGIN, add_video
+
+pytestmark = pytest.mark.usefixtures("empty_db")
+
+
+def test_health_needs_no_sign_in(client):
+    answer = client.get("/health")
+    assert answer.status_code == 200
+    assert answer.json()["status"] == "ok"
+
+
+def test_everything_else_needs_sign_in(client):
+    assert client.get("/api/media").status_code == 401
+    assert client.get("/api/progress/1").status_code == 401
+    assert client.get("/api/stream/1/direct").status_code == 401
+    assert client.get("/api/auth/status").json() == {"user": None, "needs_setup": True}
+
+
+def test_first_account_needs_the_setup_code(client):
+    body = {"username": "ulises", "password": "correct horse battery", "setup_code": "WRONGCODE"}
+    answer = client.post("/api/auth/setup", json=body, headers={"Origin": FRONTEND_ORIGIN})
+    assert answer.status_code == 403
+    assert client.get("/api/auth/status").json()["needs_setup"] is True
+
+
+def test_first_account_signs_in_and_is_the_only_one(admin):
+    status = admin.get("/api/auth/status").json()
+    assert status["needs_setup"] is False
+    assert status["user"]["username"] == "ulises"
+    assert status["user"]["is_admin"] is True
+    cookie = admin.cookies.get(auth.SESSION_COOKIE)
+    assert cookie
+    # The cookie must be out of reach of page scripts.
+    answer = admin.post(
+        "/api/auth/setup",
+        json={"username": "other", "password": "correct horse battery", "setup_code": auth.SETUP_CODE},
+        headers={"Origin": FRONTEND_ORIGIN},
+    )
+    assert answer.status_code == 409
+
+
+def test_sign_in_cookie_is_http_only(client):
+    answer = client.post(
+        "/api/auth/setup",
+        json={"username": "ulises", "password": "correct horse battery", "setup_code": auth.SETUP_CODE},
+        headers={"Origin": FRONTEND_ORIGIN},
+    )
+    set_cookie = answer.headers["set-cookie"].lower()
+    assert "httponly" in set_cookie
+    assert "samesite=lax" in set_cookie
+
+
+def test_changes_from_another_website_are_refused(admin):
+    media_id = add_video()
+    answer = admin.put(
+        f"/api/progress/{media_id}", json={"position_seconds": 5}, headers={"Origin": "https://evil.example"}
+    )
+    assert answer.status_code == 403
+    # A video request labelled cross-site by the browser is refused too, so
+    # another website can't play your videos or list the library.
+    answer = admin.get(f"/api/stream/{media_id}/direct", headers={"Sec-Fetch-Site": "cross-site"})
+    assert answer.status_code == 403
+
+
+def test_library_lists_videos_with_progress(admin):
+    media_id = add_video("Film A")
+    items = admin.get("/api/media").json()
+    assert [item["title"] for item in items] == ["Film A"]
+    assert items[0]["id"] == media_id
+    assert items[0]["position_seconds"] == 0
+    assert items[0]["completed"] is False
+
+
+def _save(client, media_id, position, session=None, seq=None):
+    body = {"position_seconds": position}
+    if session is not None:
+        body.update(session_number=session, save_seq=seq)
+    answer = client.put(f"/api/progress/{media_id}", json=body, headers={"Origin": FRONTEND_ORIGIN})
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+def _new_session(client) -> int:
+    answer = client.post("/api/progress/session", headers={"Origin": FRONTEND_ORIGIN})
+    assert answer.status_code == 200
+    return answer.json()["session_number"]
+
+
+def test_progress_is_saved_and_completed_near_the_end(admin):
+    media_id = add_video(duration_seconds=100.0)
+    assert _save(admin, media_id, 40)["position_seconds"] == 40
+    assert admin.get(f"/api/progress/{media_id}").json()["position_seconds"] == 40
+    assert _save(admin, media_id, 96)["completed"] is True
+    assert _save(admin, media_id, 500)["position_seconds"] == 100  # can't be past the end
+
+
+def test_newer_page_wins_and_late_saves_are_ignored(admin):
+    """The save-ordering rules from progress.save_progress."""
+    media_id = add_video()
+    old_page = _new_session(admin)
+    new_page = _new_session(admin)
+    assert new_page > old_page
+
+    assert _save(admin, media_id, 10, old_page, 1)["position_seconds"] == 10
+    assert _save(admin, media_id, 50, new_page, 1)["position_seconds"] == 50
+    # The old page's late save arrives afterwards: ignored, the stored (newer) progress comes back.
+    assert _save(admin, media_id, 20, old_page, 2)["position_seconds"] == 50
+    # Within the new page, a higher save number wins even when it's earlier in the video (seeked back).
+    assert _save(admin, media_id, 30, new_page, 2)["position_seconds"] == 30
+    # ...and a lower save number from the same page is a late one: ignored.
+    assert _save(admin, media_id, 45, new_page, 1)["position_seconds"] == 30
+    # A save without numbers (made by hand, e.g. curl) always applies.
+    assert _save(admin, media_id, 5)["position_seconds"] == 5
+
+
+def test_bad_progress_values_are_refused(admin):
+    media_id = add_video()
+    for body in [{"position_seconds": -1}, {"position_seconds": "nan"}, {"position_seconds": 1, "duration_seconds": 0}]:
+        answer = admin.put(f"/api/progress/{media_id}", json=body, headers={"Origin": FRONTEND_ORIGIN})
+        assert answer.status_code == 422, body
+    assert admin.get("/api/progress/999999").status_code == 404
+
+
+def test_kids_only_see_titles_rated_for_them(admin):
+    for_kids = add_video("Cartoon", certification="G")
+    for_teens = add_video("Teen film", certification="PG-13")
+    unrated = add_video("Unknown rating", certification=None)
+    answer = admin.post(
+        "/api/users",
+        json={"username": "kid", "password": "kid password 1", "is_kid": True, "max_rating_level": 2},
+        headers={"Origin": FRONTEND_ORIGIN},
+    )
+    assert answer.status_code == 201, answer.text
+    admin.post("/api/auth/logout", headers={"Origin": FRONTEND_ORIGIN})
+    answer = admin.post(
+        "/api/auth/login", json={"username": "kid", "password": "kid password 1"}, headers={"Origin": FRONTEND_ORIGIN}
+    )
+    assert answer.status_code == 200, answer.text
+
+    titles = {item["title"] for item in admin.get("/api/media").json()}
+    assert titles == {"Cartoon"}
+    assert admin.get(f"/api/progress/{for_kids}").status_code == 200
+    assert admin.get(f"/api/progress/{for_teens}").status_code == 404
+    assert admin.get(f"/api/progress/{unrated}").status_code == 404
+    assert admin.get("/api/livetv/channels").status_code == 403  # kids get no Live TV
