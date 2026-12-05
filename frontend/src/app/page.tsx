@@ -27,6 +27,7 @@
 
 import { Clapperboard, Film, Inbox, Library, MonitorPlay, Tv, UserCog, Users } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { AdminHome } from "@/components/AdminHome";
 import { AdminSearch } from "@/components/AdminSearch";
 import { AuthScreen } from "@/components/AuthScreen";
 import { DetailPanel } from "@/components/DetailPanel";
@@ -133,6 +134,20 @@ export default function Page() {
       <AuthScreen
         needsSetup={auth.needsSetup}
         onSignedIn={(user) => setAuth({ user, needsSetup: false, adminSearchUnlocked: false })}
+      />
+    );
+  }
+  // Administrator gets a dashboard (analytics / people / requests), not the
+  // living-room library. Everyday watching stays on family profiles.
+  if (auth.user.is_admin) {
+    return (
+      <AdminHome
+        key={auth.user.id}
+        user={auth.user}
+        onSignedOut={() => setAuth({ user: null, needsSetup: false, adminSearchUnlocked: false })}
+        onLostAdmin={() =>
+          setAuth((a) => (a?.user ? { ...a, user: { ...a.user, is_admin: false } } : a))
+        }
       />
     );
   }

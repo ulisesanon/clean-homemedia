@@ -222,6 +222,26 @@ export const resetPinWithAdmin = (
       clear_pin: clearPin,
     }),
   );
+export type AdminAnalytics = {
+  library: { movies: number; episodes: number; shows: number; videos: number };
+  profiles: { total: number; adults: number; kids: number };
+  sessions_active: number;
+  recent_watching: {
+    media_id: number;
+    title: string;
+    profile: string;
+    completed: boolean;
+    position_seconds: number;
+    duration_seconds: number | null;
+    updated_at: string | null;
+  }[];
+  top_titles: { media_id: number; title: string; watches: number; completions: number }[];
+  requests: { sent: number; pending: number; failed: number; available: number };
+  live_tv: { configured: boolean; channels: number };
+  downloaders: { tmdb: boolean; radarr: boolean; sonarr: boolean };
+};
+
+export const getAdminAnalytics = () => call<AdminAnalytics>("/api/admin/analytics");
 export const listUsers = () => call<User[]>("/api/users");
 export const addUser = (user: {
   display_name: string;

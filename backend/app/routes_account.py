@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Path, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app import auth
+from app import admin_stats, auth
 from app.auth import CurrentUser
 from app.db import get_db
 from app.deps import MAX_ROW_ID, Admin, User, optional_user
@@ -176,6 +176,12 @@ def reset_pin(body: ResetPinIn, request: Request, db: Session = Depends(get_db))
         clear_pin=body.clear_pin,
     )
     return {"ok": True, "profile": {**user.as_dict(), "uses_pin": bool(db.get(UserRow, user.id).uses_pin)}}
+
+
+@router.get("/api/admin/analytics")
+def analytics(_admin: Admin, db: Session = Depends(get_db)) -> dict:
+    """Library size, recent watching, top titles, requests, Live TV — admin home only."""
+    return admin_stats.snapshot(db)
 
 
 @router.get("/api/users")

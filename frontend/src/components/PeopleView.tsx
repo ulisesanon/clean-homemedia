@@ -193,7 +193,7 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
               <button
                 type="button"
                 data-testid="make-admin"
-                className="flex items-center gap-1.5 rounded-full bg-amber-400/20 px-3 py-1.5 text-sm text-amber-100"
+                className="flex items-center gap-1.5 rounded-full bg-amber-400 px-3 py-1.5 text-sm font-semibold text-black"
                 onClick={() => {
                   if (
                     !window.confirm(
@@ -233,7 +233,7 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
               <button
                 type="button"
                 aria-label={`Remove ${u.display_name}`}
-                className="rounded-full bg-rose-500/20 p-2 text-rose-200"
+                className="rounded-full bg-rose-600 p-2 text-white"
                 onClick={() => {
                   if (window.confirm(`Remove ${u.display_name}? Their watch progress is deleted too.`)) void run(() => removeUser(u.id));
                 }}
