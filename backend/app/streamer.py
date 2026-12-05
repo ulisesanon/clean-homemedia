@@ -355,6 +355,7 @@ _DEVICE_ERROR_PHRASES = (
     "cannot load libcuda",
     "cannot load libnvidia-encode",
     "no nvenc capable devices found",
+    "no capable devices found",  # newer FFmpeg nvenc.c wording for the same thing
     "cuinit(0) failed",
     "cuda_error_no_device",
     "cuda_error_not_initialized",

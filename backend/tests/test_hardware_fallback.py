@@ -74,6 +74,7 @@ def test_one_bad_file_does_not_turn_the_card_off(nvenc, monkeypatch, tmp_path: P
     "stderr",
     [
         "No NVENC capable devices found",
+        "[h264_nvenc @ 0x1] No capable devices found",
         "Driver does not support the required nvenc API version. Required: 13.0 Found: 12.1",
         "[AVHWDeviceContext @ 0x1] No VA display found for device /dev/dri/renderD128.",
         "Failed to set value '/dev/dri/renderD128' for option 'vaapi_device': Invalid argument",

@@ -158,3 +158,63 @@ def test_a_password_change_forgets_other_known_devices(admin):
     assert _login(old_browser, "a brand new pass").status_code == 429
     # ...while the browser that changed the password got a fresh one.
     assert _login(admin, "a brand new pass").status_code == 200
+
+
+def test_a_known_device_sign_in_renews_its_cookie(admin):
+    before = admin.cookies.get(auth.DEVICE_COOKIE)
+    answer = _login(admin, PASSWORD)
+    assert auth.DEVICE_COOKIE in answer.headers.get("set-cookie", "")  # sent again: a new year
+    assert admin.cookies.get(auth.DEVICE_COOKIE) == before  # no second entry
+
+
+def test_a_password_change_drops_this_accounts_old_token(admin):
+    old = admin.cookies.get(auth.DEVICE_COOKIE)
+    admin.post(
+        "/api/auth/password", json={"current_password": PASSWORD, "password": "a brand new pass"}, headers=ORIGIN
+    )
+    tokens = admin.cookies.get(auth.DEVICE_COOKIE).split(".")
+    assert len(tokens) == 1 and tokens[0] != old
+
+
+def test_name_and_password_are_saved_together(admin):
+    body = {"display_name": "Uli", "current_password": PASSWORD, "password": "a brand new pass"}
+    answer = admin.post("/api/auth/password", json=body, headers=ORIGIN)
+    assert answer.status_code == 200
+    assert answer.json()["display_name"] == "Uli"
+
+
+def test_setup_is_not_blocked_by_earlier_guesses_at_the_name(client):
+    for _ in range(auth.MAX_FAILED_LOGINS):
+        assert _login(client, "guess").status_code == 401  # "ulises" doesn't exist yet
+    answer = client.post(
+        "/api/auth/setup",
+        json={"username": "ulises", "password": PASSWORD, "setup_code": auth.SETUP_CODE},
+        headers=ORIGIN,
+    )
+    assert answer.status_code == 201, answer.text
+    assert client.get("/api/auth/status").json()["user"]["username"] == "ulises"
+
+
+def test_a_password_change_waits_for_a_reset_in_progress_and_checks_the_new_password(admin):
+    """A reset that's saving when someone changes their own password goes first;
+    the change then checks against the reset password, so it can't undo it."""
+    import threading
+
+    from app.db import SessionLocal
+
+    reset = SessionLocal()
+    row = auth._locked_user(reset, admin.get("/api/auth/status").json()["user"]["id"])
+    row.password_hash = auth.hash_password("reset by admin")
+    answers = []
+    body = {"current_password": PASSWORD, "password": "a brand new pass"}
+    change = threading.Thread(
+        target=lambda: answers.append(admin.post("/api/auth/password", json=body, headers=ORIGIN))
+    )
+    change.start()
+    change.join(1.0)
+    assert change.is_alive()  # waiting for the reset's lock
+    reset.commit()
+    reset.close()
+    change.join(10)
+    assert answers[0].status_code == 403  # the old password no longer counts
+    assert _login(admin, "reset by admin").status_code == 200

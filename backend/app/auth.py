@@ -298,8 +298,16 @@ def list_users(db: Session) -> list[dict]:
     return [_snapshot(u).as_dict() for u in db.scalars(select(User).order_by(User.id))]
 
 
+def _locked_user(db: Session, user_id: int) -> User | None:
+    """The account's row, locked until commit and freshly read (not a cached
+    copy), so password changes and resets for one account take turns."""
+    return db.scalar(select(User).where(User.id == user_id).with_for_update().execution_options(populate_existing=True))
+
+
 def update_user(db: Session, actor: CurrentUser, user_id: int, changes: dict) -> CurrentUser:
-    user = db.get(User, user_id)
+    # A password reset locks the row: it then waits for (and cleans up after)
+    # someone changing their own password at the same moment (CodeRabbit).
+    user = _locked_user(db, user_id) if changes.get("password") else db.get(User, user_id)
     if user is None:
         raise AuthError(404, "No such account.")
     if "display_name" in changes and changes["display_name"] is not None:
@@ -329,13 +337,15 @@ def update_user(db: Session, actor: CurrentUser, user_id: int, changes: dict) ->
 
 
 def change_own_password(
-    db: Session, user: CurrentUser, current_password: str, new_password: str
+    db: Session, user: CurrentUser, current_password: str, new_password: str, display_name: str | None = None
 ) -> tuple[CurrentUser, str, str]:
     """Change your own password; needs the current one, so a browser someone
     left signed in can't be used to take the account over. Kids can't (an
     adult manages their password). Every other browser is signed out; this
     one gets a fresh sign-in and known-device token: (person, session token,
-    device token)."""
+    device token). Everything is saved in one go, under a lock on the
+    account's row, so a reset or second change at the same moment can't leave
+    a sign-in that should have ended."""
     if user.is_kid:
         raise AuthError(403, "Ask an adult to change your password.")
     check_new_password(new_password)
@@ -343,20 +353,49 @@ def change_own_password(
     with _failures_lock:
         if len(_recent_failures(key)) >= MAX_FAILED_LOGINS:
             raise AuthError(429, "Too many wrong passwords. Wait 15 minutes and try again.")
-    row = db.get(User, user.id)
+    row = _locked_user(db, user.id)
     if row is None:
         raise AuthError(404, "No such account.")
+    # Checked against the password as it is now, after any change that got here first.
     if not verify_password(current_password[:PASSWORD_MAX_LENGTH], row.password_hash):
+        db.rollback()  # release the lock
         with _failures_lock:
             _failures[key] = [*_recent_failures(key), time.monotonic()]
         raise AuthError(403, "Your current password isn't right.")
     with _failures_lock:
         _failures.pop(key, None)
-    changed = update_user(db, user, user.id, {"password": new_password})  # signs everyone out
-    token, device_token = _start_session(db, user.id, None)
+    row.password_hash = hash_password(new_password)
+    if display_name is not None:
+        row.display_name = _clean_display_name(display_name, row.username)
+    db.execute(delete(UserSession).where(UserSession.user_id == row.id))
+    db.execute(delete(KnownDevice).where(KnownDevice.user_id == row.id))
+    token, device_token = _start_session(db, row.id, None)
     db.commit()
     assert device_token is not None  # always new: the password change forgot every device
-    return changed, token, device_token
+    return _snapshot(row), token, device_token
+
+
+def start_session(db: Session, user_id: int) -> tuple[str, str | None]:
+    """Sign in a person who just proved who they are some other way (the
+    first-start setup code): no wrong-password count applies."""
+    token, device_token = _start_session(db, user_id, None)
+    db.commit()
+    return token, device_token
+
+
+def valid_device_tokens(db: Session, tokens: list[str]) -> list[str]:
+    """The tokens (in their order) that are still a known device of some account."""
+    hashes = {_token_hash(t): t for t in tokens if 0 < len(t) <= 100}
+    if not hashes:
+        return []
+    live = set(
+        db.scalars(
+            select(KnownDevice.token_hash).where(
+                KnownDevice.token_hash.in_(list(hashes)), KnownDevice.expires_at > datetime.now(UTC)
+            )
+        )
+    )
+    return [t for h, t in hashes.items() if h in live]
 
 
 def delete_user(db: Session, actor: CurrentUser, user_id: int) -> None:

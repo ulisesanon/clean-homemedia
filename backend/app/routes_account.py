@@ -77,14 +77,20 @@ def _device_tokens(request: Request) -> list[str]:
 def _sign_in(db: Session, username: str, password: str, request: Request, response: Response) -> dict:
     token, user, device_token = auth.login(db, username, password, _device_tokens(request))
     _set_session_cookie(response, token, request)
-    if device_token:
-        _remember_device(response, request, _device_tokens(request), device_token)
+    _remember_device(db, response, request, device_token)
     return {"user": user.as_dict()}
 
 
-def _remember_device(response: Response, request: Request, kept: list[str], device_token: str) -> None:
+def _remember_device(db: Session, response: Response, request: Request, device_token: str | None) -> None:
+    """Re-send the known-device cookie after a sign-in (renewing its lifetime),
+    with the new token added if there is one. Tokens that no longer count
+    (expired, or from before a password change) are dropped first, so they
+    never push out another account's valid one."""
+    kept = auth.valid_device_tokens(db, _device_tokens(request))
     # Newest last; the oldest is forgotten past MAX_DEVICE_TOKENS accounts.
-    tokens = [*kept, device_token][-auth.MAX_DEVICE_TOKENS :]
+    tokens = [*kept, device_token][-auth.MAX_DEVICE_TOKENS :] if device_token else kept
+    if not tokens:
+        return
     response.set_cookie(
         auth.DEVICE_COOKIE,
         ".".join(tokens),
@@ -110,8 +116,15 @@ def setup(body: FirstAccountIn, request: Request, response: Response, db: Sessio
     backend's log (403 if it's wrong), so another device on the network can't
     claim the server first.
     """
-    auth.create_first_admin(db, body.username, body.password, body.display_name, body.setup_code, _address(request))
-    return _sign_in(db, body.username, body.password, request, response)
+    user = auth.create_first_admin(
+        db, body.username, body.password, body.display_name, body.setup_code, _address(request)
+    )
+    # Signed in directly: the setup code proved who this is, so wrong
+    # passwords someone typed for this name beforehand can't block it.
+    token, device_token = auth.start_session(db, user.id)
+    _set_session_cookie(response, token, request)
+    _remember_device(db, response, request, device_token)
+    return {"user": user.as_dict()}
 
 
 @router.post("/api/auth/login")
@@ -163,11 +176,14 @@ def change_own_password(
     if body.password:
         if not body.current_password:
             raise auth.AuthError(422, "Enter your current password to choose a new one.")
-        user, token, device_token = auth.change_own_password(db, user, body.current_password, body.password)
+        # Password and name are saved together (one commit).
+        user, token, device_token = auth.change_own_password(
+            db, user, body.current_password, body.password, body.display_name
+        )
         _set_session_cookie(response, token, request)
-        # The old known-device tokens for this account no longer count; others are kept.
-        _remember_device(response, request, _device_tokens(request), device_token)
-    if body.display_name is not None:
+        # This account's old token no longer counts and is dropped; others are kept.
+        _remember_device(db, response, request, device_token)
+    elif body.display_name is not None:
         user = auth.update_user(db, user, user.id, {"display_name": body.display_name})
     return user.as_dict()
 
