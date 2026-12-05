@@ -15,9 +15,10 @@
 Finish each slice and verify it works before starting the next:
 1. **Slice 1 (Done):** Container setup + PostgreSQL + minimal custom indexer (`ffprobe` + catalog) + minimal custom streamer (HTTP range `206` + FFmpeg HLS) + basic web player with watch progress.
 2. **Slice 2 (Done, except Sonarr webhooks):** Live TV built; Sonarr/Radarr connected through "Request title" (new downloads are picked up by the automatic library instead of webhooks).
-3. **Slice 3:** "Pick for Me" (filter by media type, genres, rating, watched/unwatched + randomizer) and "Comfort Watch" (recommendations from current/rewatched titles and affinity).
+3. **Slice 3:** "Pick for Me" (filter by media type, genres, TMDB score, watched/unwatched + randomizer). "Rating" here means the TMDB score; age ratings stay with the kids' lock.
 4. **Slice 4:** Watch Party rooms (play/pause/seek sync + drift correction + chat, structured for future WebRTC video chat).
 5. **Slice 5:** iOS/Android expansion and Infuse integration/handoff support on Apple devices.
+6. **Planned later: "Comfort Watch"** (recommendations from current/rewatched titles and affinity). Deferred from Slice 3 on 2026-12-04; do not build it until asked. Design (ADR-001): a `watch_history` table with one row per finish (Slice 3 adds it), then a server module `recommend.py` with simple weighted counts, no machine learning and no outside service.
 
 ## Verification & Scope Rules
 - Do not add unrequested features, abstractions, or later-slice code early.
