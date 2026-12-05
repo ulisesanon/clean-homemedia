@@ -222,3 +222,38 @@ def test_subtitle_conversions_are_limited(admin, monkeypatch):
     finally:
         (media / "Subbed.mp4").unlink()
         (media / "Subbed.srt").unlink()
+
+
+def test_search_marks_online_titles_in_the_library_or_requested(admin, monkeypatch):
+    """TMDB results are checked against the library and requests in a few queries for the whole list."""
+    from datetime import UTC, datetime
+
+    from app import metadata
+    from app.db import SessionLocal
+    from app.models import MediaRequest
+
+    add_video("Heat", tmdb_id=949, tmdb_type="movie", year=1995)  # matched to TMDB
+    add_video("Arrival", year=2016)  # not matched yet: title + year
+    add_video("Ronin")  # not matched, no year: any year counts
+    add_video("Alien", year=1979)  # different year from the result below
+    with SessionLocal() as db:
+        now = datetime.now(UTC)
+        db.add(MediaRequest(tmdb_id=1399, media_type="tv", title="Show", status="sent", created_at=now, updated_at=now))
+        db.commit()
+    results = [
+        {"id": 949, "media_type": "movie", "title": "Heat", "release_date": "1995-12-15"},
+        {"id": 329865, "media_type": "movie", "title": "ARRIVAL", "release_date": "2016-11-11"},
+        {"id": 8195, "media_type": "movie", "title": "Ronin", "release_date": "1998-09-25"},
+        {"id": 126889, "media_type": "movie", "title": "Alien", "release_date": "2017-05-09"},
+        {"id": 1399, "media_type": "tv", "name": "Show", "first_air_date": "2011-04-17"},
+        {"id": 949, "media_type": "tv", "name": "Heat", "first_air_date": ""},
+    ]
+    monkeypatch.setattr(metadata, "configured", lambda: True)
+    monkeypatch.setattr(metadata.Tmdb, "__enter__", lambda self: self)
+    monkeypatch.setattr(metadata.Tmdb, "__exit__", lambda self, *args: None)
+    monkeypatch.setattr(metadata.Tmdb, "search_multi", lambda self, query: results)
+
+    online = admin.get("/api/search", params={"q": "anything"}).json()["online"]
+    assert [entry["in_library"] for entry in online] == [True, True, True, False, False, False]
+    assert [entry["request"] is not None for entry in online] == [False, False, False, False, True, False]
+    assert online[4]["title"] == "Show" and online[5]["year"] is None
