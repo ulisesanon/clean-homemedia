@@ -214,7 +214,11 @@ export function pickForMe(items: MediaItem[], filters: PickFilters, avoid?: numb
       return !filters.minRating || (rating ?? 0) >= filters.minRating;
     })
     .map((c) => c.play);
-  const fresh = matching.length > 1 ? matching.filter((i) => i.id !== avoid) : matching;
+  // The previous pick's title: a show counts as one title, whichever episode.
+  const avoided = items.find((i) => i.id === avoid);
+  const titleKey = (i: MediaItem) => (i.media_type === "episode" && i.show_title ? `s:${i.show_title}` : `m:${i.id}`);
+  const others = avoided ? matching.filter((i) => titleKey(i) !== titleKey(avoided)) : matching;
+  const fresh = others.length ? others : matching;
   return fresh.length ? fresh[Math.floor(Math.random() * fresh.length)] : null;
 }
 

@@ -212,13 +212,20 @@ def set_watched(db: Session, user_id: int, media_id: int, watched: bool) -> dict
         db.execute(delete(WatchHistory).where(WatchHistory.media_id == media_id, WatchHistory.user_id == user_id))
         db.commit()
         return get_progress(db, user_id, media_id)
-    # Lock the progress row (if any) so this and a player save can't both record a finish.
+    # Make sure the progress row exists, then lock it, so this and a player
+    # save (or a second click) are decided one after the other and record
+    # one finish. A row that doesn't exist yet can't be locked.
+    db.execute(
+        insert(WatchProgress)
+        .values(user_id=user_id, media_id=media_id, position_seconds=0.0, completed=False, updated_at=datetime.now(UTC))
+        .on_conflict_do_nothing(index_elements=[WatchProgress.user_id, WatchProgress.media_id])
+    )
     current = db.scalar(
         select(WatchProgress)
         .where(WatchProgress.media_id == media_id, WatchProgress.user_id == user_id)
         .with_for_update()
     )
-    if current is None or not current.completed:
+    if not current.completed:
         db.add(WatchHistory(user_id=user_id, media_id=media_id, finished_at=datetime.now(UTC)))
     position = item.duration_seconds or 0.0
     statement = insert(WatchProgress).values(

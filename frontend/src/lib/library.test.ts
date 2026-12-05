@@ -257,6 +257,13 @@ describe("pickForMe", () => {
     for (let n = 0; n < 50; n++) expect(pick({ kind: "movie" }, all, shortFilm.id)?.id).toBe(longFilm.id);
     expect(pick({ kind: "movie", length: "short" }, all, shortFilm.id)?.id).toBe(shortFilm.id); // the only match
   });
+  it("doesn't pick the same show again, even at a different episode", () => {
+    const e3 = episode("Show", 1, 3, { duration_seconds: 25 * 60, genres: ["Animation"], rating: 7.5 });
+    // Last time it picked episode 2; since then episode 2 was finished, so the show would now start at episode 3.
+    const later = [shortFilm, e1, { ...e2, completed: true, times_finished: 1 }, e3];
+    for (let n = 0; n < 50; n++) expect(pick({ length: "short" }, later, e2.id)?.id).toBe(shortFilm.id);
+    expect(pick({ kind: "show" }, later, e2.id)?.id).toBe(e3.id); // the only match
+  });
   it("returns null when nothing fits", () => {
     expect(pick({ watched: "unwatched" }, [seen])).toBeNull();
   });

@@ -2,7 +2,7 @@
 
 // A poster card, tvOS style: lifts and glows on hover/focus. Shows the TMDB
 // poster if there is one, otherwise a coloured placeholder with the first
-// letter. A bar shows how far you've watched; a tick means watched.
+// letter. A bar shows how far in you are (also during a rewatch); a tick means finished before.
 //
 // The lift is plain CSS (not an animation library per card): a grid can hold
 // thousands of these, and a JavaScript animation object for each one made
@@ -66,7 +66,7 @@ export function PosterCard({ title, subtitle, posterPath, imageSrc, progress = 0
         )}
         {watched && <CheckCircle2 className="absolute top-2 right-2 rounded-full bg-black/60 text-emerald-300" size={22} aria-label="Watched" />}
         {hidden && <EyeOff className="absolute top-2 left-2 rounded-full bg-black/60 p-0.5 text-white/80" size={22} aria-label="Hidden" />}
-        {progress > 0 && !watched && (
+        {progress > 0 && progress < 0.95 && (
           <div className="absolute inset-x-0 bottom-0 h-1 bg-white/20">
             <div className="h-full bg-accent" style={{ width: `${Math.min(100, progress * 100)}%` }} />
           </div>

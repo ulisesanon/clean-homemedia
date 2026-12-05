@@ -149,3 +149,42 @@ def test_titles_finished_before_the_history_existed_are_filled_in_once(admin):
     entry = _entry(admin, finished)
     assert entry["times_finished"] == 1
     assert datetime.fromisoformat(entry["last_finished_at"]) == when
+
+
+def test_two_first_mark_watched_clicks_at_once_record_one_finish(admin):
+    media_id = add_video()  # never played: no progress row to lock yet
+    with SessionLocal() as db:
+        user_id = db.scalar(select(User.id))
+    start = threading.Barrier(5)
+
+    def mark():
+        start.wait()
+        with SessionLocal() as db:
+            progress.set_watched(db, user_id, media_id, True)
+
+    threads = [threading.Thread(target=mark) for _ in range(5)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert _finishes(media_id) == 1
+
+
+def test_the_first_account_gets_finishes_saved_before_accounts_existed(client):
+    from app import auth
+
+    media_id = add_video()
+    with SessionLocal() as db:
+        db.add(
+            WatchProgress(
+                user_id=None, media_id=media_id, position_seconds=99, completed=True, updated_at=datetime.now(UTC)
+            )
+        )
+        db.commit()
+    answer = client.post(
+        "/api/auth/setup",
+        json={"username": "ulises", "password": "correct horse battery", "setup_code": auth.SETUP_CODE},
+        headers={"Origin": FRONTEND_ORIGIN},
+    )
+    assert answer.status_code == 201, answer.text
+    assert _entry(client, media_id)["times_finished"] == 1  # at once, not only after a restart
