@@ -62,6 +62,7 @@ import {
   type Progress,
   setHidden,
   setWatched,
+  signOut,
   SIGNED_OUT_EVENT,
   type User,
 } from "@/lib/api";
@@ -602,7 +603,13 @@ function App({
         )}
         {user.is_admin && (
           <TabPanel id="people" active={view === "people"}>
-            <PeopleView me={user} />
+            <PeopleView
+              me={user}
+              onLostAdmin={async () => {
+                await signOut().catch(() => undefined);
+                onSignedOut();
+              }}
+            />
           </TabPanel>
         )}
 

@@ -199,6 +199,22 @@ def change_user(user_id: UserId, body: UserChangesIn, admin: Admin, db: Session 
     return {**updated.as_dict(), "uses_pin": bool(row.uses_pin) if row else False}
 
 
+@router.post("/api/users/{user_id}/make-admin")
+def make_admin(user_id: UserId, admin: Admin, db: Session = Depends(get_db)) -> dict:
+    """Transfer administrator rights to this profile (only one admin allowed)."""
+    updated = auth.transfer_admin(db, admin, user_id)
+    row = db.get(UserRow, user_id)
+    return {**updated.as_dict(), "uses_pin": bool(row.uses_pin) if row else False}
+
+
+@router.post("/api/users/{user_id}/revoke-admin")
+def revoke_admin(user_id: UserId, admin: Admin, db: Session = Depends(get_db)) -> dict:
+    """Remove administrator rights from another profile. You remain the admin."""
+    updated = auth.revoke_admin(db, admin, user_id)
+    row = db.get(UserRow, user_id)
+    return {**updated.as_dict(), "uses_pin": bool(row.uses_pin) if row else False}
+
+
 @router.delete("/api/users/{user_id}")
 def remove_user(user_id: UserId, admin: Admin, db: Session = Depends(get_db)) -> dict:
     auth.delete_user(db, admin, user_id)

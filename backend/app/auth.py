@@ -287,12 +287,20 @@ def create_user(
     name = normalize_username(username) if username else username_from_display(db, shown)
     if db.scalar(select(User.id).where(User.username == name)) is not None:
         raise AuthError(409, "That username is taken.")
+    # Only one administrator is allowed. New people are never created as admin
+    # while one already exists — use transfer_admin instead.
+    already_has_admin = db.scalar(select(func.count()).select_from(User).where(User.is_admin.is_(True))) > 0
+    if is_admin and not is_kid and already_has_admin:
+        raise AuthError(
+            409,
+            "There can only be one administrator. Open People and use “Make administrator” to transfer it.",
+        )
     user = User(
         username=name,
         display_name=shown,
         password_hash=password_hash,
         uses_pin=uses_pin,
-        is_admin=is_admin and not is_kid,
+        is_admin=(is_admin and not is_kid and not already_has_admin),
         is_kid=is_kid,
         max_rating_level=max_rating_level if is_kid else 4,
         created_at=datetime.now(UTC),
@@ -354,16 +362,55 @@ def update_user(db: Session, actor: CurrentUser, user_id: int, changes: dict) ->
     if "max_rating_level" in changes and changes["max_rating_level"] is not None:
         user.max_rating_level = changes["max_rating_level"]
     if "is_admin" in changes and changes["is_admin"] is not None:
-        if user.id == actor.id and not changes["is_admin"]:
-            raise AuthError(409, "You can't remove your own administrator rights.")
-        user.is_admin = changes["is_admin"]
+        # Admin changes go through transfer_admin / revoke_admin so there is
+        # never more than one administrator.
+        raise AuthError(
+            409,
+            "Administrator rights are transferred in People (Make administrator / Revoke administrator).",
+        )
     if user.is_kid:
         user.is_admin = False
     else:
         user.max_rating_level = 4
-    _keep_an_admin(db)
+    _ensure_single_admin(db, prefer_id=actor.id)
     db.commit()
     return _snapshot(user)
+
+
+def transfer_admin(db: Session, actor: CurrentUser, new_admin_id: int) -> CurrentUser:
+    """Make someone the only administrator. The previous admin loses admin rights."""
+    if not actor.is_admin:
+        raise AuthError(403, "Only the administrator can approve admin access.")
+    target = db.get(User, new_admin_id)
+    if target is None:
+        raise AuthError(404, "No such account.")
+    if target.is_kid:
+        raise AuthError(409, "A kids' profile can't be the administrator.")
+    if target.id == actor.id:
+        return _snapshot(target)
+    for admin in db.scalars(select(User).where(User.is_admin.is_(True))):
+        admin.is_admin = False
+    target.is_admin = True
+    target.is_kid = False
+    target.max_rating_level = 4
+    _ensure_single_admin(db, prefer_id=target.id)
+    db.commit()
+    return _snapshot(target)
+
+
+def revoke_admin(db: Session, actor: CurrentUser, user_id: int) -> CurrentUser:
+    """Remove administrator rights from someone else. You stay the sole admin."""
+    if not actor.is_admin:
+        raise AuthError(403, "Only the administrator can revoke admin access.")
+    if user_id == actor.id:
+        raise AuthError(409, "You can't revoke your own administrator rights. Transfer them to someone else first.")
+    target = db.get(User, user_id)
+    if target is None:
+        raise AuthError(404, "No such account.")
+    target.is_admin = False
+    _ensure_single_admin(db, prefer_id=actor.id)
+    db.commit()
+    return _snapshot(target)
 
 
 def delete_user(db: Session, actor: CurrentUser, user_id: int) -> None:
@@ -372,16 +419,27 @@ def delete_user(db: Session, actor: CurrentUser, user_id: int) -> None:
     user = db.get(User, user_id)
     if user is None:
         raise AuthError(404, "No such account.")
+    if user.is_admin:
+        raise AuthError(409, "Transfer administrator rights to someone else before removing this profile.")
     db.delete(user)
     db.flush()
-    _keep_an_admin(db)
+    _ensure_single_admin(db, prefer_id=actor.id)
     db.commit()
 
 
-def _keep_an_admin(db: Session) -> None:
+def _ensure_single_admin(db: Session, prefer_id: int | None = None) -> None:
+    """At least one administrator, and never more than one."""
     db.flush()
-    if db.scalar(select(func.count()).select_from(User).where(User.is_admin.is_(True))) == 0:
-        raise AuthError(409, "There must always be at least one administrator.")
+    admins = list(db.scalars(select(User).where(User.is_admin.is_(True)).order_by(User.id)))
+    if not admins:
+        raise AuthError(409, "There must always be one administrator.")
+    if len(admins) == 1:
+        return
+    keep = prefer_id if prefer_id and any(a.id == prefer_id for a in admins) else admins[0].id
+    for admin in admins:
+        if admin.id != keep:
+            admin.is_admin = False
+    db.flush()
 
 
 # ---------------------------------------------------------------------------

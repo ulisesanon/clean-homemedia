@@ -228,6 +228,8 @@ export const changeUser = (
   id: number,
   changes: Partial<Omit<User, "id" | "username">> & { pin?: string; clear_pin?: boolean },
 ) => call<User>(`/api/users/${id}`, json("PATCH", changes));
+export const makeAdmin = (id: number) => call<User>(`/api/users/${id}/make-admin`, { method: "POST" });
+export const revokeAdmin = (id: number) => call<User>(`/api/users/${id}/revoke-admin`, { method: "POST" });
 export const removeUser = (id: number) => call<{ deleted: boolean }>(`/api/users/${id}`, { method: "DELETE" });
 
 // Search and requests.

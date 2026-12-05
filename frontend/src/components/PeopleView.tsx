@@ -1,10 +1,11 @@
 "use client";
 
-// For administrators: add people, optional PINs, kids' profiles, remove accounts.
+// For the single administrator: add people, optional PINs, kids' profiles,
+// transfer or revoke admin, remove accounts.
 
 import { PinPad } from "@/components/PinPad";
-import { addUser, changeUser, listUsers, removeUser, type User } from "@/lib/api";
-import { KeyRound, Trash2, UserPlus, X } from "lucide-react";
+import { addUser, changeUser, listUsers, makeAdmin, removeUser, revokeAdmin, type User } from "@/lib/api";
+import { KeyRound, Shield, ShieldOff, Trash2, UserPlus, X } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 
 export const KID_LEVELS: Record<number, string> = {
@@ -14,7 +15,7 @@ export const KID_LEVELS: Record<number, string> = {
   4: "Everything",
 };
 
-export function PeopleView({ me }: { me: User }) {
+export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => void }) {
   const [users, setUsers] = useState<User[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [resetting, setResetting] = useState<User | null>(null);
@@ -24,7 +25,6 @@ export function PeopleView({ me }: { me: User }) {
     display_name: "",
     pin: "",
     use_pin: false,
-    is_admin: false,
     is_kid: false,
     max_rating_level: 2,
   });
@@ -92,18 +92,21 @@ export function PeopleView({ me }: { me: User }) {
       addUser({
         display_name: form.display_name,
         pin: form.use_pin ? form.pin : null,
-        is_admin: form.is_admin,
+        is_admin: false,
         is_kid: form.is_kid,
         max_rating_level: form.max_rating_level,
       }),
     );
-    setForm({ ...form, display_name: "", pin: "", use_pin: false });
+    setForm({ ...form, display_name: "", pin: "", use_pin: false, is_kid: false });
   }
 
   const field = "rounded-xl bg-white/5 px-3 py-2 text-white ring-1 ring-white/10";
   return (
     <section aria-label="People" className="space-y-5">
-      <h2 className="text-2xl font-bold tracking-tight text-white">People</h2>
+      <div>
+        <h2 className="text-2xl font-bold tracking-tight text-white">People</h2>
+        <p className="mt-1 text-sm text-white/50">Only one administrator is allowed. You approve admin access by transferring it.</p>
+      </div>
       {error && <p role="alert" className="text-rose-300">{error}</p>}
 
       {resetting && (
@@ -130,11 +133,13 @@ export function PeopleView({ me }: { me: User }) {
             type="button"
             disabled={resetBusy}
             className="text-sm text-white/55 hover:text-white disabled:opacity-40"
-            onClick={() => void run(async () => {
-              await changeUser(resetting.id, { clear_pin: true });
-              setResetting(null);
-              setNewPin("");
-            })}
+            onClick={() =>
+              void run(async () => {
+                await changeUser(resetting.id, { clear_pin: true });
+                setResetting(null);
+                setNewPin("");
+              })
+            }
           >
             Remove PIN (tap to enter)
           </button>
@@ -184,6 +189,46 @@ export function PeopleView({ me }: { me: User }) {
             >
               <KeyRound size={14} /> {u.uses_pin ? "Reset PIN" : "Add PIN"}
             </button>
+            {!u.is_kid && !u.is_admin && (
+              <button
+                type="button"
+                data-testid="make-admin"
+                className="flex items-center gap-1.5 rounded-full bg-amber-400/20 px-3 py-1.5 text-sm text-amber-100"
+                onClick={() => {
+                  if (
+                    !window.confirm(
+                      `Make ${u.display_name} the only administrator? You will lose admin access and need to sign in as them for People and Admin search.`,
+                    )
+                  ) {
+                    return;
+                  }
+                  void (async () => {
+                    setError(null);
+                    try {
+                      await makeAdmin(u.id);
+                      onLostAdmin?.();
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : String(err));
+                    }
+                  })();
+                }}
+              >
+                <Shield size={14} /> Make administrator
+              </button>
+            )}
+            {u.is_admin && u.id !== me.id && (
+              <button
+                type="button"
+                data-testid="revoke-admin"
+                className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-sm text-white"
+                onClick={() => {
+                  if (!window.confirm(`Revoke administrator access from ${u.display_name}? You stay the only admin.`)) return;
+                  void run(() => revokeAdmin(u.id));
+                }}
+              >
+                <ShieldOff size={14} /> Revoke admin
+              </button>
+            )}
             {u.id !== me.id && (
               <button
                 type="button"
@@ -231,14 +276,9 @@ export function PeopleView({ me }: { me: User }) {
         )}
         <div className="flex flex-wrap items-center gap-4 text-sm text-white/70 sm:col-span-2">
           <label className="flex items-center gap-2">
-            <input type="checkbox" checked={form.is_kid} onChange={(e) => setForm({ ...form, is_kid: e.target.checked, is_admin: false })} /> Kid&apos;s
+            <input type="checkbox" checked={form.is_kid} onChange={(e) => setForm({ ...form, is_kid: e.target.checked })} /> Kid&apos;s
             profile
           </label>
-          {!form.is_kid && (
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={form.is_admin} onChange={(e) => setForm({ ...form, is_admin: e.target.checked })} /> Administrator
-            </label>
-          )}
         </div>
         {form.is_kid && (
           <select className={field} value={form.max_rating_level} onChange={(e) => setForm({ ...form, max_rating_level: Number(e.target.value) })}>
@@ -250,7 +290,7 @@ export function PeopleView({ me }: { me: User }) {
           </select>
         )}
         <p className="text-xs text-white/40 sm:col-span-2">
-          PIN is optional. Without one, that profile opens with a tap. Kids still can&apos;t use Live TV; Admin search needs an administrator.
+          New profiles are never administrators. To give someone admin access, use Make administrator (you will stop being admin).
         </p>
         <button type="submit" className="flex items-center justify-center gap-2 rounded-full bg-white py-2 font-semibold text-black sm:col-span-2">
           <UserPlus size={16} /> Add
