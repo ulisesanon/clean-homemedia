@@ -468,6 +468,9 @@ class ProgressOut(BaseModel):
     duration_seconds: float | None
     completed: bool
     updated_at: datetime | None
+    # From watch_history: finishes so far (a rewatch keeps the old ones).
+    times_finished: int = 0
+    last_finished_at: datetime | None = None
 
 
 def _progress_or_404(action, *args) -> dict:

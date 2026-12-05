@@ -67,6 +67,7 @@ def init_db(attempts: int = 10, wait_seconds: float = 2.0) -> None:
         ProgramGuideEntry,
         User,
         UserSession,
+        WatchHistory,
         WatchPartyMember,
         WatchPartyRoom,
         WatchProgress,
@@ -147,6 +148,17 @@ def _add_missing_columns() -> None:
         "DROP INDEX IF EXISTS ix_watch_progress_media_id",
         "CREATE INDEX IF NOT EXISTS ix_watch_progress_media_id ON watch_progress (media_id)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_watch_progress_user_media ON watch_progress (user_id, media_id)",
+        # Watch history (Slice 3): titles finished before the table existed
+        # get one row each, dated by their last save. Only where the person
+        # has no history for that video yet, so running it again adds nothing.
+        """
+        INSERT INTO watch_history (user_id, media_id, finished_at)
+        SELECT p.user_id, p.media_id, p.updated_at FROM watch_progress p
+        WHERE p.completed AND p.user_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM watch_history h WHERE h.user_id = p.user_id AND h.media_id = p.media_id
+          )
+        """,
     ]
     with engine.begin() as connection:
         for statement in statements:
