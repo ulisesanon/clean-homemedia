@@ -30,6 +30,7 @@ import os
 import stat
 import subprocess
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -445,8 +446,18 @@ def adopt_renamed_files(files: list[Path], media_root: Path, known: dict[str, Me
         summary["renamed"] += 1
 
 
-def scan_media(db: Session) -> dict:
+# Saved changes are committed every this many added or updated files, so a
+# first scan of a big library shows videos as it goes and a restart halfway
+# keeps the work done so far. A scan with no changes commits nothing extra.
+COMMIT_EVERY_FILES = 50
+
+
+def scan_media(db: Session, on_commit: Callable[[], None] | None = None) -> dict:
     """Scan the media folder and update the catalog. Returns a summary.
+
+    on_commit (optional) is called after each in-between commit (every
+    COMMIT_EVERY_FILES changed files), so the page can be told new videos
+    are there before the whole scan ends.
 
     Each file is handled on its own: if one is damaged, it's listed under
     "errors" and counted as "skipped", and the scan carries on with the rest.
@@ -488,7 +499,7 @@ def scan_media(db: Session) -> dict:
         summary["errors"].append({"file": str(media_root), "error": "couldn't open the media folder"})
         return summary
     try:
-        _scan_files(db, files, media_root, root_fd, known, summary)
+        _scan_files(db, files, media_root, root_fd, known, summary, on_commit)
     finally:
         os.close(root_fd)
 
@@ -509,9 +520,23 @@ def scan_media(db: Session) -> dict:
 
 
 def _scan_files(
-    db: Session, files: list[Path], media_root: Path, root_fd: int, known: dict[str, MediaItem], summary: dict
+    db: Session,
+    files: list[Path],
+    media_root: Path,
+    root_fd: int,
+    known: dict[str, MediaItem],
+    summary: dict,
+    on_commit: Callable[[], None] | None = None,
 ) -> None:
-    """Add or update each file's catalog entry (one bad file never stops the rest)."""
+    """Add or update each file's catalog entry (one bad file never stops the rest).
+
+    Commits every COMMIT_EVERY_FILES changed files. Entries moved by
+    adopt_renamed_files go in with the first commit; that's safe, because
+    each was moved to a file that exists. Missing files are only handled
+    after the whole list (remove_missing_files), so a half-finished scan
+    never hides anything.
+    """
+    committed_at = 0
     for path in files:
         relative_path = str(path.relative_to(media_root))
         if safe_text(relative_path) != relative_path:
@@ -532,6 +557,12 @@ def _scan_files(
         except Exception as error:  # one bad file must never stop the whole scan
             summary["skipped"] += 1
             summary["errors"].append({"file": relative_path, "error": safe_text(str(error))})
+        changed = summary["added"] + summary["updated"]
+        if changed - committed_at >= COMMIT_EVERY_FILES:
+            db.commit()
+            committed_at = changed
+            if on_commit is not None:
+                on_commit()
 
 
 def _scan_one(db: Session, path: Path, relative_path: str, root_fd: int, item: MediaItem | None, summary: dict) -> None:

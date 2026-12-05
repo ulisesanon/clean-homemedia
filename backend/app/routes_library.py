@@ -32,7 +32,9 @@ class MediaItemOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    file_path: str
+    # Only the extension ("mp4"), not the server-side path: the page needs
+    # nothing more, and the folder layout and drive names stay on the server.
+    file_extension: str
     title: str
     container_format: str | None
     duration_seconds: float | None

@@ -39,6 +39,7 @@ import {
 } from "@/lib/api";
 import { displayTitle, introChapter, languageName } from "@/lib/library";
 import { attachHls, autoQuality, canPlayDirect, subtitleBlobUrl, tooBigForHere } from "@/lib/playback";
+import { usePanelFocus } from "@/lib/usePanelFocus";
 import { cn, formatDuration } from "@/lib/utils";
 import { DOCKED_FRAME, DockedBar } from "@/components/DockedBar";
 
@@ -115,6 +116,11 @@ function pickAutomaticPlayback(item: MediaItem): { mediaId: number; mode: Mode; 
 export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, docked = false, onExpand }: Props) {
   const mediaId = item.id;
   const videoRef = useRef<HTMLVideoElement>(null);
+  // Focus moves to the player when it opens (or is brought back from the
+  // corner) and back to the Play button when it closes. No Escape-to-close
+  // here: Escape is how you leave full screen, and the film must keep going.
+  // Not moved again for the next episode, which can start while full screen.
+  const panel = usePanelFocus<HTMLElement>({ enabled: !docked });
   // Snapshot the automatic choices for this video. A catalog refresh can
   // change the bitrate estimate, but only picking another video should reset it.
   const [automatic, setAutomatic] = useState(() => pickAutomaticPlayback(item));
@@ -514,13 +520,18 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
   const chapters = item.chapters ?? [];
 
   return (
-    <section id="player" className={docked ? DOCKED_FRAME : "space-y-4"} aria-label="Player">
+    <section
+      {...panel}
+      id="player"
+      className={cn(docked ? DOCKED_FRAME : "space-y-4", "outline-none")}
+      aria-label={`Player: ${displayTitle(item)}`}
+    >
       {docked ? (
         <DockedBar label="Now playing" title={`${item.media_type === "episode" && item.show_title ? `${item.metadata_title ?? item.show_title} · ` : ""}${displayTitle(item)}`} onExpand={onExpand} onClose={onClose} />
       ) : (
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <p className="text-xs font-semibold tracking-widest text-white/40 uppercase">Now playing</p>
+            <p className="text-xs font-semibold tracking-widest text-white/60 uppercase">Now playing</p>
             <h2 className="text-3xl font-bold tracking-tight text-white">
               {item.media_type === "episode" && item.show_title ? `${item.metadata_title ?? item.show_title} · ` : ""}
               {displayTitle(item)}
@@ -632,7 +643,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
           </div>
         )}
         {busy && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/70 text-white/80 backdrop-blur-sm">
+          <div role="status" className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/70 text-white/80 backdrop-blur-sm">
             <Loader2 className="animate-spin" size={32} />
             <span className="text-sm">Preparing the video…</span>
           </div>
@@ -641,18 +652,21 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
 
       {!docked && (
         <>
-          {status && !error && (
-            <p data-testid="player-status" className="flex items-center gap-2 text-sm text-white/50">
-              <Info size={14} /> {status}
-            </p>
-          )}
+          {/* Always present, so screen readers announce each new status (role="status" is polite). */}
+          <div role="status" className="empty:sr-only">
+            {status && !error && (
+              <p data-testid="player-status" className="flex items-center gap-2 text-sm text-white/60">
+                <Info size={14} aria-hidden /> {status}
+              </p>
+            )}
+          </div>
           {error && (
             <p role="alert" data-testid="player-error" className="flex items-center gap-2 text-sm text-rose-300">
               <AlertTriangle size={16} /> {error}
             </p>
           )}
           {modeNote && (
-            <p data-testid="mode-note" className="text-xs text-white/50">
+            <p data-testid="mode-note" className="text-xs text-white/60">
               {modeNote}
             </p>
           )}
@@ -714,7 +728,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
                   ))}
                 </select>
                 {qualityPick === null && autoPicked !== "original" && (
-                  <span data-testid="quality-auto-note" className="text-xs text-white/40">
+                  <span data-testid="quality-auto-note" className="text-xs text-white/60">
                     chosen for watching away from home
                   </span>
                 )}
@@ -743,7 +757,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
                       onClick={() => seekTo(chapter.start)}
                       className="w-full rounded-lg px-2 py-1 text-left text-white/80 hover:bg-white/10"
                     >
-                      <span className="mr-2 font-mono text-xs text-white/40">{formatDuration(chapter.start)}</span>
+                      <span className="mr-2 font-mono text-xs text-white/60">{formatDuration(chapter.start)}</span>
                       {chapter.title}
                     </button>
                   </li>

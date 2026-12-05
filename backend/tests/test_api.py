@@ -1,6 +1,8 @@
 """The running backend against a real database: sign-in, access rules and
 saving watch progress. Skipped when no test database answers (see conftest)."""
 
+import shutil
+
 import pytest
 
 from app import auth
@@ -75,6 +77,9 @@ def test_library_lists_videos_with_progress(admin):
     assert items[0]["id"] == media_id
     assert items[0]["position_seconds"] == 0
     assert items[0]["completed"] is False
+    # Only the extension, never the server-side path.
+    assert items[0]["file_extension"] == "mp4"
+    assert "file_path" not in items[0]
 
 
 def _save(client, media_id, position, session=None, seq=None):
@@ -149,3 +154,71 @@ def test_kids_only_see_titles_rated_for_them(admin):
     assert admin.get(f"/api/progress/{for_teens}").status_code == 404
     assert admin.get(f"/api/progress/{unrated}").status_code == 404
     assert admin.get("/api/livetv/channels").status_code == 403  # kids get no Live TV
+
+
+def test_watch_party_members_belong_to_the_person_who_made_them(admin):
+    """Nobody can act in someone else's name in a party, or take over their place."""
+    from app import watchparty
+    from app.db import SessionLocal
+
+    media_id = add_video()
+    answer = admin.post("/api/watchparty/rooms", json={"media_id": media_id}, headers={"Origin": FRONTEND_ORIGIN})
+    assert answer.status_code == 201, answer.text
+    code = answer.json()["room"]["room_code"]
+    host_member = answer.json()["member"]["id"]
+    added = admin.post(
+        "/api/users",
+        json={"username": "guest", "password": "another good password"},
+        headers={"Origin": FRONTEND_ORIGIN},
+    )
+    assert added.status_code == 201, added.text
+    host_id = admin.get("/api/auth/status").json()["user"]["id"]
+    guest_id = added.json()["id"]
+
+    with SessionLocal() as db:
+        assert watchparty.own_member(db, code, host_member, host_id) == host_member
+        assert watchparty.own_member(db, code, host_member, guest_id) is None
+        assert watchparty.own_member(db, "ZZZZZZ", host_member, host_id) is None
+    with SessionLocal() as db:
+        # The guest naming the host's member id gets a member of their own.
+        guest = watchparty.join_room(db, code, "Guest", host_member, set(), guest_id)
+        assert guest["id"] != host_member
+    with SessionLocal() as db:
+        # The host coming back keeps their member.
+        assert watchparty.join_room(db, code, "Host", host_member, set(), host_id)["id"] == host_member
+
+    # Over HTTP the change still works; a foreign member id is just ignored.
+    answer = admin.post(
+        f"/api/watchparty/rooms/{code}/state",
+        json={"event_type": "seek", "position_seconds": 5, "member_id": guest["id"]},
+        headers={"Origin": FRONTEND_ORIGIN},
+    )
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["changed"] is True
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+def test_subtitle_conversions_are_limited(admin, monkeypatch):
+    """Past the limit a subtitle request is refused at once (503), not queued."""
+    import os
+    import threading
+    from pathlib import Path
+
+    from app import streamer
+
+    media = Path(os.environ["MEDIA_DIR"])
+    (media / "Subbed.mp4").write_bytes(b"not really a video")
+    (media / "Subbed.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nHello\n")
+    track = {"id": "x1", "kind": "external", "file": "Subbed.srt", "supported": True}
+    media_id = add_video("Subbed", subtitle_tracks=[track])
+    try:
+        monkeypatch.setattr(streamer, "_subtitle_slots", threading.BoundedSemaphore(1))
+        streamer._subtitle_slots.acquire()  # every slot busy
+        assert admin.get(f"/api/media/{media_id}/subtitles/x1.vtt").status_code == 503
+        streamer._subtitle_slots.release()
+        answer = admin.get(f"/api/media/{media_id}/subtitles/x1.vtt")
+        assert answer.status_code == 200, answer.text
+        assert "Hello" in answer.text
+    finally:
+        (media / "Subbed.mp4").unlink()
+        (media / "Subbed.srt").unlink()

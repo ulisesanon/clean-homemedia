@@ -5,7 +5,7 @@
 // Tabs are icon buttons: they switch the view, they don't open another
 // page. A tab's name appears under it on hover and on keyboard focus.
 
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import type { LucideIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { cn } from "@/lib/utils";
@@ -31,6 +31,8 @@ interface NavBarProps {
 
 export function NavBar({ items, className, onSelect, activeName, trailing }: NavBarProps) {
   const [uncontrolled, setUncontrolled] = useState<string | undefined>(items[0]?.name);
+  // The light jumps instead of sliding when the system asks for less motion.
+  const reduceMotion = useReducedMotion();
 
   // Nothing to show: render nothing rather than an empty bar.
   if (items.length === 0) return null;
@@ -102,7 +104,7 @@ export function NavBar({ items, className, onSelect, activeName, trailing }: Nav
                     layoutId="tubelight"
                     className="absolute inset-0 -z-10 w-full rounded-full bg-white/10"
                     initial={false}
-                    transition={{ type: "spring", stiffness: 300, damping: 30 }}
+                    transition={reduceMotion ? { duration: 0 } : { type: "spring", stiffness: 300, damping: 30 }}
                   >
                     {/* The glowing "tube light" above the active tab */}
                     <div className="absolute -top-2 left-1/2 h-1 w-8 -translate-x-1/2 rounded-t-full bg-white">

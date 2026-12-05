@@ -25,6 +25,7 @@ them in UTC.
 """
 
 from datetime import datetime
+from pathlib import PurePosixPath
 
 from sqlalchemy import (
     JSON,
@@ -118,6 +119,15 @@ class MediaItem(Base):
     # "matched", "not_found" or "error", and when it was last tried.
     metadata_status: Mapped[str | None] = mapped_column(String(16))
     metadata_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    @property
+    def file_extension(self) -> str:
+        """The file's extension in small letters, without the dot ("mp4", "mkv"; "" if none).
+
+        The page only needs this (to decide whether the browser can play the
+        file directly), so it gets this instead of the server-side path.
+        """
+        return PurePosixPath(self.file_path).suffix.lstrip(".").lower()
 
 
 class WatchProgress(Base):
@@ -292,6 +302,10 @@ class WatchPartyMember(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     # ondelete="CASCADE": deleting a room removes its member list with it.
     room_id: Mapped[int] = mapped_column(ForeignKey("watch_party_rooms.id", ondelete="CASCADE"), index=True)
+    # Whose member this is. Only they can reuse it or act as it (see
+    # watchparty.join_room and own_member). Empty for rows made before this
+    # column existed; those are pruned after an hour idle anyway.
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     display_name: Mapped[str] = mapped_column(String(50))
     # When this person was last heard from (server clock, UTC). Used to tell
     # who is still around.

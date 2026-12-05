@@ -7,6 +7,7 @@ import { useState } from "react";
 import { SafeImage } from "@/components/SafeImage";
 import { type MediaItem, tmdbImage } from "@/lib/api";
 import { episodeLabel, isStarted, isWatched, type Show } from "@/lib/library";
+import { usePanelFocus } from "@/lib/usePanelFocus";
 import { cn, formatDuration } from "@/lib/utils";
 
 type Props = {
@@ -17,13 +18,14 @@ type Props = {
 };
 
 export function ShowDetail({ show, onOpenEpisode, onPlay, onClose }: Props) {
+  const panel = usePanelFocus<HTMLElement>({ focusKey: show.key, onClose });
   const [seasonNumber, setSeasonNumber] = useState(show.seasons[0]?.number ?? 0);
   const season = show.seasons.find((s) => s.number === seasonNumber) ?? show.seasons[0];
   const upNext = show.episodes.find((e) => !e.completed) ?? show.episodes[0];
   const poster = tmdbImage(show.poster_path, "w342");
 
   return (
-    <section data-testid="show-detail" aria-label={show.name} className="space-y-5 rounded-3xl bg-surface p-6 ring-1 ring-white/10">
+    <section {...panel} data-testid="show-detail" aria-label={show.name} className="space-y-5 rounded-3xl bg-surface p-6 ring-1 ring-white/10 outline-none">
       <div className="flex gap-5">
         <SafeImage src={poster} className="hidden w-32 self-start rounded-xl sm:block" />
         <div className="flex-1 space-y-2">
@@ -73,10 +75,10 @@ export function ShowDetail({ show, onOpenEpisode, onPlay, onClose }: Props) {
                 onClick={() => onOpenEpisode(episode)}
                 className="flex w-full items-center gap-4 rounded-2xl bg-white/5 p-3 text-left hover:bg-white/10"
               >
-                <span className="w-10 text-center font-mono text-white/40">{episode.episode_number ?? "–"}</span>
+                <span className="w-10 text-center font-mono text-white/60">{episode.episode_number ?? "–"}</span>
                 <span className="flex-1">
                   <span className="block font-semibold text-white">{episode.episode_title ?? episodeLabel(episode)}</span>
-                  <span className="block text-xs text-white/50">
+                  <span className="block text-xs text-white/60">
                     {episode.duration_seconds ? formatDuration(episode.duration_seconds) : ""}
                     {isStarted(episode) ? ` · ${Math.round(share * 100)}% watched` : ""}
                   </span>

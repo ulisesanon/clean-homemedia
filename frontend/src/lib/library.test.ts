@@ -26,7 +26,7 @@ function item(fields: Partial<MediaItem> = {}): MediaItem {
   return {
     id,
     title: `Title ${id}`,
-    file_path: `title-${id}.mp4`,
+    file_extension: "mp4",
     container_format: "mp4",
     duration_seconds: 5400,
     video_codec: "h264",

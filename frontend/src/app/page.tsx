@@ -408,7 +408,7 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
         </header>
 
         {libraryStatus?.scanning && (
-          <p className="flex items-center gap-3 text-sm text-white/50" aria-live="polite" data-testid="library-checking">
+          <p className="flex items-center gap-3 text-sm text-white/60" aria-live="polite" data-testid="library-checking">
             <DotLoader frames={orbitFrames} duration={70} /> Checking for new videos…
           </p>
         )}
@@ -552,7 +552,7 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
           </TabPanel>
         )}
 
-        <footer className="pt-6 text-xs text-white/30">
+        <footer className="pt-6 text-xs text-white/60">
           <MonitorPlay size={12} className="mr-1 inline" />
           {libraryStatus?.last_scan_finished
             ? `Library checked ${new Date(libraryStatus.last_scan_finished).toLocaleTimeString()} · updates by itself`

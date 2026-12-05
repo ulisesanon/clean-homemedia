@@ -137,6 +137,9 @@ def _add_missing_columns() -> None:
         ),
         # Live TV: which channels came from your own playlist file (see models.LiveChannel).
         "ALTER TABLE live_channels ADD COLUMN IF NOT EXISTS from_local_file BOOLEAN NOT NULL DEFAULT FALSE",
+        # Watch Party: whose member each row is (see models.WatchPartyMember).
+        "ALTER TABLE watch_party_members ADD COLUMN IF NOT EXISTS user_id INTEGER"
+        " REFERENCES users(id) ON DELETE CASCADE",
         "CREATE INDEX IF NOT EXISTS ix_media_items_added_at ON media_items (added_at)",
         "CREATE INDEX IF NOT EXISTS ix_media_items_show_title ON media_items (show_title)",
         "CREATE INDEX IF NOT EXISTS ix_media_items_tmdb_id ON media_items (tmdb_id)",

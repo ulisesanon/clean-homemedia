@@ -43,7 +43,8 @@ export type SubtitleTrack = {
 export type MediaItem = {
   id: number;
   title: string;
-  file_path: string;
+  // e.g. "mp4" or "mkv" (the server keeps the file's path to itself).
+  file_extension: string;
   container_format: string | null;
   duration_seconds: number | null;
   video_codec: string | null;

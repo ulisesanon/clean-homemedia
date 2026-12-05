@@ -935,7 +935,7 @@ async def create_watch_party(body: CreateRoomIn, user: User) -> dict:
     await anyio.to_thread.run_sync(check_viewable, user, body.media_id)
     watchparty.check_room_allowance(user.id)
     name = body.display_name or user.display_name
-    room, member = await watchparty.run_db(watchparty.create_room, body.media_id, body.host_label, name)
+    room, member = await watchparty.run_db(watchparty.create_room, body.media_id, body.host_label, name, user.id)
     return {"room": room, "member": member}
 
 
@@ -958,20 +958,24 @@ async def update_watch_party(room_code: str, body: RoomStateIn, user: User) -> d
     code = watchparty.normalize_code(room_code)
     await _check_party_viewable(user, code)
     event_type = body.resolved_event()
+    # Only your own member id counts; someone else's is ignored (as if none was sent).
+    member_id = None
+    if body.member_id is not None:
+        member_id = await watchparty.run_db(watchparty.own_member, code, body.member_id, user.id)
     state, changed = await watchparty.run_db(
         watchparty.apply_event,
         code,
         event_type,
         body.position_seconds,
         body.is_playing,
-        body.member_id,
+        member_id,
         watchparty.hub.connected_member_ids(code),
     )
     if changed:
         message = {
             "type": "state",
             "event_type": event_type,
-            "source_member_id": body.member_id,
+            "source_member_id": member_id,
             "client_id": body.client_id,
             "room": state,
         }
@@ -1003,7 +1007,9 @@ async def watch_party_socket(
         await websocket.send_json({"type": "error", "detail": watchparty.ROOM_NOT_FOUND})
         await websocket.close(code=watchparty.CLOSE_ROOM_NOT_FOUND, reason=watchparty.ROOM_NOT_FOUND)
         return
-    await watchparty.handle_websocket(websocket, room_code, display_name or user.display_name, member_id, client_id)
+    await watchparty.handle_websocket(
+        websocket, room_code, display_name or user.display_name, member_id, client_id, user.id
+    )
 
 
 async def _check_party_viewable(user, code: str | None) -> None:
