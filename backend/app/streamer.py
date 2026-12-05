@@ -393,9 +393,11 @@ def _video_options(accel: str, height: int | None = None) -> tuple[list[str], li
             _scale(height, ",format=nv12,hwupload"),
             "-c:v",
             "h264_vaapi",
-            # VBR honors the Original VBV limits. Quality can vary with
-            # scene complexity instead of holding a constant quantizer.
-            *(["-qp", "23"] if height else ["-rc_mode", "VBR", "-b:v", "12M"]),
+            # Constant quality: VAAPI ignores -maxrate with -qp, so the
+            # Original ceiling doesn't bind here. Switching the rate control
+            # needs testing on the hardware first (CodeRabbit review).
+            "-qp",
+            "23",
             *limit,
         ]
     if accel == "nvenc":
@@ -542,14 +544,17 @@ def _ffmpeg_command(
         "-f",
         "hls",
         "-hls_time",
-        str(HLS_SEGMENT_SECONDS if copy_video else HLS_FIRST_SEGMENT_SECONDS),
-        # For transcodes the forced keyframes control the split points.
-        # FFmpeg publishes a growing EVENT playlist as segments finish. For
-        # stream copies, source keyframe gaps can exceed 4 s, so publish a VOD
-        # playlist only once FFmpeg knows the longest resulting segment.
+        str(HLS_SEGMENT_SECONDS),
+        # Shorter first segments, so playback can start sooner (see
+        # HLS_FIRST_SEGMENT_SECONDS).
+        "-hls_init_time",
+        str(HLS_FIRST_SEGMENT_SECONDS),
+        # A playlist that grows while converting, so playback can start
+        # right away (it ends with #EXT-X-ENDLIST when done). temp_file: each
+        # segment and playlist update is written under another name first and
+        # then renamed, so a half-written file is never served.
         "-hls_playlist_type",
-        "vod" if copy_video else "event",
-        # Publish only complete segments and playlist snapshots.
+        "event",
         "-hls_flags",
         "temp_file",
         "-hls_segment_filename",

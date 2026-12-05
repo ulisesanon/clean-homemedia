@@ -26,7 +26,7 @@
 
 import type Hls from "hls.js";
 import { AlertTriangle, Info, ListVideo, Loader2, SkipForward, X } from "lucide-react";
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   directStreamUrl,
   nextSaveSeq,
@@ -38,7 +38,7 @@ import {
   type Quality,
 } from "@/lib/api";
 import { displayTitle, introChapter, languageName } from "@/lib/library";
-import { attachHls, autoQuality, canPlayDirect, resumePosition, subtitleBlobUrl, tooBigForHere } from "@/lib/playback";
+import { attachHls, autoQuality, canPlayDirect, subtitleBlobUrl, tooBigForHere } from "@/lib/playback";
 import { cn, formatDuration } from "@/lib/utils";
 import { DOCKED_FRAME, DockedBar } from "@/components/DockedBar";
 
@@ -72,6 +72,17 @@ type Choices = { mediaId: number; audio: number; subtitle: string };
 
 // Save at most this often while playing.
 const SAVE_EVERY_MS = 10_000;
+// Don't bother resuming in the first few seconds, or right at the end.
+const MIN_RESUME_SECONDS = 5;
+
+// Where hls.js should start: the resume spot, or 0 for a spot in the first or
+// last MIN_RESUME_SECONDS (those start from the beginning, as in
+// handleLoadedMetadata).
+function resumableSpot(target: number, duration: number | null): number {
+  if (target < MIN_RESUME_SECONDS) return 0;
+  if (duration && target >= duration - MIN_RESUME_SECONDS) return 0;
+  return target;
+}
 
 // Plain-English meanings of the browser's video error codes.
 const MEDIA_ERRORS: Record<number, string> = {
@@ -250,10 +261,6 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     };
   }, [mediaId]);
 
-  // A catalog duration update should affect a future HLS load without
-  // restarting a video that is already playing.
-  const hlsStartPosition = useEffectEvent(() => resumePosition(resumeAt.current, item.duration_seconds));
-
   // Load (or reload) the player whenever the video or the mode changes.
   useEffect(() => {
     const video = videoRef.current;
@@ -293,7 +300,10 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
           onError: setError,
           isCancelled: () => cancelled,
         },
-        hlsStartPosition(),
+        // Same bounds as handleLoadedMetadata: a spot in the first or last
+        // few seconds starts from the beginning (hls.js plays from its
+        // startPosition, not only fetches it; CodeRabbit review).
+        resumableSpot(resumeAt.current, item.duration_seconds),
       );
       if (result && !cancelled) {
         hls = result.hls;
@@ -327,6 +337,9 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
       video.removeAttribute("src");
       video.load();
     };
+    // item.duration_seconds is only read for the start position; a length
+    // update from a rescan must not reload a video that's playing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mediaId, mode, audio, quality]);
 
   // Subtitles: fetch the chosen track (WebVTT) and give it to the <track>.
@@ -405,7 +418,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     const end = reachableEnd(video);
     // Jump now if the place is reachable, or if the length isn't known and
     // nothing is converting (the browser sorts it out, as before).
-    if (resumePosition(target, end) > 0 && (end !== null || !hlsConverting.current)) {
+    if (target >= MIN_RESUME_SECONDS && (end !== null ? target < end - MIN_RESUME_SECONDS : !hlsConverting.current)) {
       resumePending.current = true;
       video.currentTime = target;
       setStatus((s) => `${s} Resumed at ${formatDuration(target)}.`);
@@ -414,7 +427,8 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     // Your place isn't converted yet: wait for it (checkResume).
     // Not for a place in the file's last few seconds: that's treated like a
     // finished video (start from the beginning), as when nothing converts.
-    if (hlsConverting.current && resumePosition(target, item.duration_seconds) > 0) {
+    const fullLength = item.duration_seconds;
+    if (target >= MIN_RESUME_SECONDS && hlsConverting.current && (!fullLength || target < fullLength - MIN_RESUME_SECONDS)) {
       resumePending.current = true;
       waitingToResume.current = target;
       lastReachable.current = { end: end ?? 0, at: Date.now() };
@@ -447,12 +461,12 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     const video = videoRef.current;
     const target = waitingToResume.current;
     if (!video || target === null) return;
-    const end = reachableEnd(video);
-    if (end !== null && resumePosition(target, end) > 0) {
+    const end = reachableEnd(video) ?? 0;
+    if (target < end - MIN_RESUME_SECONDS) {
       stopWaiting(null);
       video.currentTime = target; // resumePending stays true until "seeked"
       setStatus(`Resumed at ${formatDuration(target)}. The rest is still being converted.`);
-    } else if (end !== null && end > lastReachable.current.end) {
+    } else if (end > lastReachable.current.end) {
       lastReachable.current = { end, at: Date.now() };
     } else if (Date.now() - lastReachable.current.at > 15_000) {
       stopWaiting("Couldn't get to where you left off; playing from the start.");

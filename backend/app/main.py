@@ -44,6 +44,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Annotated, Literal
@@ -635,7 +636,7 @@ def hls_versioned_file(media_id: MediaId, version: str, file_name: str, user: Us
     return _hls_response(streamer.hls_file(media_id, file_name, version), file_name, immutable=True)
 
 
-def _hls_response(path, file_name: str, immutable: bool) -> Response:
+def _hls_response(path, file_name: str, immutable: bool) -> FileResponse:
     # Path safety: `path` is never built from raw user input here. Both callers
     # get it from streamer.hls_file(), which (1) only accepts file names and
     # versions matching strict patterns (no slashes, no ".."), and (2) calls
@@ -658,19 +659,19 @@ def _hls_response(path, file_name: str, immutable: bool) -> Response:
         # at the newest part, as for live TV. EXT-X-START tells them to start
         # at the beginning instead.
         text = path.read_text(errors="replace")
-        # FFmpeg computes this tag from segments written so far. For EVENT
-        # transcodes announce the regular segment duration from the start,
-        # including snapshots that contain only the two shorter segments.
-        # Never lower FFmpeg's value: older cached EVENT remuxes may have
-        # longer segments because they split at the source's keyframes.
-        if "#EXT-X-PLAYLIST-TYPE:EVENT" in text:
-            tag = "#EXT-X-TARGETDURATION:"
-            text = "\n".join(
-                f"{tag}{max(int(line[len(tag) :]), streamer.HLS_SEGMENT_SECONDS)}" if line.startswith(tag) else line
-                for line in text.split("\n")
-            )
         if "#EXT-X-START" not in text:
             text = text.replace("#EXTM3U\n", "#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n", 1)
+        # The first segments are 2 s (streamer.HLS_FIRST_SEGMENT_SECONDS), so
+        # FFmpeg's first playlists say TARGETDURATION 2 and later ones 4. HLS
+        # requires it to stay the same (RFC 8216), so report at least 4 from
+        # the start (CodeRabbit review).
+        text = re.sub(
+            r"^#EXT-X-TARGETDURATION:(\d+)$",
+            lambda m: f"#EXT-X-TARGETDURATION:{max(int(m.group(1)), streamer.HLS_SEGMENT_SECONDS)}",
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
         return Response(text, media_type="application/vnd.apple.mpegurl", headers=headers)
     # Safe: `path` was already validated by streamer.hls_file() (see above).
     return FileResponse(path, media_type="video/mp2t", headers=headers)

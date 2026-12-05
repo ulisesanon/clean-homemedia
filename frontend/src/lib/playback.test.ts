@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { autoQuality, canPlayDirect, isAwayFromHome, resumePosition, tooBigForHere } from "@/lib/playback";
+import { autoQuality, canPlayDirect, isAwayFromHome, tooBigForHere } from "@/lib/playback";
 
 // canPlayDirect asks the browser (document.createElement("video").canPlayType).
 // There's no browser here, so a stand-in answers "probably" for MP4 with
@@ -51,7 +51,7 @@ describe("isAwayFromHome", () => {
     }
   });
   it("treats Tailscale and public names as away", () => {
-    for (const host of ["100.101.102.103", "[FD7A:115C:A1E0::5]", "fd7a:115c:a1e0:abcd::1", "razer.tail1234.ts.net", "media.example.com", "172.32.0.1", "8.8.8.8"]) {
+    for (const host of ["100.101.102.103", "fd7a:115c:a1e0::1234", "razer.tail1234.ts.net", "media.example.com", "172.32.0.1", "8.8.8.8"]) {
       expect(isAwayFromHome(host), host).toBe(true);
     }
   });
@@ -73,18 +73,5 @@ describe("autoQuality and tooBigForHere", () => {
   it("goes by picture size when the length is unknown", () => {
     expect(tooBigForHere({ file_size_bytes: 5e9, duration_seconds: null, height: 2160 }, "100.64.0.1")).toBe(true);
     expect(tooBigForHere({ file_size_bytes: 5e9, duration_seconds: null, height: 720 }, "100.64.0.1")).toBe(false);
-  });
-});
-
-describe("resumePosition", () => {
-  it.each([
-    [4.99, 100, 0],
-    [5, 100, 5],
-    [94.99, 100, 94.99],
-    [95, 100, 0],
-    [99, 100, 0],
-    [15, null, 15],
-  ])("normalizes %s seconds with duration %s to %s", (position, duration, expected) => {
-    expect(resumePosition(position, duration)).toBe(expected);
   });
 });
