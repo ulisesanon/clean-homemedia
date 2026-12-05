@@ -22,7 +22,7 @@ watchfiles>=1.0
 # security vulnerabilities, and 1.4 added compressing big answers in a worker
 # thread (CompressDataAnswers relies on it; older ones compress on the main
 # loop and stall other requests meanwhile).
-starlette>=1.4.1
+starlette>=1.10.0
 
 # Safe XML reading for the Live TV guide (XMLTV comes from outside, so it
 # must not be able to use XML tricks like entity expansion). Imported by
