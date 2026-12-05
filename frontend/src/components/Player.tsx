@@ -75,6 +75,15 @@ const SAVE_EVERY_MS = 10_000;
 // Don't bother resuming in the first few seconds, or right at the end.
 const MIN_RESUME_SECONDS = 5;
 
+// Where hls.js should start: the resume spot, or 0 for a spot in the first or
+// last MIN_RESUME_SECONDS (those start from the beginning, as in
+// handleLoadedMetadata).
+function resumableSpot(target: number, duration: number | null): number {
+  if (target < MIN_RESUME_SECONDS) return 0;
+  if (duration && target >= duration - MIN_RESUME_SECONDS) return 0;
+  return target;
+}
+
 // Plain-English meanings of the browser's video error codes.
 const MEDIA_ERRORS: Record<number, string> = {
   1: "Playback was stopped.",
@@ -291,7 +300,10 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
           onError: setError,
           isCancelled: () => cancelled,
         },
-        resumeAt.current,
+        // Same bounds as handleLoadedMetadata: a spot in the first or last
+        // few seconds starts from the beginning (hls.js plays from its
+        // startPosition, not only fetches it; CodeRabbit review).
+        resumableSpot(resumeAt.current, item.duration_seconds),
       );
       if (result && !cancelled) {
         hls = result.hls;
@@ -325,6 +337,9 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
       video.removeAttribute("src");
       video.load();
     };
+    // item.duration_seconds is only read for the start position; a length
+    // update from a rescan must not reload a video that's playing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mediaId, mode, audio, quality]);
 
   // Subtitles: fetch the chosen track (WebVTT) and give it to the <track>.

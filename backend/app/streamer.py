@@ -393,6 +393,9 @@ def _video_options(accel: str, height: int | None = None) -> tuple[list[str], li
             _scale(height, ",format=nv12,hwupload"),
             "-c:v",
             "h264_vaapi",
+            # Constant quality: VAAPI ignores -maxrate with -qp, so the
+            # Original ceiling doesn't bind here. Switching the rate control
+            # needs testing on the hardware first (CodeRabbit review).
             "-qp",
             "23",
             *limit,

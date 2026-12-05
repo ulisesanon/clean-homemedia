@@ -68,11 +68,13 @@ export async function attachHls(
       // already waits for it (handleDurationChange in Player.tsx).
       startPosition: startPosition > 0 && !info.converting ? startPosition : -1,
       // Keep up to 60 s ahead (hls.js default: 30 s), so Starlink's short
-      // dropouts (satellite handovers) don't stall playback. Capped at
-      // 120 MB, and at most 90 s already watched is kept, so phones don't
-      // run out of memory during long films.
+      // dropouts (satellite handovers) don't stall playback. hls.js always
+      // fills maxBufferLength, even past maxBufferSize (that only stops it
+      // going further, up to maxMaxBufferLength), so 60 s is the real target:
+      // ~150 MB at the 20 Mbps ceiling, ~22 MB at 720p. At most 90 s already
+      // watched is kept, so long films don't keep growing memory.
       maxBufferLength: 60,
-      maxMaxBufferLength: 120,
+      maxMaxBufferLength: 60,
       maxBufferSize: 120 * 1000 * 1000,
       backBufferLength: 90,
     });
@@ -172,7 +174,12 @@ export function isAwayFromHome(hostname: string): boolean {
     const home = a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254);
     return !home;
   }
-  if (host.includes(":")) return !/^(fe80:|fc|fd)/.test(host); // IPv6: link-local and private ranges are home
+  if (host.includes(":")) {
+    // Tailscale's IPv6 addresses (fd7a:115c:a1e0::/48) sit inside the private
+    // range, so check them first (CodeRabbit review).
+    if (host.startsWith("fd7a:115c:a1e0:")) return true;
+    return !/^(fe80:|fc|fd)/.test(host); // IPv6: link-local and private ranges are home
+  }
   if ([".local", ".lan", ".home.arpa", ".internal"].some((ending) => host.endsWith(ending))) return false;
   return host.includes("."); // "razer" = home; "razer.tail1234.ts.net" or a domain = away
 }

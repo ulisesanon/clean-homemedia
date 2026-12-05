@@ -51,7 +51,7 @@ describe("isAwayFromHome", () => {
     }
   });
   it("treats Tailscale and public names as away", () => {
-    for (const host of ["100.101.102.103", "razer.tail1234.ts.net", "media.example.com", "172.32.0.1", "8.8.8.8"]) {
+    for (const host of ["100.101.102.103", "fd7a:115c:a1e0::1234", "razer.tail1234.ts.net", "media.example.com", "172.32.0.1", "8.8.8.8"]) {
       expect(isAwayFromHome(host), host).toBe(true);
     }
   });
