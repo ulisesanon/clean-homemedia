@@ -30,7 +30,7 @@ import os
 import stat
 import subprocess
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import select
@@ -52,6 +52,10 @@ TEXT_SUBTITLE_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "te
 # Longest time ffprobe may spend on one file. A damaged file can make it hang;
 # after this many seconds we give up on that file and move on.
 FFPROBE_TIMEOUT_SECONDS = 15
+
+# How long a video whose file has gone stays in the catalog (hidden, with
+# everyone's progress) before it's deleted (see remove_missing_files).
+MISSING_KEEP_DAYS = 30
 
 # Most of ffprobe's answer we will read for one file (1 MiB). A normal answer
 # is a few hundred bytes; anything bigger is skipped instead of filling memory.
@@ -378,13 +382,79 @@ def title_from_filename(path: Path) -> str:
     return " ".join(title.split()) or path.name
 
 
+def _identity(media_type: str, title: str | None, show: str | None, season, episode, year) -> tuple | None:
+    """What a video *is*, independent of its file name: a show's episode, or a film and its year.
+
+    None when the name doesn't say enough to be sure (a film without a year,
+    an episode without a show, season and number).
+    """
+    if media_type == "episode":
+        if show and season is not None and episode is not None:
+            return ("episode", " ".join(show.lower().split()), season, episode)
+        return None
+    if title and year is not None:
+        return ("movie", " ".join(title.lower().split()), year)
+    return None
+
+
+def adopt_renamed_files(files: list[Path], media_root: Path, known: dict[str, MediaItem], summary: dict) -> None:
+    """Move catalog entries over to files that replaced them under a new name.
+
+    Sonarr and Radarr rename a file when they upgrade it (".. Bluray-1080p.mkv"
+    becomes ".. WEBDL-2160p.mkv"), and people reorganise folders. Without
+    this, the old entry would go missing and the new file would get a fresh
+    entry, so everyone's progress, "watched" marks, hidden marks and watch
+    parties would stay behind on the old one.
+
+    A new file takes over an entry (keeping its id, and so all of that) when
+    both say they're the same video: same show, season and episode, or same
+    film title and year (see _identity). Only one-to-one matches count: if two
+    files or two entries share an identity (say two versions of one film),
+    nothing is moved, because guessing could give progress to the wrong file.
+    Entries already marked missing can be taken over too. The scan then
+    updates the entry from the new file as usual.
+    """
+    present = {str(path.relative_to(media_root)) for path in files}
+    gone: dict[tuple, list[MediaItem]] = {}
+    for file_path, item in known.items():
+        if file_path in present:
+            continue
+        key = _identity(
+            item.media_type, item.title, item.show_title, item.season_number, item.episode_number, item.year
+        )
+        if key is not None:
+            gone.setdefault(key, []).append(item)
+    if not gone:
+        return
+    arrived: dict[tuple, list[str]] = {}
+    for relative_path in present - known.keys():
+        name = parse_path(relative_path)
+        key = _identity(
+            name.media_type, name.title, name.show_title, name.season_number, name.episode_number, name.year
+        )
+        if key is not None:
+            arrived.setdefault(key, []).append(relative_path)
+    for key, items in gone.items():
+        new_paths = arrived.get(key, [])
+        if len(items) != 1 or len(new_paths) != 1:
+            continue
+        item, new_path = items[0], new_paths[0]
+        del known[item.file_path]
+        item.file_path = new_path
+        known[new_path] = item
+        summary["renamed"] += 1
+
+
 def scan_media(db: Session) -> dict:
     """Scan the media folder and update the catalog. Returns a summary.
 
     Each file is handled on its own: if one is damaged, it's listed under
     "errors" and counted as "skipped", and the scan carries on with the rest.
     "unchanged" counts files skipped because they're the same as last time;
-    "removed" counts catalog entries whose file is gone from the folder.
+    "renamed" counts entries moved to a renamed or replaced file (see
+    adopt_renamed_files); "missing" counts entries whose file just went
+    missing (hidden, kept); "removed" counts entries deleted after being
+    missing for MISSING_KEEP_DAYS.
     """
     media_root = Path(MEDIA_DIR).resolve()
     summary = {
@@ -394,6 +464,8 @@ def scan_media(db: Session) -> dict:
         "unchanged": 0,
         "skipped": 0,
         "removed": 0,
+        "renamed": 0,
+        "missing": 0,
         "errors": [],
     }
 
@@ -407,6 +479,7 @@ def scan_media(db: Session) -> dict:
         summary["errors"].append({"file": folder, "error": "couldn't open this folder"})
 
     known = {item.file_path: item for item in db.scalars(select(MediaItem))}
+    adopt_renamed_files(files, media_root, known, summary)
     # Hold the media folder open for the whole scan; every file is opened
     # relative to it without following shortcuts (see open_inside_root).
     try:
@@ -505,7 +578,8 @@ def _scan_open_file(
         # library every few minutes costs almost nothing.
         embedded = [t for t in item.subtitle_tracks or [] if t.get("kind") == "embedded"]
         embedded = [{k: v for k, v in t.items() if k not in ("id", "kind")} for t in embedded]
-        values = {**names, "subtitle_tracks": subtitle_list(embedded, sidecars)}
+        # missing_since: a file that came back (drive plugged in again) is shown again.
+        values = {**names, "subtitle_tracks": subtitle_list(embedded, sidecars), "missing_since": None}
         if all(getattr(item, key) == value for key, value in values.items()):
             summary["unchanged"] += 1
             return
@@ -524,6 +598,7 @@ def _scan_open_file(
                 "file_size_bytes": info.st_size,
                 "file_mtime": info.st_mtime,
                 "last_scanned_at": now,
+                "missing_since": None,
             }
         if item is None:
             db.add(MediaItem(file_path=relative_path, added_at=now, **values))
@@ -537,16 +612,25 @@ def _scan_open_file(
 
 
 def remove_missing_files(db: Session, files: list[Path], media_root: Path, summary: dict) -> None:
-    """Take videos that are no longer in the media folder out of the catalog.
+    """Hide videos that are no longer in the media folder, and delete them after MISSING_KEEP_DAYS.
 
-    This only removes catalog entries; your actual files are never touched.
+    This only changes catalog entries; your actual files are never touched.
     Files that are still there but couldn't be read (skipped) are kept.
+
+    A missing video is first only marked (missing_since) and hidden from the
+    library, search and requests. If the file comes back (a second drive
+    plugged in again, a file being re-copied), it reappears with everyone's
+    progress. Deleting an entry also deletes its progress, hidden marks and
+    watch parties (ON DELETE CASCADE), so that only happens once it has been
+    missing for MISSING_KEEP_DAYS. A file renamed or replaced under a new name
+    keeps its entry instead (adopt_renamed_files, earlier in the scan).
 
     Safety rule: if the scan found no videos at all, the catalog is left
     alone. An empty folder usually means a drive isn't plugged in or mounted,
-    not that you deleted everything, and wiping the catalog then would lose
-    its information (and, later, your watch progress).
+    not that you deleted everything, and hiding the whole library then would
+    only be confusing.
     """
+    db.flush()  # entries moved to renamed files (adopt_renamed_files) must be seen with their new path
     still_there = {str(path.relative_to(media_root)) for path in files}
     gone = [item for item in db.scalars(select(MediaItem)) if item.file_path not in still_there]
     if not gone:
@@ -564,6 +648,11 @@ def remove_missing_files(db: Session, files: list[Path], media_root: Path, summa
         )
         return
 
+    now = datetime.now(UTC)
     for item in gone:
-        db.delete(item)
-    summary["removed"] = len(gone)
+        if item.missing_since is None:
+            item.missing_since = now
+            summary["missing"] += 1
+        elif now - item.missing_since > timedelta(days=MISSING_KEEP_DAYS):
+            db.delete(item)
+            summary["removed"] += 1

@@ -111,12 +111,14 @@ async def _scanner() -> None:
         status["last_scan_started"] = datetime.now(UTC).isoformat()
         try:
             summary = await anyio.to_thread.run_sync(_scan_and_follow_up)
-            if summary["added"] or summary["updated"] or summary["removed"]:
+            if any(summary.get(key) for key in ("added", "updated", "renamed", "missing", "removed")):
                 status["generation"] += 1
                 logger.info(
-                    "Library: %d added, %d updated, %d removed (%d files)",
+                    "Library: %d added, %d updated, %d renamed, %d missing, %d removed (%d files)",
                     summary["added"],
                     summary["updated"],
+                    summary.get("renamed", 0),
+                    summary.get("missing", 0),
                     summary["removed"],
                     summary["files_found"],
                 )
