@@ -38,7 +38,7 @@ import {
   type Quality,
 } from "@/lib/api";
 import { displayTitle, introChapter, languageName } from "@/lib/library";
-import { attachHls, canPlayDirect, subtitleBlobUrl } from "@/lib/playback";
+import { attachHls, autoQuality, canPlayDirect, subtitleBlobUrl, tooBigForHere } from "@/lib/playback";
 import { cn, formatDuration } from "@/lib/utils";
 import { DOCKED_FRAME, DockedBar } from "@/components/DockedBar";
 
@@ -101,12 +101,17 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
   // Direct or HLS. Chosen automatically for each video (canPlayDirect) unless
   // you pick one yourself, or Direct turned out not to work (see fallBackToHls).
   const [modeChoice, setModeChoice] = useState<{ mediaId: number; mode: Mode; auto: boolean } | null>(null);
-  const autoMode: Mode = useMemo(() => (canPlayDirect(item) ? "direct" : "hls"), [item]);
+  // Away from home, a big file plays as a smaller conversion (see tooBigForHere).
+  const autoMode: Mode = useMemo(() => (canPlayDirect(item) && !tooBigForHere(item) ? "direct" : "hls"), [item]);
   const chosen = modeChoice?.mediaId === mediaId ? modeChoice : null;
   const mode: Mode = chosen?.mode ?? autoMode;
   const setMode = (next: Mode) => setModeChoice({ mediaId, mode: next, auto: false });
   const [modeNote, setModeNote] = useState<string | null>(null);
-  const [quality, setQuality] = useState<Quality>("original");
+  // The quality you picked (kept for the next videos), or else one chosen per
+  // video: smaller away from home when the file is big (autoQuality).
+  const [qualityPick, setQuality] = useState<Quality | null>(null);
+  const autoPicked = useMemo(() => autoQuality(item), [item]);
+  const quality: Quality = qualityPick ?? autoPicked;
   const [choices, setChoices] = useState<Choices>({ mediaId, audio: 0, subtitle: "off" });
   const audio = choices.mediaId === mediaId ? choices.audio : 0;
   const subtitle = choices.mediaId === mediaId ? choices.subtitle : "off";
@@ -275,12 +280,19 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
       }
 
       // HLS (see lib/playback.ts): convert if needed, then play.
-      const result = await attachHls(video, mediaId, audio, quality, {
-        onStatus: setStatus,
-        onBusy: setBusy,
-        onError: setError,
-        isCancelled: () => cancelled,
-      });
+      const result = await attachHls(
+        video,
+        mediaId,
+        audio,
+        quality,
+        {
+          onStatus: setStatus,
+          onBusy: setBusy,
+          onError: setError,
+          isCancelled: () => cancelled,
+        },
+        resumeAt.current,
+      );
       if (result && !cancelled) {
         hls = result.hls;
         hlsConverting.current = result.info.converting;
@@ -675,6 +687,11 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
                     </option>
                   ))}
                 </select>
+                {qualityPick === null && autoPicked !== "original" && (
+                  <span data-testid="quality-auto-note" className="text-xs text-white/40">
+                    chosen for watching away from home
+                  </span>
+                )}
               </label>
             )}
             {nextItem && onPlayNext && (

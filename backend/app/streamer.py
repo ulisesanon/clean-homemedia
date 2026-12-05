@@ -59,15 +59,29 @@ TRANSCODE_CACHE_DIR = os.environ.get("TRANSCODE_CACHE_DIR", "/tmp/transcode-cach
 TRANSCODE_HW_ACCEL = os.environ.get("TRANSCODE_HW_ACCEL", "none")
 VAAPI_DEVICE = os.environ.get("VAAPI_DEVICE", "/dev/dri/renderD128")
 
-# Files are sent in 128 KB pieces, so even a 50 GB movie never has to fit in
-# memory.
-CHUNK_SIZE = 128 * 1024
+# Files are sent in 1 MB pieces, so even a 50 GB movie never has to fit in
+# memory. Each piece is read in a worker thread; 1 MB (was 128 KB) means 8
+# times fewer hand-offs for a high-bitrate film, for 1 MB of memory per viewer.
+CHUNK_SIZE = 1024 * 1024
 
 # Longest time one HLS conversion may run before it's stopped (2 hours).
 HLS_TIMEOUT_SECONDS = 2 * 60 * 60
 
 # Each HLS segment is about this many seconds long.
 HLS_SEGMENT_SECONDS = 4
+
+# The first segments of a real conversion are shorter (2 s), so the
+# HLS_START_SEGMENTS needed before playback are ready after ~4 s of video
+# instead of ~8 s. Keyframes are forced at 0, 2, 4, 8, 12... to match (see
+# _ffmpeg_command). A copied picture still splits at its own keyframes.
+HLS_FIRST_SEGMENT_SECONDS = 2
+
+# Data-rate ceiling for "Original quality" conversions (the lower qualities
+# have their own, in QUALITY_HEIGHTS). Without it a grainy film could spike
+# far above what a remote connection (Starlink upload) can carry. 20 Mbps
+# still looks like the original for 1080p and is fine for most 4K.
+ORIGINAL_MAX_RATE = "20M"
+ORIGINAL_BUFFER_SIZE = "40M"
 
 # The only file names an HLS request may ask for: the playlist, or a segment
 # like seg_000.ts (long videos go past seg_999.ts, so 3 to 6 digits).
@@ -341,14 +355,18 @@ def _video_options(accel: str, height: int | None = None) -> tuple[list[str], li
     """FFmpeg options for the chosen hardware: (before the input, for the output).
 
     Every option makes sure the picture size is an even number of pixels,
-    which H.264 requires. A chosen quality also caps the data rate.
+    which H.264 requires. Every quality caps the data rate (Original at
+    ORIGINAL_MAX_RATE).
     """
-    limit = ["-maxrate", QUALITY_HEIGHTS[height], "-bufsize", QUALITY_HEIGHTS[height]] if height else []
+    if height:
+        limit = ["-maxrate", QUALITY_HEIGHTS[height], "-bufsize", QUALITY_HEIGHTS[height]]
+    else:
+        limit = ["-maxrate", ORIGINAL_MAX_RATE, "-bufsize", ORIGINAL_BUFFER_SIZE]
     if accel == "none":
         # Software encoding with the libx264 encoder. "veryfast" keeps the
         # conversion quick; crf 23 is a good balance of size and quality.
         # "-sc_threshold 0" stops libx264 adding extra keyframes at scene
-        # changes; with it, the forced keyframes every 4 s (see
+        # changes; with it, the forced keyframes (2 s twice, then every 4 s; see
         # _ffmpeg_command) are the only ones, so segments come out an even
         # 4 s. Standard HLS practice; it also keeps segments aligned if more
         # quality levels are added later.
@@ -486,8 +504,13 @@ def _ffmpeg_command(
         keyframes: list[str] = []
     else:
         input_options, video_options = _video_options(accel or effective_hw_accel(), profile.height)
-        # Start a new keyframe every 4 seconds so segments split cleanly.
-        keyframes = ["-force_key_frames", f"expr:gte(t,n_forced*{HLS_SEGMENT_SECONDS})"]
+        # Keyframes at 0 and 2 s (the two short first segments), then every
+        # 4 s from 4 s on (0, 2, 4, 8, 12...), so every segment splits cleanly.
+        first, every = HLS_FIRST_SEGMENT_SECONDS, HLS_SEGMENT_SECONDS
+        keyframes = [
+            "-force_key_frames",
+            f"expr:gte(t,if(lt(n_forced,2),n_forced*{first},(n_forced-1)*{every}))",
+        ]
     return [
         "ffmpeg",
         "-nostdin",
@@ -519,6 +542,10 @@ def _ffmpeg_command(
         "hls",
         "-hls_time",
         str(HLS_SEGMENT_SECONDS),
+        # Shorter first segments, so playback can start sooner (see
+        # HLS_FIRST_SEGMENT_SECONDS).
+        "-hls_init_time",
+        str(HLS_FIRST_SEGMENT_SECONDS),
         # A playlist that grows while converting, so playback can start
         # right away (it ends with #EXT-X-ENDLIST when done). temp_file: each
         # segment and playlist update is written under another name first and
@@ -815,7 +842,8 @@ def _hls_info(
 # While it runs, everyone asking for the same video and choice joins it.
 # ---------------------------------------------------------------------------
 
-# How many segments must exist before playback starts (about 8 seconds), and
+# How many segments must exist before playback starts (about 4 seconds of a
+# real conversion, see HLS_FIRST_SEGMENT_SECONDS), and
 # the longest POST /hls waits for them before answering "still starting" (the
 # player asks again 3 seconds later). Kept short: each waiting request holds
 # one of the server's ~40 worker threads (found in code review); it's

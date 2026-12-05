@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { canPlayDirect } from "@/lib/playback";
+import { autoQuality, canPlayDirect, isAwayFromHome, tooBigForHere } from "@/lib/playback";
 
 // canPlayDirect asks the browser (document.createElement("video").canPlayType).
 // There's no browser here, so a stand-in answers "probably" for MP4 with
@@ -41,5 +41,37 @@ describe("canPlayDirect", () => {
     });
     expect(canPlayDirect({ file_path: "clip.mov", video_codec: null, audio_codec: null })).toBe(true);
     expect(asked).toEqual(["video/mp4"]);
+  });
+});
+
+describe("isAwayFromHome", () => {
+  it("treats this computer and home-network addresses as home", () => {
+    for (const host of ["localhost", "127.0.0.1", "192.168.1.50", "10.0.0.7", "172.20.1.2", "razer", "nas.local", "[::1]", "fd12::5"]) {
+      expect(isAwayFromHome(host), host).toBe(false);
+    }
+  });
+  it("treats Tailscale and public names as away", () => {
+    for (const host of ["100.101.102.103", "razer.tail1234.ts.net", "media.example.com", "172.32.0.1", "8.8.8.8"]) {
+      expect(isAwayFromHome(host), host).toBe(true);
+    }
+  });
+});
+
+describe("autoQuality and tooBigForHere", () => {
+  // A 2-hour film: 10 GB is ~11 Mbps, 3 GB is ~3.3 Mbps.
+  const bigFilm = { file_size_bytes: 10e9, duration_seconds: 7200, height: 1080 };
+  const smallFilm = { file_size_bytes: 3e9, duration_seconds: 7200, height: 1080 };
+  it("keeps the original at home, however big", () => {
+    expect(autoQuality(bigFilm, "192.168.1.50")).toBe("original");
+    expect(tooBigForHere(bigFilm, "localhost")).toBe(false);
+  });
+  it("picks 720p away from home only when the file's data rate is too high", () => {
+    expect(autoQuality(bigFilm, "razer.tail1234.ts.net")).toBe("720");
+    expect(autoQuality(smallFilm, "razer.tail1234.ts.net")).toBe("original");
+    expect(autoQuality({ ...bigFilm, height: 720 }, "100.64.0.1")).toBe("480");
+  });
+  it("goes by picture size when the length is unknown", () => {
+    expect(tooBigForHere({ file_size_bytes: 5e9, duration_seconds: null, height: 2160 }, "100.64.0.1")).toBe(true);
+    expect(tooBigForHere({ file_size_bytes: 5e9, duration_seconds: null, height: 720 }, "100.64.0.1")).toBe(false);
   });
 });

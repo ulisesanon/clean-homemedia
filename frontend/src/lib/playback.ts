@@ -22,6 +22,7 @@ export async function attachHls(
   audio: number,
   quality: Quality,
   { onStatus, onBusy, onError, isCancelled }: Callbacks,
+  startPosition = 0,
 ): Promise<{ hls: Hls | null; info: HlsInfo } | null> {
   onBusy(true);
   onStatus("Preparing HLS… playback starts as soon as the first seconds are ready.");
@@ -61,6 +62,19 @@ export async function attachHls(
       xhrSetup: (xhr) => {
         xhr.withCredentials = true;
       },
+      // Fetch the resume spot first instead of the opening seconds (the
+      // player then jumps there anyway). Only for a finished conversion: a
+      // running one may not have reached that spot yet, and the player
+      // already waits for it (handleDurationChange in Player.tsx).
+      startPosition: startPosition > 0 && !info.converting ? startPosition : -1,
+      // Keep up to 60 s ahead (hls.js default: 30 s), so Starlink's short
+      // dropouts (satellite handovers) don't stall playback. Capped at
+      // 120 MB, and at most 90 s already watched is kept, so phones don't
+      // run out of memory during long films.
+      maxBufferLength: 60,
+      maxMaxBufferLength: 120,
+      maxBufferSize: 120 * 1000 * 1000,
+      backBufferLength: 90,
     });
     let lastRecovery = 0;
     // Error handling as in the hls.js API docs: non-fatal errors are retried
@@ -135,4 +149,52 @@ export async function subtitleBlobUrl(url: string, signal: AbortSignal): Promise
     throw new Error(typeof body?.detail === "string" ? body.detail : `HTTP ${res.status}`);
   }
   return URL.createObjectURL(await res.blob());
+}
+
+// Watching away from home (over Tailscale and Starlink), the upload from the
+// server is often only 5 to 25 Mbps and changes by the minute, while a
+// Blu-ray copy can need 30 to 80 Mbps. So away from home, a video whose
+// average data rate is above REMOTE_MAX_BITS_PER_SECOND plays as a smaller
+// HLS conversion by default (720p, capped at 3 Mbps). Choosing a quality or
+// Direct stream by hand still works. "Away" is a guess from the address the
+// page was opened with: localhost, home-network addresses (192.168.x.x,
+// 10.x.x.x, 172.16-31.x.x), names ending in .local/.lan/.home.arpa and
+// one-word names like "razer" count as home; everything else (a Tailscale
+// 100.x address or *.ts.net name, a public domain) counts as away.
+export const REMOTE_MAX_BITS_PER_SECOND = 6_000_000;
+
+export function isAwayFromHome(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host || host === "localhost" || host.endsWith(".localhost") || host === "::1") return false;
+  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    const home = a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254);
+    return !home;
+  }
+  if (host.includes(":")) return !/^(fe80:|fc|fd)/.test(host); // IPv6: link-local and private ranges are home
+  if ([".local", ".lan", ".home.arpa", ".internal"].some((ending) => host.endsWith(ending))) return false;
+  return host.includes("."); // "razer" = home; "razer.tail1234.ts.net" or a domain = away
+}
+
+function pageHostname(): string {
+  return typeof window === "undefined" ? "localhost" : window.location.hostname;
+}
+
+type SizeInfo = Pick<MediaItem, "file_size_bytes" | "duration_seconds" | "height">;
+
+// True if this video is likely too big to play smoothly from here.
+export function tooBigForHere(item: SizeInfo, hostname = pageHostname()): boolean {
+  if (!isAwayFromHome(hostname)) return false;
+  if (item.duration_seconds && item.duration_seconds > 0 && item.file_size_bytes > 0) {
+    return (item.file_size_bytes * 8) / item.duration_seconds > REMOTE_MAX_BITS_PER_SECOND;
+  }
+  return (item.height ?? 0) > 720; // length unknown: go by picture size
+}
+
+// The HLS quality to start with when you haven't picked one yourself.
+export function autoQuality(item: SizeInfo, hostname = pageHostname()): Quality {
+  if (!tooBigForHere(item, hostname)) return "original";
+  const height = item.height ?? 1080;
+  return height > 720 ? "720" : height > 480 ? "480" : "original";
 }
