@@ -23,7 +23,7 @@ For first-time setup see [install.md](install.md); when something breaks see
 
 | What | Command |
 |---|---|
-| Start (first time, or after pulling changes) | `docker compose up --build` |
+| Start (first time, or after pulling changes) | `docker compose up --build --force-recreate` |
 | Start in the background | `docker compose up -d` |
 | See what's running | `docker compose ps` |
 | Watch the logs | `docker compose logs -f` |
