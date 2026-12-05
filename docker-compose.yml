@@ -171,6 +171,12 @@ services:
       # folder on that drive (it's mounted below) and the script copies each
       # backup there too. Empty = no second copy.
       BACKUP_COPY_DIR: ${BACKUP_COPY_HOST_PATH:+/backup-copy}
+    # Runs as user 1000 (the same as the backend), not root: the backup files
+    # then belong to you, so you can read them to restore without sudo, and
+    # on Linux the container can write into a folder you made yourself (root
+    # with every capability dropped can't). Make the backups folder before
+    # the first start (see docs/backups.md).
+    user: "1000:1000"
     volumes:
       - ./backup/backup.sh:/backup.sh:ro
       - ${BACKUP_HOST_PATH:-./backups}:/backups

@@ -18,7 +18,14 @@ updates:
       interval: monthly
     open-pull-requests-limit: 5
   - package-ecosystem: docker
-    directories: [/backend, /]
+    directory: /backend
+    schedule:
+      interval: monthly
+  # The images in docker-compose.yml (PostgreSQL, Node). A PostgreSQL major
+  # version jump (17 -> 18) also needs a dump and restore of the data, so
+  # check docs/backups.md before merging one of those.
+  - package-ecosystem: docker-compose
+    directory: /
     schedule:
       interval: monthly
   - package-ecosystem: github-actions

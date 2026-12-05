@@ -17,6 +17,19 @@ Not included, because it can be rebuilt or is too big:
   somewhere safe once, for example your password manager. A backup can't be
   restored into a database whose password you've lost.
 
+## Before the first start: make the folder
+
+The backup container runs as your user (not as root), so the files belong
+to you. Make the folder yourself once, before starting the server, or
+Docker makes it as root and the container can't write there:
+
+```bash
+mkdir -p backups
+```
+
+(On the Mac that's all. On a Linux server your account must be user number
+1000, the usual first account; check with `id -u`.)
+
 ## Where the backups are
 
 In the `backups` folder next to `docker-compose.yml`, one file per night:
@@ -48,7 +61,8 @@ docker compose run --rm backup once
 
 Backups run at 3:30 in the container's clock, which is UTC unless you add
 `TZ=America/Los_Angeles` (your zone's name) to `.env`. `BACKUP_TIME=04:00`
-changes the time and `BACKUP_KEEP=30` keeps more.
+changes the time and `BACKUP_KEEP=30` keeps more. If the computer is asleep
+at that time (a Mac with the lid closed), the backup runs when it wakes.
 
 ## A second copy on another drive (recommended)
 
@@ -77,8 +91,9 @@ a copy on an external drive or a second disk:
 
 Each night the new backup is copied there too, and the same number is kept.
 If the drive is unplugged that night, the log says `no second copy` and the
-copy on the computer is still made; the next night with the drive plugged in
-catches up.
+copy on the computer is still made. Nights the drive missed aren't copied
+later; the next backup made with the drive plugged in is (so to fill the
+gap, plug it in and run `docker compose run --rm backup once`).
 
 ## Restore a backup
 
