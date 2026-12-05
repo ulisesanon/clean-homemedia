@@ -73,8 +73,6 @@ def test_one_bad_file_does_not_turn_the_card_off(nvenc, monkeypatch, tmp_path: P
 @pytest.mark.parametrize(
     "stderr",
     [
-        "No NVENC capable devices found",
-        "[h264_nvenc @ 0x1] No capable devices found",
         "Driver does not support the required nvenc API version. Required: 13.0 Found: 12.1",
         "[AVHWDeviceContext @ 0x1] No VA display found for device /dev/dri/renderD128.",
         "Failed to set value '/dev/dri/renderD128' for option 'vaapi_device': Invalid argument",
@@ -91,9 +89,10 @@ def test_device_errors_are_recognised(stderr):
         BAD_FILE,
         "Conversion failed!",
         "[h264_nvenc @ 0x1] 10 bit encode not supported",
-        # The card is fine; this file is too big for it.
-        "[h264_nvenc @ 0x1] Width 8192 exceeds 4096\n[h264_nvenc @ 0x1] No capable devices found",
-        "[h264_nvenc @ 0x1] 10 bit encode not supported\n[h264_nvenc @ 0x1] No capable devices found",
+        # Also printed when the card is fine but this file is too big for it
+        # (the reason is a warning, hidden by -loglevel error).
+        "[h264_nvenc @ 0x1] No capable devices found",
+        "No NVENC capable devices found",
     ],
 )
 def test_file_errors_are_not_device_errors(stderr):

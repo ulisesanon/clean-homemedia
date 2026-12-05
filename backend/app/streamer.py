@@ -354,8 +354,12 @@ _DEVICE_ERROR_PHRASES = (
     # NVENC / CUDA (NVIDIA)
     "cannot load libcuda",
     "cannot load libnvidia-encode",
-    "no nvenc capable devices found",
-    "no capable devices found",  # newer FFmpeg nvenc.c wording for the same thing
+    # Not "No (NVENC) capable devices found": FFmpeg also prints it when the
+    # card is fine but can't do this one file (too big, 10-bit, 4:4:4), and
+    # the reason is only logged as a warning, which our -loglevel error hides.
+    # Treating it as a file problem costs at most one quick failed attempt per
+    # conversion if the card really is unusable; the other way round, one big
+    # file would send everything to the processor for 10 minutes (CodeRabbit).
     "cuinit(0) failed",
     "cuda_error_no_device",
     "cuda_error_not_initialized",
@@ -366,17 +370,9 @@ _DEVICE_ERROR_PHRASES = (
 )
 
 
-# FFmpeg's NVENC also says "No capable devices found" when the card works but
-# can't do this one file (too big, 10-bit, 4:4:4...); it first names the reason
-# with one of these. Those are file problems, not a broken card (CodeRabbit).
-_FILE_LIMIT_PHRASES = (" exceeds ", "not supported")
-
-
 def _is_device_error(stderr: str) -> bool:
     """True when FFmpeg's output says the graphics card or its driver is unusable."""
     text = stderr.lower()
-    if "no capable devices found" in text and any(phrase in text for phrase in _FILE_LIMIT_PHRASES):
-        return False
     return any(phrase in text for phrase in _DEVICE_ERROR_PHRASES)
 
 
