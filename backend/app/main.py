@@ -19,6 +19,10 @@ Live TV (Slice 2, see livetv.py):
 - GET  /api/livetv/guide                    Upcoming programmes (optionally ?channel_id=).
 - GET  /api/livetv/stream/{channel_id}      Watch a channel (the backend relays its stream).
 - GET  /api/livetv/channels/{id}/last-error Why a channel last failed to play (past minute).
+- GET  /api/livetv/playlist                 Where the channel list comes from (admins).
+- PUT  /api/livetv/playlist/url             Use the playlist at a web address (admins).
+- PUT  /api/livetv/playlist/file            Use an uploaded playlist file (admins).
+- DELETE /api/livetv/playlist               Forget the page's playlist (admins).
 
 Watch Party (see watchparty.py):
 - POST /api/watchparty/rooms                Start a watch party for a video (gives an invite code).
@@ -74,7 +78,7 @@ from app import (
     watchparty,
 )
 from app.db import SessionLocal, get_db, init_db
-from app.deps import MAX_ROW_ID, Adult, MediaId, User, check_viewable, require_signed_in, viewable_item
+from app.deps import MAX_ROW_ID, Admin, Adult, MediaId, User, check_viewable, require_signed_in, viewable_item
 from app.models import LiveChannel
 
 # Settings come from environment variables set in docker-compose.yml.
@@ -113,6 +117,8 @@ ALLOWED_HOSTS = [
 def _scheduled_livetv_refresh() -> None:
     """One automatic Live TV refresh (runs in a background thread)."""
     with SessionLocal() as db:
+        if not livetv.is_configured(db)["m3u_configured"]:
+            return  # Live TV isn't set up (yet): nothing to do, and nothing to log every hour
         try:
             summary = livetv.refresh(db)
             logger.info(
@@ -130,11 +136,10 @@ def _scheduled_livetv_refresh() -> None:
 async def _refresh_livetv_regularly() -> None:
     """Refresh the channel list and guide at startup, then every GUIDE_REFRESH_SECONDS.
 
-    Does nothing if Live TV isn't set up. A failed refresh is logged and the
-    next one is tried on schedule; it never stops the backend.
+    Does nothing while Live TV isn't set up (a playlist added on the Live TV
+    page is refreshed from then on). A failed refresh is logged and the next
+    one is tried on schedule; it never stops the backend.
     """
-    if not livetv.LIVE_TV_M3U_URL:
-        return
     while True:
         try:
             await anyio.to_thread.run_sync(_scheduled_livetv_refresh)
@@ -694,11 +699,69 @@ def livetv_refresh(_adult: Adult, db: Session = Depends(get_db)) -> dict:
 def livetv_channels(_adult: Adult, db: Session = Depends(get_db)) -> dict:
     """All channels with what's on now and next, plus whether Live TV is set up.
 
-    If Live TV has been turned off (LIVE_TV_M3U_URL emptied), no channels are
-    listed; the saved ones stay in the database for when it's turned back on.
+    If Live TV has been turned off (no playlist on the page and
+    LIVE_TV_M3U_URL emptied), no channels are listed; the saved ones stay in
+    the database for when it's turned back on.
     """
-    channels = livetv.list_channels(db) if livetv.LIVE_TV_M3U_URL else []
-    return {**livetv.is_configured(), "channels": channels}
+    configured = livetv.is_configured(db)
+    channels = livetv.list_channels(db) if configured["m3u_configured"] else []
+    return {**configured, "channels": channels}
+
+
+class PlaylistLink(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    url: str = Field(min_length=1, max_length=2000)
+
+
+@app.get("/api/livetv/playlist")
+def livetv_playlist(_admin: Admin, db: Session = Depends(get_db)) -> dict:
+    """Where the channel list comes from: "url"/"file" (added on the page), "env" (.env file) or "none".
+
+    A web address is shown shortened (no login or ?query), never in full.
+    """
+    return livetv.playlist_info(db)
+
+
+@app.put("/api/livetv/playlist/url")
+def livetv_playlist_url(link: PlaylistLink, _admin: Admin, db: Session = Depends(get_db)) -> dict:
+    """Use the M3U playlist at this web address. Checked first: a bad link (400) changes nothing.
+
+    Answers with the refresh summary (like POST /api/livetv/refresh).
+    """
+    return livetv.set_playlist_url(db, link.url)
+
+
+@app.put("/api/livetv/playlist/file")
+async def livetv_playlist_file(
+    request: Request,
+    _admin: Admin,
+    name: Annotated[str, Query(max_length=255)] = "playlist.m3u",
+) -> dict:
+    """Use an uploaded M3U file (sent as the request body, at most 50 MB).
+
+    The file is kept in the database, so the automatic refresh keeps reading
+    it. Answers with the refresh summary. 400 if no channels are in it.
+    """
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > livetv.MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="That file is larger than 50 MB.")
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > livetv.MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="That file is larger than 50 MB.")
+
+    def save() -> dict:
+        with SessionLocal() as db:
+            return livetv.set_playlist_file(db, name, bytes(data))
+
+    return await anyio.to_thread.run_sync(save)
+
+
+@app.delete("/api/livetv/playlist")
+def livetv_playlist_remove(_admin: Admin, db: Session = Depends(get_db)) -> dict:
+    """Forget the playlist added on the page (the .env file's LIVE_TV_M3U_URL is used again, if set)."""
+    return livetv.remove_playlist(db)
 
 
 @app.get("/api/livetv/guide")
@@ -724,16 +787,19 @@ async def livetv_stream(channel_id: ChannelId, _adult: Adult) -> Response:
 
     # Look the channel up in a short database session that's closed before
     # streaming starts, so a long viewing doesn't hold a connection.
-    def find_stream_url() -> str | None:
+    def find_stream_url() -> tuple[str, str | None] | None:
         with SessionLocal() as db:
             channel = db.get(LiveChannel, channel_id)
-            return channel.stream_url if channel else None
+            if channel is None:
+                return None
+            return channel.stream_url, livetv.trusted_channel_host(channel, livetv.playlist_source(db))
 
-    stream_url = await anyio.to_thread.run_sync(find_stream_url)
-    if stream_url is None:
+    found = await anyio.to_thread.run_sync(find_stream_url)
+    if found is None:
         raise HTTPException(status_code=404, detail="No Live TV channel with that id.")
+    stream_url, channel_host = found
     try:
-        opened = await livetv.open_stream(stream_url, channel_id, livetv.trusted_channel_host(stream_url))
+        opened = await livetv.open_stream(stream_url, channel_id, channel_host)
     except livetv.LiveTvError as error:
         livetv.remember_failure(channel_id, error)  # for GET .../last-error
         raise
@@ -759,6 +825,20 @@ async def livetv_relay(
     if target is None:
         raise HTTPException(status_code=404, detail="This piece of the channel has expired. Reload the channel.")
     address, channel_host = target
+    if channel_host is not None:
+        # The token was issued while the channel counted as your own file's.
+        # Check that still holds (the playlist may have changed since), or a
+        # kept token would keep the home-network exemption (CodeRabbit review).
+        def still_trusted() -> bool:
+            with SessionLocal() as db:
+                channel = db.get(LiveChannel, channel_id)
+                return (
+                    channel is not None
+                    and livetv.trusted_channel_host(channel, livetv.playlist_source(db)) == channel_host
+                )
+
+        if not await anyio.to_thread.run_sync(still_trusted):
+            channel_host = None
     try:
         opened = await livetv.open_stream(address, channel_id, channel_host, range_header=range_header)
     except livetv.LiveTvError as error:
