@@ -51,6 +51,11 @@ url = make_url(os.environ["E2E_DATABASE_URL"])
 if not (url.database or "").endswith("_e2e"):
     sys.exit(f"refusing to wipe {url.database!r}: the browser tests' database name must end in _e2e")
 with create_engine(url).begin() as conn:
+    # Checked again on the connection itself (a "?dbname=" in the address
+    # would otherwise connect somewhere else than the name above says).
+    current = conn.execute(text("SELECT current_database()")).scalar_one()
+    if not current.endswith("_e2e"):
+        sys.exit(f"refusing to wipe {current!r}: the browser tests' database name must end in _e2e")
     conn.execute(text("DROP SCHEMA public CASCADE"))
     conn.execute(text("CREATE SCHEMA public"))
 PY

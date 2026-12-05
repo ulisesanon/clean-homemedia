@@ -145,11 +145,12 @@ test("closing the tab saves where you were", async ({ page, context }) => {
   await page.goto("/");
   await playFromMovies(page, "Alpha Test");
   const video = page.getByTestId("player");
-  // The first save (at the start) must be done, so the next normal one is
-  // 10 s away; the only save that can record 33 s is the tab-closing one.
+  // Paused at 33 s, no normal save happens any more (they need playback or
+  // a pause), so the only save that can record 33 s is the tab-closing one.
   const firstSave = page.waitForResponse((r) => r.request().method() === "PUT" && r.url().includes("/api/progress/"));
   await play(video);
   await firstSave;
+  await pause(video);
   await seekTo(video, 33);
 
   const checker = await context.newPage(); // keeps the sign-in after the tab closes
