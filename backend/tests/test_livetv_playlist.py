@@ -226,3 +226,25 @@ def test_switching_env_from_your_file_to_a_web_link_withdraws_the_exemption(admi
         assert livetv.trusted_channel_host(channel, livetv.playlist_source(db)) == "127.0.0.1"
         monkeypatch.setattr(livetv, "LIVE_TV_M3U_URL", "https://provider.example/list.m3u")
         assert livetv.trusted_channel_host(channel, livetv.playlist_source(db)) is None
+
+
+def test_a_relay_token_loses_the_exemption_when_the_playlist_changes(admin, monkeypatch, tmp_path):
+    from app.db import SessionLocal
+    from app.models import LiveChannel
+
+    (tmp_path / "mine.m3u").write_bytes(PLAYLIST)
+    monkeypatch.setattr(livetv, "ALLOWED_LOCAL_DIRS", [tmp_path])
+    monkeypatch.setattr(livetv, "LIVE_TV_M3U_URL", str(tmp_path / "mine.m3u"))
+    assert admin.post("/api/livetv/refresh", headers=ORIGIN).json()["status"] == "ok"
+    with SessionLocal() as db:
+        channel_id = db.query(LiveChannel).filter_by(name="Cartoons").one().id
+    token = livetv._relay_address(channel_id, "http://127.0.0.1:9/seg.ts", "127.0.0.1").rsplit("/", 1)[-1]
+    monkeypatch.setattr(livetv, "LIVE_TV_M3U_URL", "https://provider.example/list.m3u")
+    answer = admin.get(f"/api/livetv/stream/{channel_id}/relay/{token}")
+    assert answer.status_code == 403
+    assert "private network" in answer.json()["detail"]
+
+
+def test_a_channel_without_a_name_never_shows_its_full_address():
+    channels, _ = livetv.parse_m3u("#EXTM3U\n#EXTINF:-1,\nhttp://host/live/alice/s3cret/1.ts\n")
+    assert channels[0].name == "http://host/…/1.ts"

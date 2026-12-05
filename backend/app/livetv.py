@@ -355,7 +355,8 @@ def parse_m3u(text: str) -> tuple[list[ParsedChannel], list[str]]:
         elif pending is None:
             warnings.append(f"line {number}: stream address without a #EXTINF line before it; skipped")
         else:
-            name = pending.pop("name") or _clean(line, 255) or "Unnamed channel"
+            # No name: show the address shortened (it may carry the login), never in full.
+            name = pending.pop("name") or _clean(redact(line), 255) or "Unnamed channel"
             channels.append(ParsedChannel(name=name, stream_url=line.replace("\x00", ""), **pending))
             pending = None
     if not channels:

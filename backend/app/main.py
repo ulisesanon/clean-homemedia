@@ -825,6 +825,20 @@ async def livetv_relay(
     if target is None:
         raise HTTPException(status_code=404, detail="This piece of the channel has expired. Reload the channel.")
     address, channel_host = target
+    if channel_host is not None:
+        # The token was issued while the channel counted as your own file's.
+        # Check that still holds (the playlist may have changed since), or a
+        # kept token would keep the home-network exemption (CodeRabbit review).
+        def still_trusted() -> bool:
+            with SessionLocal() as db:
+                channel = db.get(LiveChannel, channel_id)
+                return (
+                    channel is not None
+                    and livetv.trusted_channel_host(channel, livetv.playlist_source(db)) == channel_host
+                )
+
+        if not await anyio.to_thread.run_sync(still_trusted):
+            channel_host = None
     try:
         opened = await livetv.open_stream(address, channel_id, channel_host, range_header=range_header)
     except livetv.LiveTvError as error:
