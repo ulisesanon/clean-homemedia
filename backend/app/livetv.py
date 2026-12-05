@@ -136,19 +136,26 @@ class LiveTvError(Exception):
 
 
 def redact(location: str) -> str:
-    """An address safe to show and log: without user name, password or ?query.
+    """An address safe to show and log: without user name, password, ?query or inner folders.
 
-    IPTV addresses often carry the account's credentials (for example
-    http://host/get.php?username=...&password=...), and messages end up on the
-    web page and in the logs.
+    IPTV addresses often carry the account's credentials, in the query
+    (http://host/get.php?username=...&password=...) or in the path
+    (http://host/live/USER/PASS/list.m3u), and messages end up on the web
+    page and in the logs. So only the host and the file name are kept:
+    http://host/…/list.m3u (path credentials found by a CodeRabbit review).
     """
     parts = urlsplit(location)
     if not parts.scheme or parts.scheme == "file":
         return location
     host = parts.hostname or ""
-    if parts.port:
-        host += f":{parts.port}"
-    return urlunsplit((parts.scheme, host, parts.path, "…" if parts.query else "", ""))
+    try:
+        if parts.port:
+            host += f":{parts.port}"
+    except ValueError:
+        pass  # a malformed port number: leave it out
+    segments = parts.path.split("/")
+    path = parts.path if len(segments) <= 2 else f"/…/{segments[-1]}"
+    return urlunsplit((parts.scheme, host, path, "…" if parts.query else "", ""))
 
 
 def _clean(value: str | None, limit: int) -> str | None:
@@ -555,7 +562,13 @@ def set_playlist_url(db: Session, url: str) -> dict:
     link leaves the current channels as they are (400 with the reason).
     """
     url = url.strip()
-    if urlsplit(url).scheme.lower() not in ("http", "https") or not urlsplit(url).hostname:
+    try:
+        httpx.URL(url)  # refuses what the downloader couldn't use (e.g. a port above 65535)
+        valid = urlsplit(url).scheme.lower() in ("http", "https") and bool(urlsplit(url).hostname)
+        urlsplit(url).port  # noqa: B018 - raises ValueError for a malformed port
+    except (ValueError, httpx.InvalidURL):
+        valid = False
+    if not valid:
         raise LiveTvError(400, "Enter a web address starting with http:// or https://.")
     if len(url) > 2000:
         raise LiveTvError(400, "That address is too long.")
@@ -935,10 +948,16 @@ def source_is_local(source: PlaylistSource) -> bool:
     return source.origin == "env" and urlsplit(source.location).scheme.lower() in ("", "file")
 
 
-def trusted_channel_host(channel: LiveChannel) -> str | None:
-    """The channel's host if you chose it yourself (see above), else None (fully checked)."""
+def trusted_channel_host(channel: LiveChannel, source: PlaylistSource) -> str | None:
+    """The channel's host if you chose it yourself (see above), else None (fully checked).
+
+    Both must hold: the channel was read from your own file, and your own
+    file is still the playlist in use. So channels left from a removed page
+    playlist, or from a local file you've since replaced in .env with a web
+    address, get the full check even before a refresh replaces them.
+    """
     host = (urlsplit(channel.stream_url).hostname or "").lower()
-    return host if host and channel.from_local_file else None
+    return host if host and channel.from_local_file and source_is_local(source) else None
 
 
 RELAY_TOKEN_SECONDS = 10 * 60

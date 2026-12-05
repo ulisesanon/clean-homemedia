@@ -206,3 +206,23 @@ def test_only_channels_from_your_own_file_are_marked_local(admin, monkeypatch, t
     assert upload(admin, PLAYLIST).status_code == 200  # same channels, now from the page
     with SessionLocal() as db:
         assert not any(db.scalars(select(LiveChannel.from_local_file)))
+
+
+def test_a_link_with_a_bad_port_is_a_clear_400(admin):
+    answer = admin.put("/api/livetv/playlist/url", json={"url": "http://example.com:99999/a.m3u"}, headers=ORIGIN)
+    assert answer.status_code == 400
+
+
+def test_switching_env_from_your_file_to_a_web_link_withdraws_the_exemption(admin, monkeypatch, tmp_path):
+    from app.db import SessionLocal
+    from app.models import LiveChannel
+
+    (tmp_path / "mine.m3u").write_bytes(PLAYLIST)
+    monkeypatch.setattr(livetv, "ALLOWED_LOCAL_DIRS", [tmp_path])
+    monkeypatch.setattr(livetv, "LIVE_TV_M3U_URL", str(tmp_path / "mine.m3u"))
+    assert admin.post("/api/livetv/refresh", headers=ORIGIN).json()["status"] == "ok"
+    with SessionLocal() as db:
+        channel = db.query(LiveChannel).filter_by(name="Cartoons").one()
+        assert livetv.trusted_channel_host(channel, livetv.playlist_source(db)) == "127.0.0.1"
+        monkeypatch.setattr(livetv, "LIVE_TV_M3U_URL", "https://provider.example/list.m3u")
+        assert livetv.trusted_channel_host(channel, livetv.playlist_source(db)) is None
