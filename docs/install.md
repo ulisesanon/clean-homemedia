@@ -110,8 +110,9 @@ Terminal keeps showing messages while the server runs. It's ready when you see
    you stopped. Videos watched to the end are marked **Watched** and start
    from the beginning next time.
 
-**Already ran an earlier version?** Run `docker compose up --build`. The
-web page installs any new parts by itself when it starts.
+**Already ran an earlier version?** Run `docker compose up --build --force-recreate`.
+The web page installs any new parts by itself when it starts (`--force-recreate`
+makes sure it restarts even if it was already running).
 
 If any of these doesn't work, see [troubleshooting.md](troubleshooting.md).
 
