@@ -367,10 +367,19 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
 
   useEffect(() => {
     const controller = new AbortController();
-    getTracks(mediaId, controller.signal).then(setTrackLists, () => {
-      // Playback works without them; only the chapter and track menus stay empty.
-    });
-    return () => controller.abort();
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    // A failed request is tried again a few times (5 s apart), so one
+    // dropout doesn't leave the menus empty. Playback works meanwhile.
+    const load = (triesLeft: number) => {
+      getTracks(mediaId, controller.signal).then(setTrackLists, () => {
+        if (!controller.signal.aborted && triesLeft > 0) retry = setTimeout(() => load(triesLeft - 1), 5000);
+      });
+    };
+    load(3);
+    return () => {
+      controller.abort();
+      clearTimeout(retry);
+    };
   }, [mediaId]);
 
   // Subtitles: fetch the chosen track (WebVTT) and give it to the <track>.

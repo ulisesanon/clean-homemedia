@@ -558,7 +558,12 @@ def _scan_files(
             summary["skipped"] += 1
             summary["errors"].append({"file": relative_path, "error": safe_text(str(error))})
         changed = summary["added"] + summary["updated"]
-        if changed - committed_at >= COMMIT_EVERY_FILES:
+        # Not while entries were moved to renamed files (adopt_renamed_files):
+        # a moved entry must not be saved before its new file has been
+        # scanned, or a scan cut short could leave it pointing at the new
+        # file with the old file's details. Renames are few; first scans of
+        # a big library (where batches matter) have none.
+        if not summary["renamed"] and changed - committed_at >= COMMIT_EVERY_FILES:
             db.commit()
             committed_at = changed
             if on_commit is not None:

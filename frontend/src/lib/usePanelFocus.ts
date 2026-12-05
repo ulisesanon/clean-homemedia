@@ -39,13 +39,19 @@ export function usePanelFocus<T extends HTMLElement>({ focusKey, onClose, enable
     };
   }, []);
 
-  // Remember what opened the panel (or opened something new in it), then move focus in.
+  // Remember what opened the panel (or opened something new in it). Not on
+  // `enabled` changes: docking the player and bringing it back must keep
+  // the Play button as the place to return to, not the tab you clicked.
   useEffect(() => {
     const active = document.activeElement;
     if (active instanceof HTMLElement && active !== document.body && !ref.current?.contains(active)) {
       opener.current = active;
     }
-    // preventScroll: the page already scrolls smoothly to the panel.
+  }, [focusKey]);
+
+  // Move focus in (again when the player is brought back from the corner).
+  // preventScroll: the page already scrolls smoothly to the panel.
+  useEffect(() => {
     if (enabled) ref.current?.focus({ preventScroll: true });
   }, [focusKey, enabled]);
 

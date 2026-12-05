@@ -269,3 +269,8 @@ def test_track_lists_come_per_video_not_in_the_library_list(admin):
     tracks = admin.get(f"/api/media/{media_id}/tracks").json()
     assert tracks == {"media_id": media_id, "chapters": chapters, "audio_tracks": audio, "subtitle_tracks": []}
     assert admin.get("/api/media/999999/tracks").status_code == 404
+    # A video whose file is gone is hidden here too, as in the library list.
+    from datetime import UTC, datetime
+
+    gone = add_video("Gone", missing_since=datetime.now(UTC))
+    assert admin.get(f"/api/media/{gone}/tracks").status_code == 404

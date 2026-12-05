@@ -172,6 +172,9 @@ def mark_hidden(media_id: MediaId, body: HiddenIn, user: User, db: Session = Dep
 def media_tracks(media_id: MediaId, user: User, db: Session = Depends(get_db)) -> dict:
     """One video's chapters, audio tracks and subtitle tracks (for the player)."""
     item = viewable_item(db, user, media_id)
+    if item.missing_since is not None:
+        # Same rule as the library list: a video whose file is gone isn't shown.
+        raise HTTPException(status_code=404, detail="No video with that id in the catalog.")
     return {
         "media_id": item.id,
         "chapters": item.chapters or [],
