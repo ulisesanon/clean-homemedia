@@ -11,8 +11,9 @@ is copy and paste.
 - An internet connection.
 - Your GitHub account (the repository is private).
 
-Right now (Slice 1) the web page only shows that the backend is running.
-Browsing and playing videos come in the next steps of the build.
+When it's running you can browse your library, play videos (with resume),
+watch Live TV, use Pick for Me and start a Watch Party; see the
+[README](../README.md) for the full list.
 
 ---
 
@@ -109,9 +110,9 @@ Terminal keeps showing messages while the server runs. It's ready when you see
    you stopped. Videos watched to the end are marked **Watched** and start
    from the beginning next time.
 
-**Already ran an earlier version?** The web page gained new parts (Tailwind,
-icons, animations, the HLS player). Install them once with
-`docker compose run --rm frontend npm install`, then `docker compose up --build`.
+**Already ran an earlier version?** Run `docker compose up --build --force-recreate`.
+The web page installs any new parts by itself when it starts (`--force-recreate`
+makes sure it restarts even if it was already running).
 
 If any of these doesn't work, see [troubleshooting.md](troubleshooting.md).
 
