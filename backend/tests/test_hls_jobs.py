@@ -83,20 +83,22 @@ def fake_ffmpeg(monkeypatch):
 
 
 def _wait_for_no_jobs(timeout: float = 10) -> None:
+    """Wait until every job's thread has ended, cache size check included.
+
+    A job leaves _jobs (and sets done) before its cache size check runs, so
+    waiting on those alone could let a check still hold _cache_limit_guard
+    when the next test starts (CodeRabbit review).
+    """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        with streamer._jobs_guard:
-            if not streamer._jobs:
-                return
+        if not any(t.name.startswith("hls-") and t.is_alive() for t in threading.enumerate()):
+            return
         time.sleep(0.02)
     raise AssertionError("an HLS job never finished")
 
 
 def _wait_for_job_end(media_id: int) -> None:
-    deadline = time.monotonic() + 10
-    while streamer.is_converting(media_id):
-        assert time.monotonic() < deadline, "the HLS job never finished"
-        time.sleep(0.02)
+    _wait_for_no_jobs()
 
 
 def _video_with_file(name: str = "film.mp4") -> int:
@@ -222,7 +224,7 @@ def test_hls_file_names_and_versions_are_strict(fake_ffmpeg):
         ("index.m3u8", "../../etc"),
         ("seg_000.ts/../../x", version),
         ("current.json", version),
-        ("index.m3u8", version.upper()),
+        ("index.m3u8", "0123456789ABCDEF"),  # capitals aren't a version
     ]:
         with pytest.raises(streamer.StreamError) as error:
             streamer.hls_file(media_id, name, ver)
