@@ -97,7 +97,10 @@ Family members install Tailscale on their devices and you invite them
 (admin page → **Users** → **Invite users**). To make sure they can only reach
 the media server and nothing else on your network:
 
-1. Open <https://login.tailscale.com/admin/acls> and replace the policy with:
+1. Open <https://login.tailscale.com/admin/acls>. If you've never changed
+   the policy (it has one rule that accepts everything), replace it with
+   the one below. If you've added rules of your own, keep them and add
+   only the `tagOwners` entry and the second `acls` rule.
 
    ```json
    {
@@ -196,14 +199,20 @@ the new password (replace `new-password`; keep the quotes):
 docker compose exec backend python -c "from app.auth import hash_password; print(hash_password('new-password'))"
 ```
 
-Then store it for your account (replace the long `scrypt…` text with what
-the command printed, and `ulises` with your user name):
+Then store it for your account. Paste these four lines together, replacing
+the long `scrypt$…` text with what the command printed (it contains `$`
+signs; the `'SQL'` quotes keep them as they are) and `ulises` with your
+user name:
 
 ```bash
-docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' -c "UPDATE users SET password_hash = 'scrypt…' WHERE username = 'ulises';"
+docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+UPDATE users SET password_hash = 'scrypt$…' WHERE username = 'ulises';
+DELETE FROM user_sessions WHERE user_id = (SELECT id FROM users WHERE username = 'ulises');
+SQL
 ```
 
-It should print `UPDATE 1`. Sign in with the new password.
+It should print `UPDATE 1` and `DELETE …`. Sign in with the new password
+(the second line signs that account out everywhere else).
 
 ## Restore a backup
 

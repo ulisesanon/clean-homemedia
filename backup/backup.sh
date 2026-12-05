@@ -20,9 +20,12 @@
 # Everything stays on this computer. Nothing is sent anywhere.
 # Plain POSIX sh (the container's shell is BusyBox, not bash).
 set -eu
+# Backups hold password hashes and watch history: only the owner may read them.
+umask 077
 
 BACKUP_DIR=${BACKUP_DIR:-/backups}
 BACKUP_KEEP=${BACKUP_KEEP:-14}
+BACKUP_KEEP_GIVEN=$BACKUP_KEEP
 BACKUP_TIME=${BACKUP_TIME:-03:30}
 BACKUP_COPY_DIR=${BACKUP_COPY_DIR:-}
 MARKER=.media-server-backups
@@ -35,7 +38,11 @@ export PGHOST PGUSER PGDATABASE
 log() { printf '%s backup: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 
 case "$BACKUP_KEEP" in
-  ''|*[!0-9]*|0) log "BACKUP_KEEP must be a whole number of 1 or more, not '$BACKUP_KEEP'"; exit 2 ;;
+  *[!0-9]*|*[1-9]*) ;;  # checked next: not a number, or a number with a non-zero digit
+  *) BACKUP_KEEP=0 ;;  # "", "0", "00", ...: all zeros
+esac
+case "$BACKUP_KEEP" in
+  *[!0-9]*|0) log "BACKUP_KEEP must be a whole number of 1 or more, not '${BACKUP_KEEP_GIVEN:-$BACKUP_KEEP}'"; exit 2 ;;
 esac
 
 # Delete all but the newest $BACKUP_KEEP backups in a folder. Names sort by
@@ -52,9 +59,14 @@ prune() {
 }
 
 backup_once() {
-  mkdir -p "$BACKUP_DIR"
+  if ! mkdir -p "$BACKUP_DIR"; then
+    log "FAILED: can't create $BACKUP_DIR"
+    return 1
+  fi
   name="mediaserver-$(date '+%Y%m%d-%H%M%S').dump"
-  tmp="$BACKUP_DIR/.$name.part"
+  # The temporary name includes this run's process id, so two runs in the
+  # same second (the nightly one and a "once") can't write into each other's file.
+  tmp="$BACKUP_DIR/.$name.$$.part"
   log "dumping database '$PGDATABASE' from $PGHOST..."
   if ! pg_dump --format=custom --compress=6 --file="$tmp"; then
     rm -f -- "$tmp"
@@ -67,17 +79,22 @@ backup_once() {
     log "FAILED: the new dump can't be read back; it was discarded"
     return 1
   fi
-  mv -- "$tmp" "$BACKUP_DIR/$name"
+  # Checked explicitly: in the nightly loop a failure here must not be mistaken for "saved".
+  if ! mv -- "$tmp" "$BACKUP_DIR/$name"; then
+    rm -f -- "$tmp"
+    log "FAILED: couldn't move the finished dump into place (is the backup folder full or read-only?)"
+    return 1
+  fi
   log "saved $BACKUP_DIR/$name ($(du -k "$BACKUP_DIR/$name" | cut -f1) KB)"
   prune "$BACKUP_DIR"
 
   if [ -n "$BACKUP_COPY_DIR" ]; then
     if [ -f "$BACKUP_COPY_DIR/$MARKER" ]; then
-      if cp -- "$BACKUP_DIR/$name" "$BACKUP_COPY_DIR/.$name.part" && mv -- "$BACKUP_COPY_DIR/.$name.part" "$BACKUP_COPY_DIR/$name"; then
+      if cp -- "$BACKUP_DIR/$name" "$BACKUP_COPY_DIR/.$name.$$.part" && mv -- "$BACKUP_COPY_DIR/.$name.$$.part" "$BACKUP_COPY_DIR/$name"; then
         log "second copy saved in $BACKUP_COPY_DIR"
         prune "$BACKUP_COPY_DIR"
       else
-        rm -f -- "$BACKUP_COPY_DIR/.$name.part"
+        rm -f -- "$BACKUP_COPY_DIR/.$name.$$.part"
         log "WARNING: couldn't write the second copy to $BACKUP_COPY_DIR (is the drive full or read-only?)"
       fi
     else

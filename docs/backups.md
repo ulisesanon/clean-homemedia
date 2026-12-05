@@ -87,22 +87,35 @@ update, or everyone's progress disappeared). It replaces the database's
 contents with the backup's.
 
 1. Pick the backup from **before** the problem: `ls backups`.
-2. Stop the parts that use the database, keeping the database itself running:
+2. Save what's there now, in case you change your mind:
+
+   ```bash
+   docker compose run --rm backup once
+   ```
+
+3. Stop the parts that use the database, keeping the database itself running:
 
    ```bash
    docker compose stop backend frontend backup
    ```
 
-3. Load the backup (replace the file name with yours):
+4. Load the backup (replace the file name with yours):
 
    ```bash
-   docker compose exec -T db sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner --exit-on-error' < backups/mediaserver-20261204-033000.dump
+   docker compose exec -T db sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner --single-transaction' < backups/mediaserver-20261204-033000.dump
    ```
 
-   It prints nothing when it works. (`--clean` removes the current tables
-   first; `--exit-on-error` stops at the first problem instead of leaving a
-   half-loaded database.)
-4. Start everything again:
+   It prints nothing when it works. (`--clean` replaces the current tables;
+   `--single-transaction` makes it all-or-nothing: if anything goes wrong,
+   the database is left exactly as it was.)
+5. Sign everyone out, so no one keeps access from before the backup was
+   made (for example someone whose password you changed since):
+
+   ```bash
+   docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "DELETE FROM user_sessions;"'
+   ```
+
+6. Start everything again:
 
    ```bash
    docker compose up -d

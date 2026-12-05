@@ -16,8 +16,9 @@ Two kinds of tests live here:
   missing database into a failure instead of a skip.
 
 The tables are dropped and created again before each database test, so
-every test starts from an empty library. Never point TEST_DATABASE_URL at
-the real database.
+every test starts from an empty library. The database's name must end in
+"_test" (checked), and one test database should be used by one run at a
+time: never point TEST_DATABASE_URL at the real database.
 """
 
 import os
@@ -55,9 +56,20 @@ def _database_reachable() -> bool:
         return False
 
 
+def _database_name(url: str) -> str:
+    return url.rsplit("/", 1)[-1].split("?")[0]
+
+
 @pytest.fixture(scope="session")
 def database() -> None:
-    """Skip (or fail, with REQUIRE_DATABASE=1) when no test database answers."""
+    """Skip (or fail, with REQUIRE_DATABASE=1) when no test database answers.
+
+    The tests wipe every table, so the database's name must end in "_test":
+    a slip in TEST_DATABASE_URL must not be able to empty the real one.
+    """
+    url = os.environ["TEST_DATABASE_URL"]
+    if not _database_name(url).endswith("_test"):
+        pytest.fail(f"refusing to run against {_database_name(url)!r}: the test database's name must end in _test")
     if not _database_reachable():
         message = f"no test database at {os.environ['TEST_DATABASE_URL']} (set TEST_DATABASE_URL / PGPASSWORD)"
         if os.environ.get("REQUIRE_DATABASE") == "1":

@@ -151,7 +151,10 @@ services:
   #   docker compose run --rm backup once
   backup:
     image: postgres:17-alpine
-    command: ["sh", "/backup.sh", "nightly"]
+    # The script is the entrypoint, so "docker compose run --rm backup once"
+    # replaces only the word "nightly".
+    entrypoint: ["sh", "/backup.sh"]
+    command: ["nightly"]
     # A small init process forwards "stop" to the script (which is mostly
     # asleep until the next backup), so "docker compose down" is instant.
     init: true
