@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, delete, func, select
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app import auth, images, library, media_requests, progress, streamer
 from app.db import get_db
@@ -50,9 +50,9 @@ class MediaItemOut(BaseModel):
     season_number: int | None
     episode_number: int | None
     year: int | None
-    chapters: list | None
-    subtitle_tracks: list | None
-    audio_tracks: list | None
+    # Chapters and audio/subtitle track lists are left out: only the playing
+    # video needs them (GET /api/media/{id}/tracks). They were 63% of this
+    # list, and reading them was about half its time for 5,000 titles.
     tmdb_id: int | None
     tmdb_type: str | None
     metadata_title: str | None
@@ -87,6 +87,8 @@ def visible_media_query(user, include_hidden: bool = False):
         .outerjoin(WatchProgress, and_(WatchProgress.media_id == MediaItem.id, WatchProgress.user_id == user.id))
         .outerjoin(finishes, finishes.c.media_id == MediaItem.id)
         .outerjoin(HiddenItem, and_(HiddenItem.media_id == MediaItem.id, HiddenItem.user_id == user.id))
+        # Not sent in the list (see MediaItemOut), so not read from the database either.
+        .options(defer(MediaItem.chapters), defer(MediaItem.subtitle_tracks), defer(MediaItem.audio_tracks))
         # Videos whose file has gone missing are hidden (kept for a while; see indexer.remove_missing_files).
         .where(MediaItem.missing_since.is_(None))
         .order_by(func.lower(func.coalesce(MediaItem.metadata_title, MediaItem.title)), MediaItem.id)
@@ -164,6 +166,18 @@ def mark_hidden(media_id: MediaId, body: HiddenIn, user: User, db: Session = Dep
 # ---------------------------------------------------------------------------
 # Subtitles, search and requests
 # ---------------------------------------------------------------------------
+
+
+@router.get("/api/media/{media_id}/tracks")
+def media_tracks(media_id: MediaId, user: User, db: Session = Depends(get_db)) -> dict:
+    """One video's chapters, audio tracks and subtitle tracks (for the player)."""
+    item = viewable_item(db, user, media_id)
+    return {
+        "media_id": item.id,
+        "chapters": item.chapters or [],
+        "audio_tracks": item.audio_tracks or [],
+        "subtitle_tracks": item.subtitle_tracks or [],
+    }
 
 
 @router.get("/api/media/{media_id}/subtitles/{track_id}.vtt")

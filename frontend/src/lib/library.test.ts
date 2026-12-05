@@ -40,9 +40,6 @@ function item(fields: Partial<MediaItem> = {}): MediaItem {
     season_number: null,
     episode_number: null,
     year: 2020,
-    chapters: null,
-    subtitle_tracks: null,
-    audio_tracks: null,
     tmdb_id: null,
     tmdb_type: null,
     metadata_title: null,
@@ -276,8 +273,8 @@ describe("introChapter", () => {
       { title: "Opening Credits", start: 30, end: 90 },
       { title: "Part 1", start: 90, end: null },
     ];
-    expect(introChapter(item({ chapters }))?.title).toBe("Recap");
-    expect(introChapter(item({ chapters: [{ title: "Part 1", start: 0, end: null }] }))).toBeNull();
-    expect(introChapter(item())).toBeNull();
+    expect(introChapter(chapters)?.title).toBe("Recap");
+    expect(introChapter([{ title: "Part 1", start: 0, end: null }])).toBeNull();
+    expect(introChapter([])).toBeNull();
   });
 });

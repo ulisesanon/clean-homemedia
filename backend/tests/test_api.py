@@ -257,3 +257,15 @@ def test_search_marks_online_titles_in_the_library_or_requested(admin, monkeypat
     assert [entry["in_library"] for entry in online] == [True, True, True, False, False, False]
     assert [entry["request"] is not None for entry in online] == [False, False, False, False, True, False]
     assert online[4]["title"] == "Show" and online[5]["year"] is None
+
+
+def test_track_lists_come_per_video_not_in_the_library_list(admin):
+    """Chapters and audio/subtitle tracks are fetched for the playing video only."""
+    chapters = [{"title": "Intro", "start": 0.0, "end": 30.0}]
+    audio = [{"index": 0, "language": "eng", "codec": "aac", "channels": 2, "title": None}]
+    media_id = add_video("Tracked", chapters=chapters, audio_tracks=audio, subtitle_tracks=None)
+    listed = admin.get("/api/media").json()[0]
+    assert not {"chapters", "audio_tracks", "subtitle_tracks"} & listed.keys()
+    tracks = admin.get(f"/api/media/{media_id}/tracks").json()
+    assert tracks == {"media_id": media_id, "chapters": chapters, "audio_tracks": audio, "subtitle_tracks": []}
+    assert admin.get("/api/media/999999/tracks").status_code == 404

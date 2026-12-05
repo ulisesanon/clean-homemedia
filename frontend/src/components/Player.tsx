@@ -29,11 +29,13 @@ import { AlertTriangle, Info, ListVideo, Loader2, SkipForward, X } from "lucide-
 import { useEffect, useRef, useState } from "react";
 import {
   directStreamUrl,
+  getTracks,
   nextSaveSeq,
   startPlaybackSession,
   saveProgress,
   subtitleUrl,
   type MediaItem,
+  type MediaTracks,
   type Progress,
   type Quality,
 } from "@/lib/api";
@@ -145,7 +147,11 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
   const [subtitleError, setSubtitleError] = useState<string | null>(null);
   const [inIntro, setInIntro] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
-  const intro = introChapter(item);
+  // This video's chapters and audio/subtitle tracks, fetched when it opens
+  // (the library list leaves them out). Until they arrive, the menus are empty.
+  const [trackLists, setTrackLists] = useState<MediaTracks | null>(null);
+  const tracks = trackLists?.media_id === mediaId ? trackLists : null;
+  const intro = introChapter(tracks?.chapters ?? []);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -359,6 +365,14 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mediaId, mode, audio, quality]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    getTracks(mediaId, controller.signal).then(setTrackLists, () => {
+      // Playback works without them; only the chapter and track menus stay empty.
+    });
+    return () => controller.abort();
+  }, [mediaId]);
+
   // Subtitles: fetch the chosen track (WebVTT) and give it to the <track>.
   useEffect(() => {
     setSubtitleError(null);
@@ -515,9 +529,9 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     if (video) video.currentTime = seconds;
   };
 
-  const subtitles = (item.subtitle_tracks ?? []).filter((t) => t.supported);
-  const audioTracks = item.audio_tracks ?? [];
-  const chapters = item.chapters ?? [];
+  const subtitles = (tracks?.subtitle_tracks ?? []).filter((t) => t.supported);
+  const audioTracks = tracks?.audio_tracks ?? [];
+  const chapters = tracks?.chapters ?? [];
 
   return (
     <section
