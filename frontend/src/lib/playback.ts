@@ -9,6 +9,14 @@
 import type Hls from "hls.js";
 import { ApiError, apiUrl, type HlsInfo, type MediaItem, prepareHls, type Quality } from "@/lib/api";
 
+const MIN_RESUME_SECONDS = 5;
+
+export function resumePosition(position: number, duration: number | null): number {
+  if (!Number.isFinite(position) || position < MIN_RESUME_SECONDS) return 0;
+  if (duration && position >= duration - MIN_RESUME_SECONDS) return 0;
+  return position;
+}
+
 type Callbacks = {
   onStatus: (text: string) => void;
   onBusy: (busy: boolean) => void;
@@ -66,13 +74,14 @@ export async function attachHls(
       // player then jumps there anyway). Only for a finished conversion: a
       // running one may not have reached that spot yet, and the player
       // already waits for it (handleDurationChange in Player.tsx).
-      startPosition: startPosition > 0 && !info.converting ? startPosition : -1,
-      // Keep up to 60 s ahead (hls.js default: 30 s), so Starlink's short
-      // dropouts (satellite handovers) don't stall playback. Capped at
-      // 120 MB, and at most 90 s already watched is kept, so phones don't
-      // run out of memory during long films.
-      maxBufferLength: 60,
-      maxMaxBufferLength: 120,
+      startPosition: info.converting ? -1 : startPosition,
+      // hls.js divides the byte budget by the level bitrate, then applies
+      // a duration floor and ceiling. Keep the floor near zero so it doesn't
+      // override the budget, but allow the first fragment to load before the
+      // media playlist's bitrate is known. Buffer at most 60 s ahead.
+      abrMaxWithRealBitrate: true,
+      maxBufferLength: 0.001,
+      maxMaxBufferLength: 60,
       maxBufferSize: 120 * 1000 * 1000,
       backBufferLength: 90,
     });
@@ -172,6 +181,7 @@ export function isAwayFromHome(hostname: string): boolean {
     const home = a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254);
     return !home;
   }
+  if (host.startsWith("fd7a:115c:a1e0:")) return true; // Tailscale IPv6 ULA
   if (host.includes(":")) return !/^(fe80:|fc|fd)/.test(host); // IPv6: link-local and private ranges are home
   if ([".local", ".lan", ".home.arpa", ".internal"].some((ending) => host.endsWith(ending))) return false;
   return host.includes("."); // "razer" = home; "razer.tail1234.ts.net" or a domain = away

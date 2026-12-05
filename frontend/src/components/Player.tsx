@@ -38,7 +38,7 @@ import {
   type Quality,
 } from "@/lib/api";
 import { displayTitle, introChapter, languageName } from "@/lib/library";
-import { attachHls, autoQuality, canPlayDirect, subtitleBlobUrl, tooBigForHere } from "@/lib/playback";
+import { attachHls, autoQuality, canPlayDirect, resumePosition, subtitleBlobUrl, tooBigForHere } from "@/lib/playback";
 import { cn, formatDuration } from "@/lib/utils";
 import { DOCKED_FRAME, DockedBar } from "@/components/DockedBar";
 
@@ -72,8 +72,6 @@ type Choices = { mediaId: number; audio: number; subtitle: string };
 
 // Save at most this often while playing.
 const SAVE_EVERY_MS = 10_000;
-// Don't bother resuming in the first few seconds, or right at the end.
-const MIN_RESUME_SECONDS = 5;
 
 // Plain-English meanings of the browser's video error codes.
 const MEDIA_ERRORS: Record<number, string> = {
@@ -291,7 +289,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
           onError: setError,
           isCancelled: () => cancelled,
         },
-        resumeAt.current,
+        resumePosition(resumeAt.current, item.duration_seconds),
       );
       if (result && !cancelled) {
         hls = result.hls;
@@ -325,7 +323,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
       video.removeAttribute("src");
       video.load();
     };
-  }, [mediaId, mode, audio, quality]);
+  }, [mediaId, mode, audio, quality, item.duration_seconds]);
 
   // Subtitles: fetch the chosen track (WebVTT) and give it to the <track>.
   useEffect(() => {
@@ -403,7 +401,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     const end = reachableEnd(video);
     // Jump now if the place is reachable, or if the length isn't known and
     // nothing is converting (the browser sorts it out, as before).
-    if (target >= MIN_RESUME_SECONDS && (end !== null ? target < end - MIN_RESUME_SECONDS : !hlsConverting.current)) {
+    if (resumePosition(target, end) > 0 && (end !== null || !hlsConverting.current)) {
       resumePending.current = true;
       video.currentTime = target;
       setStatus((s) => `${s} Resumed at ${formatDuration(target)}.`);
@@ -412,8 +410,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     // Your place isn't converted yet: wait for it (checkResume).
     // Not for a place in the file's last few seconds: that's treated like a
     // finished video (start from the beginning), as when nothing converts.
-    const fullLength = item.duration_seconds;
-    if (target >= MIN_RESUME_SECONDS && hlsConverting.current && (!fullLength || target < fullLength - MIN_RESUME_SECONDS)) {
+    if (hlsConverting.current && resumePosition(target, item.duration_seconds) > 0) {
       resumePending.current = true;
       waitingToResume.current = target;
       lastReachable.current = { end: end ?? 0, at: Date.now() };
@@ -446,12 +443,12 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     const video = videoRef.current;
     const target = waitingToResume.current;
     if (!video || target === null) return;
-    const end = reachableEnd(video) ?? 0;
-    if (target < end - MIN_RESUME_SECONDS) {
+    const end = reachableEnd(video);
+    if (end !== null && resumePosition(target, end) > 0) {
       stopWaiting(null);
       video.currentTime = target; // resumePending stays true until "seeked"
       setStatus(`Resumed at ${formatDuration(target)}. The rest is still being converted.`);
-    } else if (end > lastReachable.current.end) {
+    } else if (end !== null && end > lastReachable.current.end) {
       lastReachable.current = { end, at: Date.now() };
     } else if (Date.now() - lastReachable.current.at > 15_000) {
       stopWaiting("Couldn't get to where you left off; playing from the start.");

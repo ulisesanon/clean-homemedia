@@ -635,7 +635,7 @@ def hls_versioned_file(media_id: MediaId, version: str, file_name: str, user: Us
     return _hls_response(streamer.hls_file(media_id, file_name, version), file_name, immutable=True)
 
 
-def _hls_response(path, file_name: str, immutable: bool) -> FileResponse:
+def _hls_response(path, file_name: str, immutable: bool) -> Response:
     # Path safety: `path` is never built from raw user input here. Both callers
     # get it from streamer.hls_file(), which (1) only accepts file names and
     # versions matching strict patterns (no slashes, no ".."), and (2) calls
@@ -658,6 +658,17 @@ def _hls_response(path, file_name: str, immutable: bool) -> FileResponse:
         # at the newest part, as for live TV. EXT-X-START tells them to start
         # at the beginning instead.
         text = path.read_text(errors="replace")
+        # FFmpeg computes this tag from segments written so far. For EVENT
+        # transcodes announce the regular segment duration from the start,
+        # including snapshots that contain only the two shorter segments.
+        # Never lower FFmpeg's value: older cached EVENT remuxes may have
+        # longer segments because they split at the source's keyframes.
+        if "#EXT-X-PLAYLIST-TYPE:EVENT" in text:
+            tag = "#EXT-X-TARGETDURATION:"
+            text = "\n".join(
+                f"{tag}{max(int(line[len(tag) :]), streamer.HLS_SEGMENT_SECONDS)}" if line.startswith(tag) else line
+                for line in text.split("\n")
+            )
         if "#EXT-X-START" not in text:
             text = text.replace("#EXTM3U\n", "#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n", 1)
         return Response(text, media_type="application/vnd.apple.mpegurl", headers=headers)
