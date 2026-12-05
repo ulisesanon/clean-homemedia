@@ -614,11 +614,12 @@ async def handle_websocket(
         # Shielded: this clean-up must finish even if the server is stopping
         # or the connection was cancelled mid-way.
         with anyio.CancelScope(shield=True):
+            # Out of the hub at once (not shown as connected while waiting).
+            hub.leave(code, connection)
             try:
                 async with hub.membership(code):
-                    hub.leave(code, connection)
-                    # Another connection may hold this member now (it was
-                    # dropped from the hub earlier and reused): keep it then.
+                    # A reconnect may have taken this member over meanwhile
+                    # (or after the hub dropped this connection): keep it then.
                     if connection.member_id not in hub.connected_member_ids(code):
                         await run_db(leave_room, connection.member_id)
                 if hub.connection_count(code):
