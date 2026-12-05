@@ -34,4 +34,4 @@ defusedxml>=0.7.1
 # request then fails with "TypeError: get_logger() takes 1 positional
 # argument" (seen on a fresh install, 2026-12-04). Remove the upper limit once
 # FastAPI supports 1.46.
-opentelemetry-api>=1.44.0,<1.46
+opentelemetry-api>=1.45.3,<1.46
