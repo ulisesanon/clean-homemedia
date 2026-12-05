@@ -56,14 +56,20 @@ def test_once_makes_one_checked_backup(fake_tools, tmp_path):
     assert "saved" in result.stdout
 
 
-def test_two_backups_in_the_same_second_keep_both(fake_tools, tmp_path):
-    first = run(fake_tools, tmp_path, "once")
-    second = run(fake_tools, tmp_path, "once")
-    assert first.returncode == 0 and second.returncode == 0
+def test_backups_at_the_same_time_keep_every_file(fake_tools, tmp_path):
+    """Several runs at once (as separate processes, like separate containers):
+    none may overwrite another's file, even when they finish in the same second."""
+    environment = {**os.environ, "PATH": f"{fake_tools}:{os.environ['PATH']}", "BACKUP_DIR": str(tmp_path / "backups")}
+    (tmp_path / "backups").mkdir()
+    runs = [
+        subprocess.Popen(["sh", str(SCRIPT), "once"], env=environment, stdout=subprocess.PIPE, text=True)
+        for _ in range(4)
+    ]
+    outputs = [run.communicate()[0] for run in runs]
+    assert all(run.returncode == 0 for run in runs), outputs
     names = dumps(tmp_path / "backups")
-    if names[0][:-5] == names[1][:-7]:  # same second: the second got a "-2"
-        assert names[1].endswith("-2.dump")
-    assert len(names) == 2
+    assert len(names) == 4
+    assert all(f"saved {tmp_path / 'backups' / name}" in "".join(outputs) for name in names)
     assert not list((tmp_path / "backups").glob(".*.part"))
 
 

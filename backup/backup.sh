@@ -58,6 +58,34 @@ prune() {
   done
 }
 
+# Give a finished temporary file its final name without ever overwriting an
+# existing backup: "ln" creates the new name only if it doesn't exist yet (one
+# atomic step, so two runs finishing in the same second can't both win), and
+# the loser tries "-2", "-3", ... On drives without hard links (exFAT, some
+# network shares) ln fails although the name is free; then a plain rename is
+# used. Prints the name used.
+publish() {
+  tmp=$1
+  dir=$2
+  wanted=$3
+  candidate=$wanted
+  n=1
+  while :; do
+    if ln -- "$tmp" "$dir/$candidate" 2>/dev/null; then
+      rm -f -- "$tmp"
+      echo "$candidate"
+      return 0
+    fi
+    if [ ! -e "$dir/$candidate" ]; then
+      mv -- "$tmp" "$dir/$candidate" || return 1
+      echo "$candidate"
+      return 0
+    fi
+    n=$((n + 1))
+    candidate="${wanted%.dump}-$n.dump"
+  done
+}
+
 backup_once() {
   if ! mkdir -p "$BACKUP_DIR"; then
     log "FAILED: can't create $BACKUP_DIR"
@@ -82,14 +110,9 @@ backup_once() {
     log "FAILED: the new dump can't be read back; it was discarded"
     return 1
   fi
-  # The final name is the time it was made; if two runs finished in the same
-  # second, the second gets a "-2" so neither overwrites the other.
-  name="mediaserver-$(date '+%Y%m%d-%H%M%S').dump"
-  if [ -e "$BACKUP_DIR/$name" ]; then
-    name="${name%.dump}-2.dump"
-  fi
-  # Checked explicitly: in the nightly loop a failure here must not be mistaken for "saved".
-  if [ -e "$BACKUP_DIR/$name" ] || ! mv -- "$tmp" "$BACKUP_DIR/$name"; then
+  # The final name is the time it was made. Checked explicitly: in the
+  # nightly loop a failure here must not be mistaken for "saved".
+  if ! name=$(publish "$tmp" "$BACKUP_DIR" "mediaserver-$(date '+%Y%m%d-%H%M%S').dump"); then
     rm -f -- "$tmp"
     log "FAILED: couldn't move the finished dump into place (is the backup folder full or read-only?)"
     return 1
@@ -100,7 +123,7 @@ backup_once() {
   if [ -n "$BACKUP_COPY_DIR" ]; then
     if [ -f "$BACKUP_COPY_DIR/$MARKER" ]; then
       copy_tmp=$(mktemp "$BACKUP_COPY_DIR/.mediaserver.XXXXXX.part" 2>/dev/null) || copy_tmp=""
-      if [ -n "$copy_tmp" ] && cp -- "$BACKUP_DIR/$name" "$copy_tmp" && mv -- "$copy_tmp" "$BACKUP_COPY_DIR/$name"; then
+      if [ -n "$copy_tmp" ] && cp -- "$BACKUP_DIR/$name" "$copy_tmp" && publish "$copy_tmp" "$BACKUP_COPY_DIR" "$name" >/dev/null; then
         log "second copy saved in $BACKUP_COPY_DIR"
         prune "$BACKUP_COPY_DIR"
       else
