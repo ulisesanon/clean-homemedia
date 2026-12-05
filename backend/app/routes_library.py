@@ -67,17 +67,23 @@ class MediaItemOut(BaseModel):
     position_seconds: float = 0.0
     completed: bool = False
     progress_updated_at: datetime | None = None
+    # How many times this person finished it (watch_history), and when last.
+    # "Watched" means times_finished > 0, even while a rewatch is in progress.
+    times_finished: int = 0
+    last_finished_at: datetime | None = None
     hidden: bool = False
 
 
 def visible_media_query(user, include_hidden: bool = False):
-    """Every video this person may see, with their progress and hidden mark.
+    """Every video this person may see, with their progress, finishes and hidden mark.
 
     Kids' lock: for a kid, only titles with an allowed age rating.
     """
+    finishes = progress.finish_counts(user.id)
     query = (
-        select(MediaItem, WatchProgress, HiddenItem.media_id)
+        select(MediaItem, WatchProgress, HiddenItem.media_id, finishes.c.times_finished, finishes.c.last_finished_at)
         .outerjoin(WatchProgress, and_(WatchProgress.media_id == MediaItem.id, WatchProgress.user_id == user.id))
+        .outerjoin(finishes, finishes.c.media_id == MediaItem.id)
         .outerjoin(HiddenItem, and_(HiddenItem.media_id == MediaItem.id, HiddenItem.user_id == user.id))
         # Videos whose file has gone missing are hidden (kept for a while; see indexer.remove_missing_files).
         .where(MediaItem.missing_since.is_(None))
@@ -93,9 +99,11 @@ def visible_media_query(user, include_hidden: bool = False):
 
 def media_entries(db: Session, query) -> list[dict]:
     results = []
-    for item, watch, hidden in db.execute(query):
+    for item, watch, hidden, times_finished, last_finished_at in db.execute(query):
         entry = MediaItemOut.model_validate(item).model_dump()
         entry["hidden"] = hidden is not None
+        entry["times_finished"] = times_finished or 0
+        entry["last_finished_at"] = last_finished_at
         if watch is not None:
             entry.update(
                 position_seconds=watch.position_seconds,

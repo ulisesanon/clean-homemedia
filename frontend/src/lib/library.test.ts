@@ -8,7 +8,10 @@ import {
   episodeLabel,
   groupShows,
   introChapter,
+  isWatched,
   nextEpisode,
+  DEFAULT_PICK_FILTERS,
+  type PickFilters,
   pickForMe,
   recentlyAdded,
   similarTo,
@@ -55,6 +58,8 @@ function item(fields: Partial<MediaItem> = {}): MediaItem {
     position_seconds: 0,
     completed: false,
     progress_updated_at: null,
+    times_finished: 0,
+    last_finished_at: null,
     hidden: false,
     ...fields,
   };
@@ -189,24 +194,71 @@ describe("recommendations", () => {
   });
 });
 
-describe("pickForMe", () => {
-  const shortFilm = item({ duration_seconds: 30 * 60, genres: ["Comedy"] });
-  const longFilm = item({ duration_seconds: 150 * 60, genres: ["Drama"] });
-  const seen = item({ duration_seconds: 30 * 60, completed: true, genres: ["Comedy"] });
-  const e1 = episode("Show", 1, 1, { completed: true, duration_seconds: 25 * 60 });
-  const e2 = episode("Show", 1, 2, { duration_seconds: 25 * 60, genres: ["Comedy"] });
-  const all = [shortFilm, longFilm, seen, e1, e2];
-
-  it("respects the time available and the genre", () => {
-    expect(pickForMe(all, { kind: "movie", genre: "", unwatchedOnly: true, length: "short" })?.id).toBe(shortFilm.id);
-    expect(pickForMe(all, { kind: "movie", genre: "Drama", unwatchedOnly: false, length: "evening" })).toBeNull();
-    expect(pickForMe(all, { kind: "movie", genre: "Drama", unwatchedOnly: false, length: "any" })?.id).toBe(longFilm.id);
+describe("isWatched", () => {
+  it("counts a title finished before as watched even while it's started again", () => {
+    expect(isWatched(item())).toBe(false);
+    expect(isWatched(item({ completed: true }))).toBe(true);
+    expect(isWatched(item({ times_finished: 1, completed: false, position_seconds: 30 }))).toBe(true);
   });
-  it("plays a show from its next unwatched episode", () => {
-    expect(pickForMe(all, { kind: "show", genre: "", unwatchedOnly: true, length: "any" })?.id).toBe(e2.id);
+});
+
+describe("pickForMe", () => {
+  const shortFilm = item({ duration_seconds: 30 * 60, genres: ["Comedy"], rating: 6.5 });
+  const longFilm = item({ duration_seconds: 150 * 60, genres: ["Drama"], rating: 8.2 });
+  const seen = item({ duration_seconds: 30 * 60, times_finished: 2, genres: ["Comedy"], rating: 7.1 });
+  // A film finished before and started again: still "seen".
+  const rewatching = item({ duration_seconds: 90 * 60, times_finished: 1, position_seconds: 600, genres: ["Horror"] });
+  const e1 = episode("Show", 1, 1, { completed: true, times_finished: 1, duration_seconds: 25 * 60, genres: ["Animation"], rating: 7.5 });
+  const e2 = episode("Show", 1, 2, { duration_seconds: 25 * 60, genres: ["Animation"], rating: 7.5 });
+  const all = [shortFilm, longFilm, seen, rewatching, e1, e2];
+  const pick = (f: Partial<PickFilters>, items = all, avoid?: number) => pickForMe(items, { ...DEFAULT_PICK_FILTERS, ...f }, avoid);
+  // Every possible pick for these filters (the choice is random).
+  const options = (f: Partial<PickFilters>, items = all) => {
+    const ids = new Set<number>();
+    for (let n = 0; n < 200; n++) {
+      const p = pick(f, items);
+      if (p) ids.add(p.id);
+    }
+    return [...ids].sort((a, b) => a - b);
+  };
+
+  it("respects the time available", () => {
+    expect(options({ kind: "movie", length: "short" })).toEqual([shortFilm.id]);
+    expect(options({ kind: "movie", length: "evening", genres: ["Drama"], watched: "any" })).toEqual([]);
+    expect(options({ kind: "movie", length: "any", genres: ["Drama"] })).toEqual([longFilm.id]);
+  });
+  it("matches any of several genres", () => {
+    expect(options({ genres: ["Comedy", "Animation"] })).toEqual([shortFilm.id, e2.id]);
+    expect(options({ genres: ["Comedy", "Drama"], watched: "any", kind: "movie" })).toEqual([shortFilm.id, longFilm.id, seen.id]);
+  });
+  it("keeps to the lowest TMDB score, leaving out titles without one", () => {
+    expect(options({ minRating: 7 })).toEqual([longFilm.id, e2.id]);
+    expect(options({ minRating: 8 })).toEqual([longFilm.id]);
+    expect(options({ minRating: 6, kind: "movie", watched: "watched" })).toEqual([seen.id]); // rewatching has no score
+    expect(options({ minRating: 0, kind: "movie", watched: "watched" })).toEqual([seen.id, rewatching.id]);
+  });
+  it("chooses new, seen before, or either, using the watch history", () => {
+    expect(options({ kind: "movie", watched: "unwatched" })).toEqual([shortFilm.id, longFilm.id]);
+    expect(options({ kind: "movie", watched: "watched" })).toEqual([seen.id, rewatching.id]);
+    expect(options({ kind: "movie", watched: "any" })).toEqual([shortFilm.id, longFilm.id, seen.id, rewatching.id]);
+  });
+  it("plays a show from its next new episode, and counts a show as seen once every episode is", () => {
+    expect(options({ kind: "show" })).toEqual([e2.id]);
+    expect(options({ kind: "show", watched: "watched" })).toEqual([]);
+    const done2 = { ...e2, times_finished: 1, completed: true };
+    expect(options({ kind: "show", watched: "watched" }, [e1, done2])).toEqual([e1.id]); // rewatch from the start
+    expect(options({ kind: "show", watched: "unwatched" }, [e1, done2])).toEqual([]);
+    // A rewatch in progress goes on from where the play head is.
+    const rewatchingE1 = { ...e1, completed: false, position_seconds: 100 };
+    expect(options({ kind: "show", watched: "watched" }, [rewatchingE1, done2])).toEqual([e1.id]);
+    expect(options({ kind: "show", watched: "watched" }, [{ ...e1 }, { ...done2, completed: false }])).toEqual([e2.id]);
+  });
+  it("picks something different next time when it can", () => {
+    for (let n = 0; n < 50; n++) expect(pick({ kind: "movie" }, all, shortFilm.id)?.id).toBe(longFilm.id);
+    expect(pick({ kind: "movie", length: "short" }, all, shortFilm.id)?.id).toBe(shortFilm.id); // the only match
   });
   it("returns null when nothing fits", () => {
-    expect(pickForMe([seen], { kind: "any", genre: "", unwatchedOnly: true, length: "any" })).toBeNull();
+    expect(pick({ watched: "unwatched" }, [seen])).toBeNull();
   });
 });
 

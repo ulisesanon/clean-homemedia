@@ -75,6 +75,9 @@ export type MediaItem = {
   position_seconds: number;
   completed: boolean;
   progress_updated_at: string | null;
+  // How many times you finished it (kept when you start it again), and when last.
+  times_finished: number;
+  last_finished_at: string | null;
   hidden: boolean;
 };
 
@@ -84,6 +87,8 @@ export type Progress = {
   duration_seconds: number | null;
   completed: boolean;
   updated_at: string | null;
+  times_finished: number;
+  last_finished_at: string | null;
 };
 
 export type HlsInfo = {

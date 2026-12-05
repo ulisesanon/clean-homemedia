@@ -9,7 +9,7 @@ import { MediaRow, RowItem } from "@/components/MediaRow";
 import { PosterCard } from "@/components/PosterCard";
 import { SafeImage } from "@/components/SafeImage";
 import { type MediaItem, tmdbImage } from "@/lib/api";
-import { displayTitle, isStarted, showName, similarTo } from "@/lib/library";
+import { displayTitle, isStarted, isWatched, showName, similarTo } from "@/lib/library";
 import { formatDuration } from "@/lib/utils";
 
 type Props = {
@@ -55,7 +55,7 @@ export function DetailPanel({ item, library, busy, onPlay, onWatched, onHidden, 
           <button type="button" data-testid="play-button" onClick={() => onPlay(item)} className={`${button} bg-white text-black`}>
             <Play size={16} /> {isStarted(item) ? `Resume from ${formatDuration(item.position_seconds)}` : "Play"}
           </button>
-          {item.completed ? (
+          {isWatched(item) ? (
             <button type="button" disabled={busy} onClick={() => onWatched(item, false)} className={`${button} bg-white/10 text-white`}>
               <RotateCcw size={16} /> Mark unwatched
             </button>
@@ -97,7 +97,7 @@ export function DetailPanel({ item, library, busy, onPlay, onWatched, onHidden, 
                 <PosterCard
                   title={other.media_type === "episode" ? showName(other) : displayTitle(other)}
                   posterPath={other.poster_path}
-                  watched={other.completed}
+                  watched={isWatched(other)}
                   onClick={() => onOpen(other)}
                 />
               </RowItem>

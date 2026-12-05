@@ -69,6 +69,7 @@ import {
   continueWatching,
   displayTitle,
   groupShows,
+  isWatched,
   nextEpisode,
   recentlyAdded,
   showName,
@@ -239,7 +240,14 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
       (list) =>
         list?.map((i) =>
           i.id === p.media_id
-            ? { ...i, position_seconds: p.position_seconds, completed: p.completed, progress_updated_at: p.updated_at }
+            ? {
+                ...i,
+                position_seconds: p.position_seconds,
+                completed: p.completed,
+                progress_updated_at: p.updated_at,
+                times_finished: p.times_finished,
+                last_finished_at: p.last_finished_at,
+              }
             : i,
         ) ?? list,
     );
@@ -303,7 +311,7 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
         subtitle={i.media_type === "episode" ? displayTitle(i) : (i.year?.toString() ?? undefined)}
         posterPath={i.poster_path}
         progress={progressOf(i)}
-        watched={i.completed}
+        watched={isWatched(i)}
         hidden={i.hidden}
         selected={i.id === playingId}
         onClick={() => open(i)}
@@ -328,7 +336,7 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
           genres: i.genres ?? [],
           posterPath: i.poster_path,
           progress: progressOf(i),
-          watched: i.completed,
+          watched: isWatched(i),
           hidden: i.hidden,
           onOpen: () => open(i),
         })),
@@ -346,7 +354,7 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
         genres: s.genres,
         posterPath: s.poster_path,
         progress: 0,
-        watched: s.episodes.every((e) => e.completed),
+        watched: s.episodes.every(isWatched),
         hidden: s.episodes.every((e) => e.hidden),
         onOpen: () => setShowKey(s.key),
       })),

@@ -5,6 +5,8 @@ Tables:
   these in; the web page reads them through GET /api/media.
 - "watch_progress": where you stopped in each video, so playback can
   resume there. Saved by the player through PUT /api/progress/{id}.
+- "watch_history": one row each time a person finishes a video (so a
+  rewatch doesn't erase that you've seen it). Written by progress.py.
 - "live_channels": the Live TV channels from your M3U playlist.
 - "program_guide": what's on each channel and when, from your XMLTV guide.
   Both are filled in by livetv.py (POST /api/livetv/refresh).
@@ -152,6 +154,24 @@ class WatchProgress(Base):
     #   session_seq:    its save number within that session
     session_number: Mapped[int | None] = mapped_column(BigInteger)
     session_seq: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class WatchHistory(Base):
+    """One row each time one person finishes one video (ADR-001, Slice 3).
+
+    watch_progress only knows "finished right now": restarting a finished film
+    flips it back. This table keeps every finish, so "watched" can mean
+    "finished at least once", and later features can count rewatches.
+    """
+
+    __tablename__ = "watch_history"
+    __table_args__ = (Index("ix_watch_history_user_media", "user_id", "media_id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    # Deleted with the person or the video (CASCADE), like watch_progress.
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    media_id: Mapped[int] = mapped_column(ForeignKey("media_items.id", ondelete="CASCADE"), index=True)
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class LiveChannel(Base):
