@@ -56,6 +56,17 @@ def test_once_makes_one_checked_backup(fake_tools, tmp_path):
     assert "saved" in result.stdout
 
 
+def test_two_backups_in_the_same_second_keep_both(fake_tools, tmp_path):
+    first = run(fake_tools, tmp_path, "once")
+    second = run(fake_tools, tmp_path, "once")
+    assert first.returncode == 0 and second.returncode == 0
+    names = dumps(tmp_path / "backups")
+    if names[0][:-5] == names[1][:-7]:  # same second: the second got a "-2"
+        assert names[1].endswith("-2.dump")
+    assert len(names) == 2
+    assert not list((tmp_path / "backups").glob(".*.part"))
+
+
 def test_only_the_newest_14_are_kept(fake_tools, tmp_path):
     folder = tmp_path / "backups"
     folder.mkdir()
@@ -111,7 +122,8 @@ def test_second_copy_only_onto_a_marked_drive(fake_tools, tmp_path):
     assert result.returncode == 0, result.stdout
     assert "second copy saved" in result.stdout
     assert len(dumps(copy)) == 14
-    assert dumps(copy)[-1] == dumps(tmp_path / "backups")[-1]
+    new_copy = [n for n in dumps(copy) if not n.startswith("mediaserver-202601")]
+    assert len(new_copy) == 1 and new_copy[0] in dumps(tmp_path / "backups")
 
 
 def test_nightly_refuses_a_bad_time_and_needs_a_mode(fake_tools, tmp_path):

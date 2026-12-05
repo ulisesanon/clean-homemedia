@@ -9,8 +9,8 @@
 #
 # Each backup is one file, backups/mediaserver-YYYYMMDD-HHMMSS.dump (pg_dump's
 # compressed "custom" format, restored with pg_restore; see docs/backups.md).
-# A backup is written to a temporary name, checked with pg_restore --list, and
-# only then renamed into place, so a failed dump never replaces a good file.
+# A backup is written to a unique temporary name (mktemp), checked with
+# pg_restore --list, and only then renamed into place, so a failed dump never replaces a good file.
 # The newest BACKUP_KEEP files (default 14) are kept; older ones are deleted.
 # If BACKUP_COPY_DIR is set (a second drive), the new file is copied there too
 # and the same number kept, but only when that folder holds the marker file
@@ -63,10 +63,13 @@ backup_once() {
     log "FAILED: can't create $BACKUP_DIR"
     return 1
   fi
-  name="mediaserver-$(date '+%Y%m%d-%H%M%S').dump"
-  # The temporary name includes this run's process id, so two runs in the
-  # same second (the nightly one and a "once") can't write into each other's file.
-  tmp="$BACKUP_DIR/.$name.$$.part"
+  # The temporary file is created by mktemp (a unique name, made atomically),
+  # so two runs at once (the nightly one and a "once", each in its own
+  # container) can't write into each other's file.
+  if ! tmp=$(mktemp "$BACKUP_DIR/.mediaserver.XXXXXX.part"); then
+    log "FAILED: can't write to $BACKUP_DIR"
+    return 1
+  fi
   log "dumping database '$PGDATABASE' from $PGHOST..."
   if ! pg_dump --format=custom --compress=6 --file="$tmp"; then
     rm -f -- "$tmp"
@@ -79,8 +82,14 @@ backup_once() {
     log "FAILED: the new dump can't be read back; it was discarded"
     return 1
   fi
+  # The final name is the time it was made; if two runs finished in the same
+  # second, the second gets a "-2" so neither overwrites the other.
+  name="mediaserver-$(date '+%Y%m%d-%H%M%S').dump"
+  if [ -e "$BACKUP_DIR/$name" ]; then
+    name="${name%.dump}-2.dump"
+  fi
   # Checked explicitly: in the nightly loop a failure here must not be mistaken for "saved".
-  if ! mv -- "$tmp" "$BACKUP_DIR/$name"; then
+  if [ -e "$BACKUP_DIR/$name" ] || ! mv -- "$tmp" "$BACKUP_DIR/$name"; then
     rm -f -- "$tmp"
     log "FAILED: couldn't move the finished dump into place (is the backup folder full or read-only?)"
     return 1
@@ -90,11 +99,12 @@ backup_once() {
 
   if [ -n "$BACKUP_COPY_DIR" ]; then
     if [ -f "$BACKUP_COPY_DIR/$MARKER" ]; then
-      if cp -- "$BACKUP_DIR/$name" "$BACKUP_COPY_DIR/.$name.$$.part" && mv -- "$BACKUP_COPY_DIR/.$name.$$.part" "$BACKUP_COPY_DIR/$name"; then
+      copy_tmp=$(mktemp "$BACKUP_COPY_DIR/.mediaserver.XXXXXX.part" 2>/dev/null) || copy_tmp=""
+      if [ -n "$copy_tmp" ] && cp -- "$BACKUP_DIR/$name" "$copy_tmp" && mv -- "$copy_tmp" "$BACKUP_COPY_DIR/$name"; then
         log "second copy saved in $BACKUP_COPY_DIR"
         prune "$BACKUP_COPY_DIR"
       else
-        rm -f -- "$BACKUP_COPY_DIR/.$name.$$.part"
+        [ -z "$copy_tmp" ] || rm -f -- "$copy_tmp"
         log "WARNING: couldn't write the second copy to $BACKUP_COPY_DIR (is the drive full or read-only?)"
       fi
     else
