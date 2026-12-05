@@ -26,7 +26,7 @@
 
 import type Hls from "hls.js";
 import { AlertTriangle, Info, ListVideo, Loader2, SkipForward, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   directStreamUrl,
   nextSaveSeq,
@@ -250,6 +250,10 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     };
   }, [mediaId]);
 
+  // A catalog duration update should affect a future HLS load without
+  // restarting a video that is already playing.
+  const hlsStartPosition = useEffectEvent(() => resumePosition(resumeAt.current, item.duration_seconds));
+
   // Load (or reload) the player whenever the video or the mode changes.
   useEffect(() => {
     const video = videoRef.current;
@@ -289,7 +293,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
           onError: setError,
           isCancelled: () => cancelled,
         },
-        resumePosition(resumeAt.current, item.duration_seconds),
+        hlsStartPosition(),
       );
       if (result && !cancelled) {
         hls = result.hls;
@@ -323,7 +327,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
       video.removeAttribute("src");
       video.load();
     };
-  }, [mediaId, mode, audio, quality, item.duration_seconds]);
+  }, [mediaId, mode, audio, quality]);
 
   // Subtitles: fetch the chosen track (WebVTT) and give it to the <track>.
   useEffect(() => {
