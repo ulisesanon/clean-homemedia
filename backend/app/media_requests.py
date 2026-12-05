@@ -224,9 +224,7 @@ def _online_entries(db: Session, results: list[dict]) -> list[dict]:
     # A video whose file is missing doesn't count as "in the library": it can be requested again.
     present = MediaItem.missing_since.is_(None)
     matched = set(
-        db.execute(
-            select(MediaItem.tmdb_id, MediaItem.tmdb_type).where(MediaItem.tmdb_id.in_(ids), present).distinct()
-        ).tuples()
+        db.execute(select(MediaItem.tmdb_id, MediaItem.tmdb_type).where(MediaItem.tmdb_id.in_(ids), present).distinct())
     )
     # Movies not matched to TMDB yet (no details fetched) are compared by title and year.
     titles = {_title(result).lower() for result in results if result["media_type"] == "movie"}
@@ -236,7 +234,7 @@ def _online_entries(db: Session, results: list[dict]) -> list[dict]:
             select(func.lower(MediaItem.title), MediaItem.year).where(
                 MediaItem.tmdb_id.is_(None), present, func.lower(MediaItem.title).in_(titles)
             )
-        ).tuples()
+        )
         for title, year in rows:
             unmatched_movies.setdefault(title, set()).add(year)
     requests = {
