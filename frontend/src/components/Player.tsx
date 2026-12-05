@@ -26,7 +26,7 @@
 
 import type Hls from "hls.js";
 import { AlertTriangle, Info, ListVideo, Loader2, SkipForward, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   directStreamUrl,
   nextSaveSeq,
@@ -104,22 +104,33 @@ function reachableEnd(video: HTMLVideoElement): number | null {
   return ranges.length > 0 ? finiteOrNull(ranges.end(ranges.length - 1)) : null;
 }
 
+function pickAutomaticPlayback(item: MediaItem): { mediaId: number; mode: Mode; quality: Quality } {
+  return {
+    mediaId: item.id,
+    mode: canPlayDirect(item) && !tooBigForHere(item) ? "direct" : "hls",
+    quality: autoQuality(item),
+  };
+}
+
 export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, docked = false, onExpand }: Props) {
   const mediaId = item.id;
   const videoRef = useRef<HTMLVideoElement>(null);
+  // Snapshot the automatic choices for this video. A catalog refresh can
+  // change the bitrate estimate, but only picking another video should reset it.
+  const [automatic, setAutomatic] = useState(() => pickAutomaticPlayback(item));
+  if (automatic.mediaId !== mediaId) setAutomatic(pickAutomaticPlayback(item));
+
   // Direct or HLS. Chosen automatically for each video (canPlayDirect) unless
   // you pick one yourself, or Direct turned out not to work (see fallBackToHls).
   const [modeChoice, setModeChoice] = useState<{ mediaId: number; mode: Mode; auto: boolean } | null>(null);
-  // Away from home, a big file plays as a smaller conversion (see tooBigForHere).
-  const autoMode: Mode = useMemo(() => (canPlayDirect(item) && !tooBigForHere(item) ? "direct" : "hls"), [item]);
   const chosen = modeChoice?.mediaId === mediaId ? modeChoice : null;
-  const mode: Mode = chosen?.mode ?? autoMode;
+  const mode: Mode = chosen?.mode ?? automatic.mode;
   const setMode = (next: Mode) => setModeChoice({ mediaId, mode: next, auto: false });
   const [modeNote, setModeNote] = useState<string | null>(null);
   // The quality you picked (kept for the next videos), or else one chosen per
   // video: smaller away from home when the file is big (autoQuality).
   const [qualityPick, setQuality] = useState<Quality | null>(null);
-  const autoPicked = useMemo(() => autoQuality(item), [item]);
+  const autoPicked = automatic.quality;
   const quality: Quality = qualityPick ?? autoPicked;
   const [choices, setChoices] = useState<Choices>({ mediaId, audio: 0, subtitle: "off" });
   const audio = choices.mediaId === mediaId ? choices.audio : 0;
