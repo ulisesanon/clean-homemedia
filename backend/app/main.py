@@ -44,6 +44,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Annotated, Literal
@@ -660,6 +661,17 @@ def _hls_response(path, file_name: str, immutable: bool) -> FileResponse:
         text = path.read_text(errors="replace")
         if "#EXT-X-START" not in text:
             text = text.replace("#EXTM3U\n", "#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n", 1)
+        # The first segments are 2 s (streamer.HLS_FIRST_SEGMENT_SECONDS), so
+        # FFmpeg's first playlists say TARGETDURATION 2 and later ones 4. HLS
+        # requires it to stay the same (RFC 8216), so report at least 4 from
+        # the start (CodeRabbit review).
+        text = re.sub(
+            r"^#EXT-X-TARGETDURATION:(\d+)$",
+            lambda m: f"#EXT-X-TARGETDURATION:{max(int(m.group(1)), streamer.HLS_SEGMENT_SECONDS)}",
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
         return Response(text, media_type="application/vnd.apple.mpegurl", headers=headers)
     # Safe: `path` was already validated by streamer.hls_file() (see above).
     return FileResponse(path, media_type="video/mp2t", headers=headers)

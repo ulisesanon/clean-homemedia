@@ -26,7 +26,7 @@
 
 import type Hls from "hls.js";
 import { AlertTriangle, Info, ListVideo, Loader2, SkipForward, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   directStreamUrl,
   nextSaveSeq,
@@ -38,7 +38,7 @@ import {
   type Quality,
 } from "@/lib/api";
 import { displayTitle, introChapter, languageName } from "@/lib/library";
-import { attachHls, canPlayDirect, subtitleBlobUrl } from "@/lib/playback";
+import { attachHls, autoQuality, canPlayDirect, subtitleBlobUrl, tooBigForHere } from "@/lib/playback";
 import { cn, formatDuration } from "@/lib/utils";
 import { DOCKED_FRAME, DockedBar } from "@/components/DockedBar";
 
@@ -75,6 +75,15 @@ const SAVE_EVERY_MS = 10_000;
 // Don't bother resuming in the first few seconds, or right at the end.
 const MIN_RESUME_SECONDS = 5;
 
+// Where hls.js should start: the resume spot, or 0 for a spot in the first or
+// last MIN_RESUME_SECONDS (those start from the beginning, as in
+// handleLoadedMetadata).
+function resumableSpot(target: number, duration: number | null): number {
+  if (target < MIN_RESUME_SECONDS) return 0;
+  if (duration && target >= duration - MIN_RESUME_SECONDS) return 0;
+  return target;
+}
+
 // Plain-English meanings of the browser's video error codes.
 const MEDIA_ERRORS: Record<number, string> = {
   1: "Playback was stopped.",
@@ -95,18 +104,34 @@ function reachableEnd(video: HTMLVideoElement): number | null {
   return ranges.length > 0 ? finiteOrNull(ranges.end(ranges.length - 1)) : null;
 }
 
+function pickAutomaticPlayback(item: MediaItem): { mediaId: number; mode: Mode; quality: Quality } {
+  return {
+    mediaId: item.id,
+    mode: canPlayDirect(item) && !tooBigForHere(item) ? "direct" : "hls",
+    quality: autoQuality(item),
+  };
+}
+
 export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, docked = false, onExpand }: Props) {
   const mediaId = item.id;
   const videoRef = useRef<HTMLVideoElement>(null);
+  // Snapshot the automatic choices for this video. A catalog refresh can
+  // change the bitrate estimate, but only picking another video should reset it.
+  const [automatic, setAutomatic] = useState(() => pickAutomaticPlayback(item));
+  if (automatic.mediaId !== mediaId) setAutomatic(pickAutomaticPlayback(item));
+
   // Direct or HLS. Chosen automatically for each video (canPlayDirect) unless
   // you pick one yourself, or Direct turned out not to work (see fallBackToHls).
   const [modeChoice, setModeChoice] = useState<{ mediaId: number; mode: Mode; auto: boolean } | null>(null);
-  const autoMode: Mode = useMemo(() => (canPlayDirect(item) ? "direct" : "hls"), [item]);
   const chosen = modeChoice?.mediaId === mediaId ? modeChoice : null;
-  const mode: Mode = chosen?.mode ?? autoMode;
+  const mode: Mode = chosen?.mode ?? automatic.mode;
   const setMode = (next: Mode) => setModeChoice({ mediaId, mode: next, auto: false });
   const [modeNote, setModeNote] = useState<string | null>(null);
-  const [quality, setQuality] = useState<Quality>("original");
+  // The quality you picked (kept for the next videos), or else one chosen per
+  // video: smaller away from home when the file is big (autoQuality).
+  const [qualityPick, setQuality] = useState<Quality | null>(null);
+  const autoPicked = automatic.quality;
+  const quality: Quality = qualityPick ?? autoPicked;
   const [choices, setChoices] = useState<Choices>({ mediaId, audio: 0, subtitle: "off" });
   const audio = choices.mediaId === mediaId ? choices.audio : 0;
   const subtitle = choices.mediaId === mediaId ? choices.subtitle : "off";
@@ -275,12 +300,22 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
       }
 
       // HLS (see lib/playback.ts): convert if needed, then play.
-      const result = await attachHls(video, mediaId, audio, quality, {
-        onStatus: setStatus,
-        onBusy: setBusy,
-        onError: setError,
-        isCancelled: () => cancelled,
-      });
+      const result = await attachHls(
+        video,
+        mediaId,
+        audio,
+        quality,
+        {
+          onStatus: setStatus,
+          onBusy: setBusy,
+          onError: setError,
+          isCancelled: () => cancelled,
+        },
+        // Same bounds as handleLoadedMetadata: a spot in the first or last
+        // few seconds starts from the beginning (hls.js plays from its
+        // startPosition, not only fetches it; CodeRabbit review).
+        resumableSpot(resumeAt.current, item.duration_seconds),
+      );
       if (result && !cancelled) {
         hls = result.hls;
         hlsConverting.current = result.info.converting;
@@ -313,6 +348,9 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
       video.removeAttribute("src");
       video.load();
     };
+    // item.duration_seconds is only read for the start position; a length
+    // update from a rescan must not reload a video that's playing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mediaId, mode, audio, quality]);
 
   // Subtitles: fetch the chosen track (WebVTT) and give it to the <track>.
@@ -675,6 +713,11 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
                     </option>
                   ))}
                 </select>
+                {qualityPick === null && autoPicked !== "original" && (
+                  <span data-testid="quality-auto-note" className="text-xs text-white/40">
+                    chosen for watching away from home
+                  </span>
+                )}
               </label>
             )}
             {nextItem && onPlayNext && (
