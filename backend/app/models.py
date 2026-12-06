@@ -307,7 +307,7 @@ class WatchPartyMember(Base):
     # Whose member this is. Only they can reuse it or act as it (see
     # watchparty.join_room and own_member). Empty for rows made before this
     # column existed; those are pruned after an hour idle anyway.
-    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     display_name: Mapped[str] = mapped_column(String(50))
     # When this person was last heard from (server clock, UTC). Used to tell
     # who is still around.

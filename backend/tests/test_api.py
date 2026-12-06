@@ -194,6 +194,17 @@ def test_watch_party_members_belong_to_the_person_who_made_them(admin):
         # The host coming back keeps their member.
         assert watchparty.join_room(db, code, "Host", host_member, set(), host_id)["id"] == host_member
 
+    # Deleting the guest's account keeps their member row (ownerless, so nobody
+    # can reuse it): a still-open connection stays in the room's list until it
+    # leaves, instead of acting there unlisted.
+    assert admin.delete(f"/api/users/{guest_id}", headers={"Origin": FRONTEND_ORIGIN}).status_code == 200
+    with SessionLocal() as db:
+        from app.models import WatchPartyMember
+
+        row = db.get(WatchPartyMember, guest["id"])
+        assert row is not None and row.user_id is None
+        assert watchparty.own_member(db, code, guest["id"], guest_id) is None
+
     # Over HTTP the change still works; a foreign member id is just ignored.
     answer = admin.post(
         f"/api/watchparty/rooms/{code}/state",
