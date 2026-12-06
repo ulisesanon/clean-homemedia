@@ -54,8 +54,10 @@ export function LivePlayer({
   const videoRef = useRef<HTMLVideoElement>(null);
   const onSkipRef = useRef(onSkipChannel);
   const nextRef = useRef(nextChannel);
+  const dockedRef = useRef(docked);
   onSkipRef.current = onSkipChannel;
   nextRef.current = nextChannel;
+  dockedRef.current = docked;
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [skipCountdown, setSkipCountdown] = useState<number | null>(null);
@@ -68,34 +70,49 @@ export function LivePlayer({
     if (!video) return;
     let hls: Hls | null = null;
     let cancelled = false; // set when another channel is picked meanwhile
-    let hasSignal = false; // playlist/segments arrived — don't treat slow start as failure
+    let hasPlayed = false; // real frames played — don't auto-skip a working channel
+    let usingHls = false; // native <video> errors are ignored; hls.js owns recovery
     setError(null);
     setSkipCountdown(null);
     setStatus("Tuning in…");
     const url = liveStreamUrl(channelId);
 
+    function stopPlayer() {
+      hls?.destroy();
+      hls = null;
+      if (!video) return;
+      video.removeAttribute("src");
+      video.load();
+    }
+
     function fail(message: string) {
       if (cancelled) return;
-      // Once this channel has real media, leave it alone (manual Next still works).
-      if (hasSignal) {
+      // Once this channel has actually played, leave it alone (manual Next still works).
+      if (hasPlayed) {
         setError(message);
         setStatus(null);
         return;
       }
+      stopPlayer();
       setError(message);
       setStatus(null);
-      if (nextRef.current && onSkipRef.current) setSkipCountdown(ERROR_SKIP_COUNTDOWN);
+      // Don't auto-skip while docked — the Stay/Skip UI is hidden then.
+      if (nextRef.current && onSkipRef.current && !dockedRef.current) setSkipCountdown(ERROR_SKIP_COUNTDOWN);
     }
 
     // Playback failed: show the backend's reason if it has one, else `fallback`.
     async function explain(fallback: string) {
       const problem = await liveStreamProblem(channelId);
-      if (!cancelled) fail(problem ?? fallback);
+      // Re-check after the await: the channel may have started while we asked.
+      if (!cancelled && !hasPlayed) fail(problem ?? fallback);
+      else if (!cancelled && hasPlayed) {
+        // Late "never started" reply — ignore; playback won the race.
+      }
     }
 
     function markLive(note = "Live") {
       if (cancelled) return;
-      hasSignal = true;
+      hasPlayed = true;
       setStatus(note);
       setError(null);
       setSkipCountdown(null);
@@ -110,9 +127,15 @@ export function LivePlayer({
       const { default: HlsLibrary } = await import("hls.js");
       if (cancelled) return;
       if (HlsLibrary.isSupported()) {
+        usingHls = true;
         const backend = apiUrl();
         const player = new HlsLibrary({
           liveDurationInfinity: true,
+          // Live IPTV drops segments often; keep a bigger cushion so short
+          // stalls don't look like the channel died.
+          maxBufferLength: 30,
+          maxMaxBufferLength: 60,
+          liveSyncDurationCount: 3,
           // The playlist and its pieces come from this server (the backend
           // relays them, so provider addresses and logins never reach the
           // page), which needs the sign-in cookie. Anything else gets none.
@@ -121,18 +144,38 @@ export function LivePlayer({
           },
         });
         hls = player;
+        let lastMediaRecovery = 0;
+        let networkRetries = 0;
+        let mediaRetries = 0;
         player.on(HlsLibrary.Events.MANIFEST_PARSED, () => {
-          hasSignal = true;
-          setSkipCountdown(null);
-          setStatus("Tuning in…");
+          if (!cancelled) setStatus("Tuning in…");
         });
         player.on(HlsLibrary.Events.FRAG_BUFFERED, () => {
-          if (!cancelled) hasSignal = true;
+          if (!cancelled) networkRetries = 0;
         });
         player.on(HlsLibrary.Events.ERROR, (_event, data) => {
-          if (!data.fatal) return; // hls.js retries small problems by itself
-          // Fatal after we already had video: show the error, don't auto-skip
-          // a working channel that dropped for a moment.
+          if (!data.fatal || cancelled) return; // hls.js retries small problems by itself
+          // Live feeds hiccup constantly. Recover instead of tearing the
+          // player down (that was stopping channels right after they started).
+          if (data.type === HlsLibrary.ErrorTypes.NETWORK_ERROR && networkRetries < 8) {
+            networkRetries += 1;
+            setStatus("Reconnecting…");
+            window.setTimeout(() => {
+              if (!cancelled && hls === player) player.startLoad();
+            }, 400 * networkRetries);
+            return;
+          }
+          if (
+            data.type === HlsLibrary.ErrorTypes.MEDIA_ERROR &&
+            mediaRetries < 5 &&
+            Date.now() - lastMediaRecovery > 3000
+          ) {
+            mediaRetries += 1;
+            lastMediaRecovery = Date.now();
+            setStatus("Recovering…");
+            player.recoverMediaError();
+            return;
+          }
           player.destroy();
           hls = null; // already cleaned up; the cleanup below must not do it twice
           void explain(`This channel stopped playing (${data.details}). It may have gone offline; try again.`);
@@ -151,8 +194,10 @@ export function LivePlayer({
     });
 
     // The browser's own player failed (continuous streams, or Safari HLS).
+    // While hls.js owns the element, ignore native errors — recovery runs there
+    // (and after destroy, usingHls stays true so we don't mis-report MPEG-TS).
     const handleError = () => {
-      if (cancelled || video.getAttribute("src") === null) return; // emptied during cleanup
+      if (cancelled || usingHls || video.getAttribute("src") === null) return;
       void explain(
         "This channel's video format can't be played in this browser (common for MPEG-TS streams). " +
           "Try a channel with an .m3u8 (HLS) address, or open it in VLC.",
@@ -163,15 +208,14 @@ export function LivePlayer({
     // starting with sound until you've clicked play; then say so instead of
     // showing "Tuning in…" for ever.
     const handleCanPlay = () => {
-      hasSignal = true;
       setSkipCountdown(null);
-      if (!video.paused) {
-        markLive("Live");
-        return;
-      }
+      if (!video.paused) return;
       video.play().catch(() => {
         if (!cancelled) {
-          markLive("Ready: press play ▶ to start (your browser didn't allow it to start by itself).");
+          // Browser needs a tap — not a dead channel; don't auto-skip.
+          hasPlayed = true;
+          setSkipCountdown(null);
+          setStatus("Ready: press play ▶ to start (your browser didn't allow it to start by itself).");
         }
       });
     };
@@ -180,7 +224,7 @@ export function LivePlayer({
     video.addEventListener("canplay", handleCanPlay);
 
     const noSignalTimer = window.setTimeout(() => {
-      if (!cancelled && !hasSignal) {
+      if (!cancelled && !hasPlayed) {
         void explain("This channel never started. Trying the next one…");
       }
     }, NO_SIGNAL_TIMEOUT_MS);

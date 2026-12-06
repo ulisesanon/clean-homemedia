@@ -102,6 +102,16 @@ export default function Page() {
 
   useEffect(() => {
     const started = Date.now();
+    let splashTimer: number | undefined;
+    let cancelled = false;
+    const finishSplash = (immediate = false) => {
+      if (cancelled) return;
+      if (splashTimer !== undefined) window.clearTimeout(splashTimer);
+      const wait = immediate ? 0 : Math.max(0, SPLASH_MS - (Date.now() - started));
+      splashTimer = window.setTimeout(() => {
+        if (!cancelled) setSplashDone(true);
+      }, wait);
+    };
     getAuthStatus()
       .then((status) => {
         setAuth({
@@ -110,16 +120,20 @@ export default function Page() {
           adminSearchUnlocked: status.admin_search_unlocked,
         });
         setAuthError(null);
+        finishSplash(false);
       })
-      .catch((err: unknown) => setAuthError(errorText(err)))
-      .finally(() => {
-        const wait = Math.max(0, SPLASH_MS - (Date.now() - started));
-        window.setTimeout(() => setSplashDone(true), wait);
+      .catch((err: unknown) => {
+        setAuthError(errorText(err));
+        finishSplash(true); // don't make phones sit on the splash after a known failure
       });
     // The backend said "sign in first" (e.g. signed out elsewhere): back to the sign-in screen.
     const onSignedOut = () => setAuth((a) => (a ? { ...a, user: null, adminSearchUnlocked: false } : a));
     window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
-    return () => window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut);
+      if (splashTimer !== undefined) window.clearTimeout(splashTimer);
+    };
   }, []);
 
   // Kids get a brighter, playful sky so the room looks different from adult profiles.

@@ -91,6 +91,9 @@ ALLOWED_LOCAL_DIRS = [
 # Waiting limits for web requests: up to 5 s to connect, and up to 15 s
 # without receiving any data before giving up.
 TIMEOUTS = httpx.Timeout(connect=5.0, read=15.0, write=10.0, pool=5.0)
+# Live video relays: providers often pause briefly between segments or during
+# ads. A 15 s read gap was ending streams that were still on air.
+STREAM_TIMEOUTS = httpx.Timeout(connect=5.0, read=60.0, write=10.0, pool=5.0)
 
 # The read limit above is per piece of data, so a server sending a trickle
 # could otherwise keep a download going for ever. These cap the whole thing.
@@ -1178,7 +1181,8 @@ async def open_stream(
 
     Done safely:
       - Only http/https addresses from your own playlist are fetched.
-      - Explicit time limits: 5 s to connect, 15 s without data. An
+      - Explicit time limits: 5 s to connect, 60 s without data on the live
+        stream (short provider pauses used to cut channels off). An
         unreachable channel gives 502, a silent one 504, never a hang.
       - The connection to the provider is always closed: when the viewer
         stops watching, when the provider stops sending, or on any error.
@@ -1187,7 +1191,7 @@ async def open_stream(
         raise LiveTvError(502, "This channel's stream address isn't http/https, which the relay doesn't support.")
 
     # Redirects are followed by _send_relayed, which checks each hop.
-    client = httpx.AsyncClient(timeout=TIMEOUTS, follow_redirects=False)
+    client = httpx.AsyncClient(timeout=STREAM_TIMEOUTS, follow_redirects=False)
     # "identity" = please don't compress: continuous streams are passed on
     # byte for byte, and compressed bytes would reach the player unreadable.
     headers = {"Accept-Encoding": "identity"}

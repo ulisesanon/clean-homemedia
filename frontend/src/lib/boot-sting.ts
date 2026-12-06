@@ -95,13 +95,16 @@ export function playFlukerBootSting(): () => void {
 
   void run();
 
-  // If the browser blocked autoplay, try again on the first tap/key.
+  // If the browser blocked autoplay, resume on tap/key. Don't use { once: true }:
+  // a tap before AudioContext exists would burn the only chance.
   const unlock = () => {
     if (stopped || !ctx) return;
     void ctx.resume();
+    window.removeEventListener("pointerdown", unlock);
+    window.removeEventListener("keydown", unlock);
   };
-  window.addEventListener("pointerdown", unlock, { once: true });
-  window.addEventListener("keydown", unlock, { once: true });
+  window.addEventListener("pointerdown", unlock);
+  window.addEventListener("keydown", unlock);
 
   return () => {
     window.removeEventListener("pointerdown", unlock);
