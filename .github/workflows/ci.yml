@@ -89,6 +89,70 @@ jobs:
       - name: Production build
         run: npm run build
 
+  e2e:
+    name: Browser tests (Playwright)
+    # A real Chromium plays the test videos against the real backend and
+    # database: the player's progress saving and Watch Party syncing
+    # (frontend/e2e, docs/checks.md).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: mediauser
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: mediaserver_e2e
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U mediauser -d mediaserver_e2e"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install FFmpeg (makes the test videos, used by the backend)
+        run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
+
+      - name: Install backend dependencies
+        run: pip install -r ../backend/requirements.txt
+
+      - name: Install frontend dependencies and Chromium
+        run: npm ci && npx playwright install --with-deps chromium
+
+      - name: Browser tests
+        env:
+          E2E_DATABASE_URL: postgresql+psycopg://mediauser@localhost:5432/mediaserver_e2e
+          PGPASSWORD: test
+        run: npm run e2e
+
+      # On failure: the report (with a step-by-step trace of each failed
+      # test) and the backend's log, under "Artifacts" on the run's page.
+      - name: Keep the report and backend log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-test-report
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
+            frontend/e2e/.run/backend.log
+          retention-days: 7
+
   scripts:
     name: Shell scripts and Compose files
     runs-on: ubuntu-24.04
@@ -98,7 +162,7 @@ jobs:
       - name: Shell scripts parse
         run: |
           shopt -s nullglob
-          for f in scripts/*.sh backup/*.sh; do bash -n "$f"; done
+          for f in scripts/*.sh backup/*.sh frontend/e2e/*.sh; do bash -n "$f"; done
       - name: Compose files are valid
         run: |
           docker compose -f docker-compose.yml config -q
