@@ -32,8 +32,10 @@ import pytest
 _TMP = tempfile.mkdtemp(prefix="media-server-tests-")
 os.environ.setdefault("TEST_DATABASE_URL", "postgresql+psycopg://mediauser@localhost:5432/mediaserver_test")
 os.environ["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"]
-os.environ.setdefault("MEDIA_DIR", os.path.join(_TMP, "media"))
-os.environ.setdefault("TRANSCODE_CACHE_DIR", os.path.join(_TMP, "cache"))
+# Always temporary folders, even if the real ones are set in the environment:
+# the tests write videos into the media folder and empty parts of the cache.
+os.environ["MEDIA_DIR"] = os.path.join(_TMP, "media")
+os.environ["TRANSCODE_CACHE_DIR"] = os.path.join(_TMP, "cache")
 os.environ.pop("LIVE_TV_M3U_URL", None)
 os.environ.pop("TMDB_API_KEY", None)
 os.makedirs(os.environ["MEDIA_DIR"], exist_ok=True)
