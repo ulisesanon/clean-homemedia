@@ -617,12 +617,15 @@ async def handle_websocket(
             # Out of the hub at once (not shown as connected while waiting).
             hub.leave(code, connection)
             try:
+                removed = False
                 async with hub.membership(code):
                     # A reconnect may have taken this member over meanwhile
-                    # (or after the hub dropped this connection): keep it then.
+                    # (or after the hub dropped this connection): keep it then,
+                    # and don't tell the others they left.
                     if connection.member_id not in hub.connected_member_ids(code):
                         await run_db(leave_room, connection.member_id)
-                if hub.connection_count(code):
+                        removed = True
+                if removed and hub.connection_count(code):
                     state = await run_db(get_room_state, code, hub.connected_member_ids(code))
                     await hub.broadcast(code, {"type": "member_left", "member": member, "room": state})
             except WatchPartyError:
