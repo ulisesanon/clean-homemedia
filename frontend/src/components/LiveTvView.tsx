@@ -1,9 +1,9 @@
 "use client";
 
 // The Live TV section: a guide with a preview window (see TvGuide). Picking
-// a program shows it in the preview; "Play channel" plays it in the
-// LivePlayer above. The page checks for channels and guide data while this tab is open.
-// Until channels exist, a sample guide shows what it will look like.
+// a channel or program starts the live feed in the LivePlayer above. The page
+// checks for channels and guide data while this tab is open. Until channels
+// exist, a sample guide shows what it will look like.
 
 import { LivePlaylistPanel } from "@/components/LivePlaylistPanel";
 import { TvGuide } from "@/components/TvGuide";
