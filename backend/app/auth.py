@@ -37,10 +37,15 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
 
-from app.models import User, UserSession, WatchProgress
+from app.models import KnownDevice, User, UserSession, WatchProgress
 
 SESSION_COOKIE = "hm_session"
 SESSION_LIFETIME = timedelta(days=30)
+# A browser that signed in once stays "known" to that account this long
+# (renewed at each sign-in). See login().
+DEVICE_COOKIE = "hm_devices"
+DEVICE_LIFETIME = timedelta(days=365)
+MAX_DEVICE_TOKENS = 10  # accounts remembered per browser (a shared TV has several)
 
 USERNAME_PATTERN = re.compile(r"^[a-z0-9._-]{2,50}$")
 PASSWORD_MIN_LENGTH = 8
@@ -69,12 +74,18 @@ class _HashSlot:
         _hash_slots.release()
 
 
-# Login throttling: at most this many failures per (account, address) per
-# window. There is deliberately no limit for a whole address: everyone at home
-# usually shares one address (the router), so one device's wrong guesses would
-# lock the whole household out. Trying made-up names gains nothing (they can't
-# sign in), and password checks are slow and limited to two at a time
-# (_HashSlot), so guessing stays slow either way.
+# Login throttling: at most this many wrong passwords per window, counted
+# per account, not per network address. Behind Docker and Tailscale every
+# visitor arrives from the same address (the container gateway), so counting
+# by address either locked the whole household out of an account or, if the
+# address came from a forwarded header, could be faked to guess forever.
+#
+# So that someone guessing can't lock the owner out, browsers that have
+# signed in to the account before ("known devices", OWASP's device-cookie
+# defence) are counted separately: each gets its own limit and ignores the
+# account-wide one. A stranger's guesses only lock out other strangers.
+# Password checks are slow and limited to two at a time (_HashSlot), so
+# guessing stays slow either way.
 MAX_FAILED_LOGINS = 10
 FAILED_LOGIN_WINDOW_SECONDS = 15 * 60
 
@@ -287,8 +298,22 @@ def list_users(db: Session) -> list[dict]:
     return [_snapshot(u).as_dict() for u in db.scalars(select(User).order_by(User.id))]
 
 
+def _locked_user(db: Session, user_id: int) -> User | None:
+    """The account's row, locked until commit and freshly read (not a cached
+    copy), so password changes and resets for one account take turns.
+
+    FOR NO KEY UPDATE (key_share): it still makes changes take turns, but
+    doesn't block the key check of a sign-in being saved for this account
+    at the same moment, which could otherwise deadlock (CodeRabbit)."""
+    return db.scalar(
+        select(User).where(User.id == user_id).with_for_update(key_share=True).execution_options(populate_existing=True)
+    )
+
+
 def update_user(db: Session, actor: CurrentUser, user_id: int, changes: dict) -> CurrentUser:
-    user = db.get(User, user_id)
+    # A password reset locks the row: it then waits for (and cleans up after)
+    # someone changing their own password at the same moment (CodeRabbit).
+    user = _locked_user(db, user_id) if changes.get("password") else db.get(User, user_id)
     if user is None:
         raise AuthError(404, "No such account.")
     if "display_name" in changes and changes["display_name"] is not None:
@@ -296,8 +321,10 @@ def update_user(db: Session, actor: CurrentUser, user_id: int, changes: dict) ->
     if changes.get("password"):
         check_new_password(changes["password"])
         user.password_hash = hash_password(changes["password"])
-        # A new password signs that person out everywhere else.
+        # A new password signs that person out everywhere else, and no
+        # browser counts as a known device any more (see login()).
         db.execute(delete(UserSession).where(UserSession.user_id == user.id))
+        db.execute(delete(KnownDevice).where(KnownDevice.user_id == user.id))
     if "is_kid" in changes and changes["is_kid"] is not None:
         user.is_kid = changes["is_kid"]
     if "max_rating_level" in changes and changes["max_rating_level"] is not None:
@@ -313,6 +340,71 @@ def update_user(db: Session, actor: CurrentUser, user_id: int, changes: dict) ->
     _keep_an_admin(db)
     db.commit()
     return _snapshot(user)
+
+
+def change_own_password(
+    db: Session, user: CurrentUser, current_password: str, new_password: str, display_name: str | None = None
+) -> tuple[CurrentUser, str, str]:
+    """Change your own password; needs the current one, so a browser someone
+    left signed in can't be used to take the account over. Kids can't (an
+    adult manages their password). Every other browser is signed out; this
+    one gets a fresh sign-in and known-device token: (person, session token,
+    device token). Everything is saved in one go, under a lock on the
+    account's row, so a reset or second change at the same moment can't leave
+    a sign-in that should have ended."""
+    if user.is_kid:
+        raise AuthError(403, "Ask an adult to change your password.")
+    check_new_password(new_password)
+    key = ("current password", str(user.id))
+    with _failures_lock:
+        if len(_recent_failures(key)) >= MAX_FAILED_LOGINS:
+            raise AuthError(429, "Too many wrong passwords. Wait 15 minutes and try again.")
+    row = _locked_user(db, user.id)
+    if row is None:
+        raise AuthError(404, "No such account.")
+    if row.is_kid:  # made a kid since this request started
+        db.rollback()
+        raise AuthError(403, "Ask an adult to change your password.")
+    # Checked against the password as it is now, after any change that got here first.
+    if not verify_password(current_password[:PASSWORD_MAX_LENGTH], row.password_hash):
+        db.rollback()  # release the lock
+        with _failures_lock:
+            _failures[key] = [*_recent_failures(key), time.monotonic()]
+        raise AuthError(403, "Your current password isn't right.")
+    with _failures_lock:
+        _failures.pop(key, None)
+    row.password_hash = hash_password(new_password)
+    if display_name is not None:
+        row.display_name = _clean_display_name(display_name, row.username)
+    db.execute(delete(UserSession).where(UserSession.user_id == row.id))
+    db.execute(delete(KnownDevice).where(KnownDevice.user_id == row.id))
+    token, device_token = _start_session(db, row.id, None)
+    db.commit()
+    assert device_token is not None  # always new: the password change forgot every device
+    return _snapshot(row), token, device_token
+
+
+def start_session(db: Session, user_id: int) -> tuple[str, str | None]:
+    """Sign in a person who just proved who they are some other way (the
+    first-start setup code): no wrong-password count applies."""
+    token, device_token = _start_session(db, user_id, None)
+    db.commit()
+    return token, device_token
+
+
+def valid_device_tokens(db: Session, tokens: list[str]) -> list[str]:
+    """The tokens (in their order) that are still a known device of some account."""
+    hashes = {_token_hash(t): t for t in tokens if 0 < len(t) <= 100}
+    if not hashes:
+        return []
+    live = set(
+        db.scalars(
+            select(KnownDevice.token_hash).where(
+                KnownDevice.token_hash.in_(list(hashes)), KnownDevice.expires_at > datetime.now(UTC)
+            )
+        )
+    )
+    return [t for h, t in hashes.items() if h in live]
 
 
 def delete_user(db: Session, actor: CurrentUser, user_id: int) -> None:
@@ -363,14 +455,38 @@ def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def login(db: Session, username: str, password: str, address: str) -> tuple[str, CurrentUser]:
-    """Check a password; on success return a new session token (for the cookie)."""
+def _known_device(db: Session, user: User | None, device_tokens: list[str]) -> KnownDevice | None:
+    """The browser's known-device entry for this account, if it has a valid one."""
+    if user is None or not device_tokens:
+        return None
+    hashes = [_token_hash(t) for t in device_tokens if 0 < len(t) <= 100]
+    return db.scalar(
+        select(KnownDevice).where(
+            KnownDevice.user_id == user.id,
+            KnownDevice.token_hash.in_(hashes),
+            KnownDevice.expires_at > datetime.now(UTC),
+        )
+    )
+
+
+def login(
+    db: Session, username: str, password: str, device_tokens: list[str] | None = None
+) -> tuple[str, CurrentUser, str | None]:
+    """Check a password; on success return a new session token (for the cookie),
+    the person, and a new known-device token for this browser (None if it
+    already had one; it's renewed instead)."""
     name = username.strip().lower()[:50]
-    key = (name, address)
+    user = db.scalar(select(User).where(User.username == name))
+    device = _known_device(db, user, device_tokens or [])
+    # A known device has its own count; everyone else shares the account's.
+    key = ("device", str(device.id)) if device else ("account", name)
     with _failures_lock:
         if len(_recent_failures(key)) >= MAX_FAILED_LOGINS:
-            raise AuthError(429, "Too many wrong passwords. Wait 15 minutes and try again.")
-    user = db.scalar(select(User).where(User.username == name))
+            raise AuthError(
+                429,
+                "Too many wrong passwords for this account. Wait 15 minutes, or sign in "
+                "on a device that has signed in to it before.",
+            )
     # Always run one password check, even for unknown names (see _DUMMY_HASH).
     valid = verify_password(password[:PASSWORD_MAX_LENGTH], user.password_hash if user else _DUMMY_HASH)
     if user is None or not valid:
@@ -379,15 +495,48 @@ def login(db: Session, username: str, password: str, address: str) -> tuple[str,
         raise AuthError(401, "Wrong username or password.")
     with _failures_lock:
         _failures.pop(key, None)
+    # The password may have been changed while it was being checked. Read it
+    # again under a shared lock (which waits for a change being saved): if it
+    # differs, this sign-in used the old password and must not leave a
+    # session or known device behind (CodeRabbit).
+    current_hash = db.scalar(
+        select(User.password_hash)
+        .where(User.id == user.id)
+        .with_for_update(read=True)
+        .execution_options(populate_existing=True)
+    )
+    if current_hash != user.password_hash:
+        db.rollback()
+        raise AuthError(401, "Wrong username or password.")
+    token, new_device_token = _start_session(db, user.id, device)
+    db.commit()
+    return token, _snapshot(user), new_device_token
+
+
+def _start_session(db: Session, user_id: int, device: KnownDevice | None) -> tuple[str, str | None]:
+    """Add a sign-in (and a known-device entry, unless renewing `device`); the caller commits."""
     token = secrets.token_urlsafe(32)
     now = datetime.now(UTC)
     db.add(
-        UserSession(token_hash=_token_hash(token), user_id=user.id, created_at=now, expires_at=now + SESSION_LIFETIME)
+        UserSession(token_hash=_token_hash(token), user_id=user_id, created_at=now, expires_at=now + SESSION_LIFETIME)
     )
-    # Tidy up: sign-ins that have expired.
+    new_device_token = None
+    if device:
+        device.expires_at = now + DEVICE_LIFETIME
+    else:
+        new_device_token = secrets.token_urlsafe(32)
+        db.add(
+            KnownDevice(
+                token_hash=_token_hash(new_device_token),
+                user_id=user_id,
+                created_at=now,
+                expires_at=now + DEVICE_LIFETIME,
+            )
+        )
+    # Tidy up: sign-ins and known devices that have expired.
     db.execute(delete(UserSession).where(UserSession.expires_at < now))
-    db.commit()
-    return token, _snapshot(user)
+    db.execute(delete(KnownDevice).where(KnownDevice.expires_at < now))
+    return token, new_device_token
 
 
 def user_for_token(db: Session, token: str | None) -> CurrentUser | None:
