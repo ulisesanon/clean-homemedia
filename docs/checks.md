@@ -94,8 +94,3 @@ guards against back into the code and watching it fail.
   Subtitles, audio/quality choices, Live TV, sign-in screens and the kids'
   lock are still tested by hand in the browser (the backend's side of each
   is covered by pytest).
-- The Watch Party member list isn't checked: in development mode React
-  connects twice, and if the first connection's clean-up runs after the
-  second one has taken over the same member, the backend deletes that member
-  and the host disappears from everyone's list (seen in about 1 run in 10;
-  syncing is unaffected). A backend fix is a separate task.

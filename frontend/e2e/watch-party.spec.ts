@@ -43,11 +43,11 @@ test("one viewer's play, jump and pause are followed, never echoed", async ({ pa
 
   const hostVideo = host.getByTestId("party-player");
   const guestVideo = guest.getByTestId("party-player");
-  // (The member list isn't checked here: in development mode React connects
-  // twice, and the backend can then drop the host's member row; see
-  // docs/checks.md. Syncing doesn't depend on it.)
   for (const page of [host, guest]) {
     await expect(page.getByTestId("party-room")).toContainText("connected");
+    // Both viewers are listed. In development mode React connects twice, and
+    // the old connection's clean-up used to delete the host's member row.
+    await expect(page.getByTestId("party-members").locator("li")).toHaveCount(2);
   }
   // Both videos are ready (the room's first state is applied once they can play).
   for (const video of [hostVideo, guestVideo]) {
