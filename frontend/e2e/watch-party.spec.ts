@@ -64,12 +64,25 @@ test("one viewer's play, jump and pause are followed, never echoed", async ({ pa
   await expect.poll(() => isPaused(guestVideo)).toBe(false);
 
   // 2. The host jumps to 30 s: the guest follows, and sends nothing.
+  //    Listen for the guest's "seeked" first, so the check below runs only
+  //    after the page has handled (and swallowed) it.
+  await guestVideo.evaluate((v: HTMLVideoElement) => {
+    (v as HTMLVideoElement & { seekedDone?: Promise<void> }).seekedDone = new Promise((resolve) =>
+      v.addEventListener("seeked", () => setTimeout(resolve, 0), { once: true }),
+    );
+  });
   await seekTo(hostVideo, 30);
   await expect.poll(() => currentTime(guestVideo)).toBeGreaterThanOrEqual(29);
+  await guestVideo.evaluate(
+    (v: HTMLVideoElement) =>
+      Promise.race([
+        (v as HTMLVideoElement & { seekedDone?: Promise<void> }).seekedDone,
+        new Promise((_, reject) => setTimeout(() => reject(new Error("guest never finished seeking")), 10_000)),
+      ]),
+  );
 
   // 3. The guest pauses (their own action, so it is sent): the host pauses,
   //    and the host sends nothing back.
-  await host.waitForTimeout(500); // the guest's swallowed events have fired by now
   await pause(guestVideo);
   await expect.poll(() => isPaused(hostVideo)).toBe(true);
   await host.waitForTimeout(1_000); // room for a wrong echo to show up

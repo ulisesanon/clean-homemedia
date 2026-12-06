@@ -60,7 +60,8 @@ and a PostgreSQL with an empty database whose name ends in `_e2e`: every run
 **wipes it**, and any other name is refused). Playwright starts the backend
 and the page by itself, makes two 60-second test videos with FFmpeg, creates
 a test account with the setup code from the backend's log, and stops
-everything at the end. It takes about half a minute:
+everything at the end. It takes about half a minute. From the repository
+folder (not `backend`):
 
 ```bash
 docker compose exec db createdb -U mediauser mediaserver_e2e   # once
