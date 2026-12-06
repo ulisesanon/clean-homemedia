@@ -63,7 +63,7 @@ def save_progress(client, media_id: int, seconds: float) -> None:
 
 
 def listed_ids(client) -> set[int]:
-    return {entry["id"] for entry in client.get("/api/media").json()}
+    return {entry["id"] for entry in client.get("/api/media?version=2").json()}
 
 
 def test_a_missing_file_is_hidden_kept_and_comes_back(admin):

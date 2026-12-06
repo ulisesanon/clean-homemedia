@@ -126,6 +126,7 @@ def media_entries(db: Session, query) -> list[MediaItemOut]:
 def list_media(
     user: User,
     include_hidden: Annotated[bool, Query(description="Also list videos you've hidden")] = False,
+    version: Annotated[str | None, Query(description="Catalog response version (currently 2)")] = None,
     db: Session = Depends(get_db),
 ) -> list[MediaItemOut]:
     """Everything in the library this person may see, with their progress.
@@ -133,6 +134,9 @@ def list_media(
     Sorted A to Z by title (capital and small letters together). Hidden
     videos are left out unless include_hidden=true.
     """
+    # Older tabs expect fields that this catalog no longer sends.
+    if version != "2":
+        raise HTTPException(status_code=409, detail="The library API has changed. Reload this page to continue.")
     return media_entries(db, visible_media_query(user, include_hidden))
 
 

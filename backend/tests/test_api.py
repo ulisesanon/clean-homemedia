@@ -18,7 +18,7 @@ def test_health_needs_no_sign_in(client):
 
 
 def test_everything_else_needs_sign_in(client):
-    assert client.get("/api/media").status_code == 401
+    assert client.get("/api/media?version=2").status_code == 401
     assert client.get("/api/progress/1").status_code == 401
     assert client.get("/api/stream/1/direct").status_code == 401
     assert client.get("/api/auth/status").json() == {"user": None, "needs_setup": True}
@@ -70,9 +70,16 @@ def test_changes_from_another_website_are_refused(admin):
     assert answer.status_code == 403
 
 
+@pytest.mark.parametrize("query", ["", "?include_hidden=true", "?version=1"])
+def test_library_requires_current_catalog_version(admin, query):
+    answer = admin.get(f"/api/media{query}")
+    assert answer.status_code == 409
+    assert answer.json() == {"detail": "The library API has changed. Reload this page to continue."}
+
+
 def test_library_lists_videos_with_progress(admin):
     media_id = add_video("Film A")
-    items = admin.get("/api/media").json()
+    items = admin.get("/api/media?version=2").json()
     assert [item["title"] for item in items] == ["Film A"]
     assert items[0]["id"] == media_id
     assert items[0]["position_seconds"] == 0
@@ -148,7 +155,7 @@ def test_kids_only_see_titles_rated_for_them(admin):
     )
     assert answer.status_code == 200, answer.text
 
-    titles = {item["title"] for item in admin.get("/api/media").json()}
+    titles = {item["title"] for item in admin.get("/api/media?version=2").json()}
     assert titles == {"Cartoon"}
     assert admin.get(f"/api/progress/{for_kids}").status_code == 200
     assert admin.get(f"/api/progress/{for_teens}").status_code == 404
@@ -264,7 +271,7 @@ def test_track_lists_come_per_video_not_in_the_library_list(admin):
     chapters = [{"title": "Intro", "start": 0.0, "end": 30.0}]
     audio = [{"index": 0, "language": "eng", "codec": "aac", "channels": 2, "title": None}]
     media_id = add_video("Tracked", chapters=chapters, audio_tracks=audio, subtitle_tracks=None)
-    listed = admin.get("/api/media").json()[0]
+    listed = admin.get("/api/media?version=2").json()[0]
     assert not {"chapters", "audio_tracks", "subtitle_tracks"} & listed.keys()
     tracks = admin.get(f"/api/media/{media_id}/tracks").json()
     assert tracks == {"media_id": media_id, "chapters": chapters, "audio_tracks": audio, "subtitle_tracks": []}

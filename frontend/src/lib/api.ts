@@ -156,8 +156,9 @@ export class ApiError extends Error {
 }
 
 export const getHealth = () => call<Health>("/health");
+// Match the catalog version in backend/app/routes_library.py.
 export const getMedia = (includeHidden = false) =>
-  call<MediaItem[]>(`/api/media${includeHidden ? "?include_hidden=true" : ""}`);
+  call<MediaItem[]>(`/api/media?version=2${includeHidden ? "&include_hidden=true" : ""}`);
 // Chapters and track lists come per video (the library list leaves them out).
 export type MediaTracks = {
   media_id: number;
