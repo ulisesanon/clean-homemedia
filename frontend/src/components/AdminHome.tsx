@@ -293,7 +293,7 @@ export function AdminHome({
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div>
             <p className="text-xs uppercase tracking-[0.2em] text-white/45">Administrator</p>
-            <h1 className="text-lg font-semibold tracking-tight">Home Media</h1>
+            <h1 className="font-[family-name:var(--font-display)] text-lg font-semibold tracking-tight">Fluker</h1>
           </div>
           <nav className="flex flex-wrap gap-1" aria-label="Admin sections">
             {TABS.map(({ id, label, Icon }) => {

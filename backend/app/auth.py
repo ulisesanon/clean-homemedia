@@ -291,7 +291,8 @@ def create_user(
     max_rating_level: int,
     username: str | None = None,
 ) -> CurrentUser:
-    password_hash, uses_pin = _pin_or_open(pin)
+    # Kids' profiles are always open (tap to enter) — no PIN.
+    password_hash, uses_pin = _pin_or_open(None if is_kid else pin)
     shown = _clean_display_name(display_name, "Profile")
     name = normalize_username(username) if username else username_from_display(db, shown)
     if db.scalar(select(User.id).where(User.username == name)) is not None:
@@ -328,7 +329,8 @@ def public_profiles(db: Session) -> list[dict]:
             "is_kid": u.is_kid,
             "is_admin": u.is_admin,
             "avatar_color": avatar_color(u.id),
-            "uses_pin": bool(u.uses_pin),
+            # Kids never ask for a PIN on Who's watching.
+            "uses_pin": bool(u.uses_pin) and not u.is_kid,
         }
         for u in db.scalars(select(User).order_by(User.id))
     ]
@@ -362,6 +364,8 @@ def update_user(db: Session, actor: CurrentUser, user_id: int, changes: dict) ->
         db.execute(delete(UserSession).where(UserSession.user_id == user.id))
     pin = changes.get("pin") or changes.get("password")
     if pin:
+        if user.is_kid or changes.get("is_kid"):
+            raise AuthError(409, "Kids' profiles don't use a PIN.")
         cleaned = check_new_pin(pin)
         user.password_hash = hash_password(cleaned)
         user.uses_pin = True
@@ -379,6 +383,10 @@ def update_user(db: Session, actor: CurrentUser, user_id: int, changes: dict) ->
         )
     if user.is_kid:
         user.is_admin = False
+        # Kids stay open — drop any PIN that was set earlier as an adult.
+        if user.uses_pin:
+            user.password_hash, user.uses_pin = _pin_or_open(None)
+            db.execute(delete(UserSession).where(UserSession.user_id == user.id))
     else:
         user.max_rating_level = 4
     _ensure_single_admin(db, prefer_id=actor.id)
@@ -495,7 +503,8 @@ def login(
         with _failures_lock:
             _failures[key] = [*_recent_failures(key), time.monotonic()]
         raise AuthError(401, "Wrong PIN.")
-    if not user.uses_pin:
+    if user.is_kid or not user.uses_pin:
+        # Kids' profiles are always open; adult open profiles unlock on tap.
         valid = True
         wrong_message = "Wrong PIN."
     else:

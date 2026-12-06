@@ -159,6 +159,14 @@ export function DaySky() {
         ))}
       </div>
 
+      <div className="day-sky__play" aria-hidden="true">
+        <span className="day-sky__bubble day-sky__bubble--1" />
+        <span className="day-sky__bubble day-sky__bubble--2" />
+        <span className="day-sky__bubble day-sky__bubble--3" />
+        <span className="day-sky__bubble day-sky__bubble--4" />
+        <span className="day-sky__hill" />
+      </div>
+
       <div className="day-sky__sheen" />
       <div className="day-sky__veil" />
       <div className="day-sky__grain" />

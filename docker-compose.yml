@@ -1,6 +1,6 @@
 services:
   db:
-    image: postgres:19-alpine
+    image: postgres:17-alpine
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-mediaserver}
       POSTGRES_USER: ${POSTGRES_USER:-mediauser}
@@ -150,7 +150,7 @@ services:
   # BACKUP_HOST_PATH) and the newest 14 are kept. To make one right now:
   #   docker compose run --rm backup once
   backup:
-    image: postgres:19-alpine
+    image: postgres:17-alpine
     # The script is the entrypoint, so "docker compose run --rm backup once"
     # replaces only the word "nightly".
     entrypoint: ["sh", "/backup.sh"]

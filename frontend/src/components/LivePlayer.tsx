@@ -13,9 +13,12 @@
 // answer in time", ...) and shows that. The backend remembers the last
 // failure, so asking doesn't connect to the channel a second time (many
 // providers allow only one connection per account).
+//
+// A "Next channel" overlay (like Next episode) lets you skip ahead. When a
+// channel errors or never starts, a short countdown auto-skips to the next.
 
 import type Hls from "hls.js";
-import { AlertTriangle, Info, Radio, X } from "lucide-react";
+import { AlertTriangle, Info, Radio, SkipForward, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { DOCKED_FRAME, DockedBar } from "@/components/DockedBar";
 import { apiUrl, type LiveChannel, liveStreamProblem, liveStreamUrl } from "@/lib/api";
@@ -23,6 +26,10 @@ import { cn } from "@/lib/utils";
 
 type Props = {
   channel: LiveChannel;
+  /** The next channel in the guide (for the skip overlay). */
+  nextChannel?: LiveChannel | null;
+  /** Skip to the next channel (manual button, or after an error countdown). */
+  onSkipChannel?: (reason: "manual" | "error") => void;
   onClose: () => void;
   /** Shrunk to the corner while another tab is open (the channel keeps playing). */
   docked?: boolean;
@@ -30,26 +37,53 @@ type Props = {
   onExpand?: () => void;
 };
 
-export function LivePlayer({ channel, onClose, docked = false, onExpand }: Props) {
+// Seconds before auto-skipping after a channel fails to load.
+const ERROR_SKIP_COUNTDOWN = 5;
+// Give up tuning if nothing has started playing by then.
+const TUNE_TIMEOUT_MS = 12_000;
+
+export function LivePlayer({
+  channel,
+  nextChannel = null,
+  onSkipChannel,
+  onClose,
+  docked = false,
+  onExpand,
+}: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const onSkipRef = useRef(onSkipChannel);
+  const nextRef = useRef(nextChannel);
+  onSkipRef.current = onSkipChannel;
+  nextRef.current = nextChannel;
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [skipCountdown, setSkipCountdown] = useState<number | null>(null);
   const channelId = channel.id;
   const isHls = channel.is_hls;
+  const canSkip = Boolean(nextChannel && onSkipChannel);
 
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     let hls: Hls | null = null;
     let cancelled = false; // set when another channel is picked meanwhile
+    let tunedIn = false;
     setError(null);
+    setSkipCountdown(null);
     setStatus("Tuning in…");
     const url = liveStreamUrl(channelId);
+
+    function fail(message: string) {
+      if (cancelled || tunedIn) return;
+      setError(message);
+      setStatus(null);
+      if (nextRef.current && onSkipRef.current) setSkipCountdown(ERROR_SKIP_COUNTDOWN);
+    }
 
     // Playback failed: show the backend's reason if it has one, else `fallback`.
     async function explain(fallback: string) {
       const problem = await liveStreamProblem(channelId);
-      if (!cancelled) setError(problem ?? fallback);
+      if (!cancelled) fail(problem ?? fallback);
     }
 
     async function load(video: HTMLVideoElement) {
@@ -83,12 +117,12 @@ export function LivePlayer({ channel, onClose, docked = false, onExpand }: Props
       } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
         video.src = url; // Safari plays HLS natively
       } else {
-        setError("This browser can't play HLS channels.");
+        fail("This browser can't play HLS channels.");
       }
     }
 
     load(video).catch((err: unknown) => {
-      if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+      if (!cancelled) fail(err instanceof Error ? err.message : String(err));
     });
 
     // The browser's own player failed (continuous streams, or Safari HLS).
@@ -99,24 +133,39 @@ export function LivePlayer({ channel, onClose, docked = false, onExpand }: Props
           "Try a channel with an .m3u8 (HLS) address, or open it in VLC.",
       );
     };
-    const handlePlaying = () => setStatus("Live");
+    const handlePlaying = () => {
+      tunedIn = true;
+      setStatus("Live");
+      setError(null);
+      setSkipCountdown(null);
+    };
     // Start playing as soon as there's enough video. Browsers may block
     // starting with sound until you've clicked play; then say so instead of
     // showing "Tuning in…" for ever.
     const handleCanPlay = () => {
       if (!video.paused) return;
       video.play().catch(() => {
-        if (!cancelled) setStatus("Ready: press play ▶ to start (your browser didn't allow it to start by itself).");
+        if (!cancelled) {
+          tunedIn = true; // ready enough — don't auto-skip a click-to-play prompt
+          setStatus("Ready: press play ▶ to start (your browser didn't allow it to start by itself).");
+        }
       });
     };
     video.addEventListener("error", handleError);
     video.addEventListener("playing", handlePlaying);
     video.addEventListener("canplay", handleCanPlay);
 
+    const tuneTimer = window.setTimeout(() => {
+      if (!cancelled && !tunedIn) {
+        void explain("This channel didn't start in time. Trying the next one…");
+      }
+    }, TUNE_TIMEOUT_MS);
+
     // Switching channel or closing: stop the video. The browser then closes
     // its connection, and the backend closes the one to the channel.
     return () => {
       cancelled = true;
+      window.clearTimeout(tuneTimer);
       video.removeEventListener("error", handleError);
       video.removeEventListener("playing", handlePlaying);
       video.removeEventListener("canplay", handleCanPlay);
@@ -126,33 +175,50 @@ export function LivePlayer({ channel, onClose, docked = false, onExpand }: Props
     };
   }, [channelId, isHls]);
 
+  // Error auto-skip countdown (same idea as Next episode).
+  useEffect(() => {
+    if (skipCountdown === null) return;
+    if (skipCountdown <= 0) {
+      setSkipCountdown(null);
+      onSkipRef.current?.("error");
+      return;
+    }
+    const timer = window.setTimeout(() => setSkipCountdown((c) => (c === null ? null : c - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [skipCountdown]);
+
   return (
     <section id="live-player" className={docked ? DOCKED_FRAME : "space-y-4"} aria-label="Live TV player">
       {docked ? (
         <DockedBar label="Live TV" title={channel.name} onExpand={onExpand} onClose={onClose} />
       ) : (
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="flex items-center gap-2 text-xs font-semibold tracking-widest text-rose-300 uppercase">
-            <Radio size={14} /> Live TV
-          </p>
-          <h2 className="text-3xl font-bold tracking-tight text-white">
-            {channel.channel_number != null && <span className="mr-2 text-white/40">{channel.channel_number}</span>}
-            {channel.name}
-          </h2>
-          {channel.now && <p className="text-sm text-white/60">Now: {channel.now.title}</p>}
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="flex items-center gap-2 text-xs font-semibold tracking-widest text-rose-300 uppercase">
+              <Radio size={14} /> Live TV
+            </p>
+            <h2 className="text-3xl font-bold tracking-tight text-white">
+              {channel.channel_number != null && <span className="mr-2 text-white/40">{channel.channel_number}</span>}
+              {channel.name}
+            </h2>
+            {channel.now && <p className="text-sm text-white/60">Now: {channel.now.title}</p>}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex items-center gap-2 rounded-full bg-surface px-4 py-2 text-sm text-white/80 ring-1 ring-white/10 transition hover:bg-surface-strong focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+          >
+            <X size={16} /> Stop watching
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="flex items-center gap-2 rounded-full bg-surface px-4 py-2 text-sm text-white/80 ring-1 ring-white/10 transition hover:bg-surface-strong focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-        >
-          <X size={16} /> Stop watching
-        </button>
-      </div>
       )}
 
-      <div className={cn("stage overflow-hidden bg-black", docked ? "rounded-xl" : "rounded-3xl shadow-2xl shadow-black/60 ring-1 ring-white/10")}>
+      <div
+        className={cn(
+          "stage relative overflow-hidden bg-black",
+          docked ? "rounded-xl" : "rounded-3xl shadow-2xl shadow-black/60 ring-1 ring-white/10",
+        )}
+      >
         <video
           ref={videoRef}
           data-testid="live-player"
@@ -160,6 +226,43 @@ export function LivePlayer({ channel, onClose, docked = false, onExpand }: Props
           playsInline
           className="aspect-video w-full bg-black"
         />
+        {!docked && canSkip && skipCountdown === null && (
+          <button
+            type="button"
+            onClick={() => onSkipChannel?.("manual")}
+            data-testid="skip-channel"
+            className="pointer-events-auto absolute right-5 bottom-24 z-20 flex max-w-[min(100%-3rem,20rem)] items-center gap-2 rounded-full bg-black/70 px-5 py-2.5 text-sm font-semibold text-white shadow-xl ring-1 ring-white/25 backdrop-blur hover:bg-black/85"
+          >
+            <SkipForward size={16} aria-hidden />
+            <span className="truncate">Next: {nextChannel!.name}</span>
+          </button>
+        )}
+        {!docked && canSkip && skipCountdown !== null && nextChannel && (
+          <div
+            data-testid="skip-channel-countdown"
+            className="pointer-events-auto absolute inset-x-5 bottom-24 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-black/80 p-4 ring-1 ring-white/20 backdrop-blur"
+          >
+            <span className="text-sm text-white/80">
+              Next: <b className="text-white">{nextChannel.name}</b> in {skipCountdown}s
+            </span>
+            <span className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setSkipCountdown(0)}
+                className="rounded-full bg-white px-4 py-1.5 text-sm font-semibold text-black"
+              >
+                Skip now
+              </button>
+              <button
+                type="button"
+                onClick={() => setSkipCountdown(null)}
+                className="rounded-full bg-white/10 px-4 py-1.5 text-sm text-white"
+              >
+                Stay
+              </button>
+            </span>
+          </div>
+        )}
       </div>
 
       {!docked && status && !error && (

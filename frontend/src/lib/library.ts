@@ -394,7 +394,21 @@ export function languageName(code: string | null): string {
   }
 }
 
-// The chapter to skip when "Skip intro" is pressed: one named like an intro or opening.
+const INTRO_NAME = /\b(intro|opening|op|title sequence|recap|cold open|theme)\b/i;
+const INTRO_MIN_SECONDS = 12;
+const INTRO_MAX_SECONDS = 180;
+
+// The chapter to skip when "Skip intro" is pressed: a chapter named like an
+// intro/opening, or (when titles are only timestamps) a short first chapter
+// at the start of the file — common on Blu-ray rips.
 export function introChapter(item: MediaItem) {
-  return (item.chapters ?? []).find((c) => /\b(intro|opening|op|title sequence|recap)\b/i.test(c.title) && c.end) ?? null;
+  const chapters = item.chapters ?? [];
+  const named = chapters.find((c) => INTRO_NAME.test(c.title) && c.end != null && c.end > c.start);
+  if (named) return named;
+
+  const first = chapters[0];
+  if (!first || first.end == null || first.start > 2) return null;
+  const length = first.end - first.start;
+  if (length < INTRO_MIN_SECONDS || length > INTRO_MAX_SECONDS) return null;
+  return first;
 }

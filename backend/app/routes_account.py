@@ -112,6 +112,30 @@ def profiles(db: Session = Depends(get_db)) -> dict:
     return {"profiles": auth.public_profiles(db), "needs_setup": not auth.has_users(db)}
 
 
+class HouseholdProfileIn(BaseModel):
+    display_name: str = Field(min_length=1, max_length=50)
+    pin: str | None = Field(default=None, max_length=6)
+    is_kid: bool = False
+    max_rating_level: int = Field(default=2, ge=1, le=4)
+
+
+@router.post("/api/auth/profiles", status_code=201)
+def add_household_profile(body: HouseholdProfileIn, db: Session = Depends(get_db)) -> dict:
+    """Add a family profile from Who's watching (never an administrator)."""
+    if not auth.has_users(db):
+        raise auth.AuthError(409, "Create the first administrator profile first.")
+    user = auth.create_user(
+        db,
+        body.pin,
+        body.display_name,
+        is_admin=False,
+        is_kid=body.is_kid,
+        max_rating_level=body.max_rating_level,
+    )
+    row = db.get(UserRow, user.id)
+    return {**user.as_dict(), "uses_pin": bool(row.uses_pin) if row else False}
+
+
 @router.post("/api/auth/setup", status_code=201)
 def setup(body: FirstAccountIn, request: Request, response: Response, db: Session = Depends(get_db)) -> dict:
     """Create the first account (an administrator) with a PIN and sign in."""

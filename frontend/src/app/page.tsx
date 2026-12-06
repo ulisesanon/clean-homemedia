@@ -26,10 +26,11 @@
 // in src/lib/library.ts.
 
 import { Clapperboard, Film, Inbox, Library, MonitorPlay, Tv, UserCog, Users } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AdminHome } from "@/components/AdminHome";
 import { AdminSearch } from "@/components/AdminSearch";
 import { AuthScreen } from "@/components/AuthScreen";
+import { SplashScreen } from "@/components/SplashScreen";
 import { DetailPanel } from "@/components/DetailPanel";
 import { type GridEntry, LibraryGrid } from "@/components/LibraryGrid";
 import { LivePlayer } from "@/components/LivePlayer";
@@ -79,6 +80,7 @@ import {
   showName,
 } from "@/lib/library";
 import { orbitFrames } from "@/lib/loader-frames";
+import { nextLiveChannel } from "@/lib/live-regions";
 import { type SamplePoster, sampleContinue, sampleMovies, sampleShows } from "@/lib/samples";
 import { plainError } from "@/lib/utils";
 
@@ -91,11 +93,15 @@ const LIVE_TV_POLL_MS = 30_000;
 // Titles and other catalog text are shown as they are.
 const errorText = (err: unknown) => plainError(err) || "Something went wrong.";
 
+const SPLASH_MS = 2200;
+
 export default function Page() {
   const [auth, setAuth] = useState<{ user: User | null; needsSetup: boolean; adminSearchUnlocked: boolean } | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [splashDone, setSplashDone] = useState(false);
 
   useEffect(() => {
+    const started = Date.now();
     getAuthStatus()
       .then((status) => {
         setAuth({
@@ -105,27 +111,33 @@ export default function Page() {
         });
         setAuthError(null);
       })
-      .catch((err: unknown) => setAuthError(errorText(err)));
+      .catch((err: unknown) => setAuthError(errorText(err)))
+      .finally(() => {
+        const wait = Math.max(0, SPLASH_MS - (Date.now() - started));
+        window.setTimeout(() => setSplashDone(true), wait);
+      });
     // The backend said "sign in first" (e.g. signed out elsewhere): back to the sign-in screen.
     const onSignedOut = () => setAuth((a) => (a ? { ...a, user: null, adminSearchUnlocked: false } : a));
     window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
     return () => window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut);
   }, []);
 
+  // Kids get a brighter, playful sky so the room looks different from adult profiles.
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.profile = auth?.user?.is_kid ? "kid" : "adult";
+    return () => {
+      delete root.dataset.profile;
+    };
+  }, [auth?.user?.is_kid]);
+
+  if (!splashDone || !auth) {
+    return <SplashScreen status={authError ? "Can't reach the server…" : "Opening Fluker…"} />;
+  }
   if (authError) {
     return (
       <main className="room flex min-h-screen items-center justify-center p-6 text-center text-rose-300">
         Can&apos;t reach the backend: {authError}. Is it running? (docker compose ps)
-      </main>
-    );
-  }
-  if (!auth) {
-    return (
-      <main className="room flex min-h-screen items-center justify-center" aria-busy="true">
-        <div className="flex items-center gap-3 text-sm">
-          <DotLoader frames={orbitFrames} duration={70} />
-          Opening the library…
-        </div>
       </main>
     );
   }
@@ -198,6 +210,9 @@ function App({
   const [liveReload, setLiveReload] = useState(0);
   const [watchingId, setWatchingId] = useState<number | null>(null);
   const watching = live?.channels.find((channel) => channel.id === watchingId) ?? null;
+  // Channels that failed while auto-skipping this run (cleared on a manual pick).
+  const liveFailedRef = useRef<Set<number>>(new Set());
+  const nextWatching = watching && live ? nextLiveChannel(live.channels, watching.id) : null;
 
   const items = useMemo(() => media ?? [], [media]);
   const playing = items.find((i) => i.id === playingId) ?? null;
@@ -343,12 +358,26 @@ function App({
     }
   }
 
-  function watch(channel: LiveChannel) {
+  function watch(channel: LiveChannel, opts?: { keepFailed?: boolean }) {
+    if (!opts?.keepFailed) liveFailedRef.current.clear();
     setPlayingId(null);
     setWatchingId(channel.id);
     setWatchView(view);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
+
+  const skipLiveChannel = useCallback(
+    (reason: "manual" | "error") => {
+      if (!watching || !live) return;
+      if (reason === "error") liveFailedRef.current.add(watching.id);
+      const avoid = reason === "error" ? liveFailedRef.current : undefined;
+      const next = nextLiveChannel(live.channels, watching.id, avoid);
+      if (next) watch(next, { keepFailed: reason === "error" });
+    },
+    // watch closes over `view`; listing watching/live/view keeps skip correct.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- watch is a plain function on each render
+    [watching, live, view],
+  );
 
   const nav: (NavItem & { view: View })[] = [
     { name: "Library", panelId: "library", icon: Library, view: "home" },
@@ -456,7 +485,7 @@ function App({
 
       <main className={`room mx-auto max-w-7xl space-y-10 px-4 pt-24 sm:px-8 ${playerDocked ? "pb-72" : "pb-16"}`}>
         <header className="flex flex-wrap items-center justify-between gap-4">
-          <h1 className="text-3xl font-bold tracking-tight text-white">Media Server</h1>
+          <h1 className="font-[family-name:var(--font-display)] text-3xl font-bold tracking-tight text-white">Fluker</h1>
           {/* For screen readers and checks; the page itself shows no status panels. */}
           <p data-testid="backend-status" className="sr-only">
             {health ? `Backend reachable (${health.status})` : healthError ? `Backend unreachable: ${healthError}` : "Checking the server…"}
@@ -488,6 +517,8 @@ function App({
         {watching && (
           <LivePlayer
             channel={watching}
+            nextChannel={nextWatching}
+            onSkipChannel={skipLiveChannel}
             docked={view !== watchView}
             onExpand={() => go(watchView)}
             onClose={() => setWatchingId(null)}

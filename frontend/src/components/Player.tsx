@@ -623,17 +623,32 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
         {!docked && inIntro && intro?.end != null && (
           <button
             type="button"
-            onClick={() => seekTo(intro.end ?? 0)}
+            onClick={() => {
+              const at = intro.end ?? 0;
+              seekTo(at);
+              setInIntro(false);
+            }}
             data-testid="skip-intro"
-            className="absolute right-6 bottom-20 flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-black shadow-xl hover:scale-105"
+            className="pointer-events-auto absolute right-5 bottom-24 z-20 flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-black shadow-xl hover:scale-105"
           >
             <SkipForward size={16} /> Skip intro
           </button>
         )}
+        {!docked && nextItem && onPlayNext && countdown === null && !inIntro && (
+          <button
+            type="button"
+            onClick={onPlayNext}
+            data-testid="next-episode"
+            className="pointer-events-auto absolute right-5 bottom-24 z-20 flex max-w-[min(100%-3rem,20rem)] items-center gap-2 rounded-full bg-black/70 px-5 py-2.5 text-sm font-semibold text-white shadow-xl ring-1 ring-white/25 backdrop-blur hover:bg-black/85"
+          >
+            <SkipForward size={16} aria-hidden />
+            <span className="truncate">Next: {displayTitle(nextItem)}</span>
+          </button>
+        )}
         {!docked && countdown !== null && nextItem && (
           <div
-            data-testid="next-episode"
-            className="absolute inset-x-6 bottom-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-black/80 p-4 ring-1 ring-white/20 backdrop-blur"
+            data-testid="next-episode-countdown"
+            className="pointer-events-auto absolute inset-x-5 bottom-24 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-black/80 p-4 ring-1 ring-white/20 backdrop-blur"
           >
             <span className="text-sm text-white/80">
               Next: <b className="text-white">{displayTitle(nextItem)}</b> in {countdown}s
@@ -676,7 +691,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
           {saveNote && <p className="text-xs text-amber-300">{saveNote}</p>}
           {subtitleError && <p className="text-xs text-amber-300">{subtitleError}</p>}
 
-          {/* Subtitles, audio, quality, chapters, next episode */}
+          {/* Subtitles, audio, quality, chapters */}
           <div className="flex flex-wrap items-center gap-3 text-sm">
             <label className="flex items-center gap-2 text-white/60">
               Subtitles
@@ -736,15 +751,6 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
                   </span>
                 )}
               </label>
-            )}
-            {nextItem && onPlayNext && (
-              <button
-                type="button"
-                onClick={onPlayNext}
-                className="ml-auto flex items-center gap-2 rounded-full bg-surface px-4 py-1.5 text-white ring-1 ring-white/10 hover:bg-surface-strong"
-              >
-                <SkipForward size={14} /> Next episode
-              </button>
             )}
           </div>
           {chapters.length > 1 && (

@@ -184,6 +184,13 @@ export const subtitleUrl = (id: number, trackId: string) => `${apiUrl()}/api/med
 // Sign-in and people (profile tiles + PIN).
 export const getAuthStatus = () => call<AuthStatus>("/api/auth/status");
 export const listProfiles = () => call<{ profiles: PublicProfile[]; needs_setup: boolean }>("/api/auth/profiles");
+export const addHouseholdProfile = (profile: {
+  display_name: string;
+  pin?: string | null;
+  is_kid: boolean;
+  max_rating_level: number;
+}) =>
+  call<User>("/api/auth/profiles", json("POST", { ...profile, pin: profile.pin || null }));
 export const setupFirstAccount = (displayName: string, pin: string | null, setupCode: string) =>
   call<{ user: User; must_set_pin: boolean }>(
     "/api/auth/setup",

@@ -1,7 +1,7 @@
 {
-  "name": "Media Server",
-  "short_name": "Media",
-  "description": "Your own movies, shows and live TV",
+  "name": "Fluker",
+  "short_name": "Fluker",
+  "description": "Your living room, streaming — movies, shows, and live TV",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#07080b",

@@ -84,14 +84,14 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (form.use_pin && form.pin.length !== 4 && form.pin.length !== 6) {
+    if (!form.is_kid && form.use_pin && form.pin.length !== 4 && form.pin.length !== 6) {
       setError("PIN must be 4 or 6 digits, or turn Require PIN off.");
       return;
     }
     await run(() =>
       addUser({
         display_name: form.display_name,
-        pin: form.use_pin ? form.pin : null,
+        pin: form.is_kid || !form.use_pin ? null : form.pin,
         is_admin: false,
         is_kid: form.is_kid,
         max_rating_level: form.max_rating_level,
@@ -177,18 +177,20 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
                 ))}
               </select>
             )}
-            <button
-              type="button"
-              data-testid="reset-pin"
-              className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-sm text-white"
-              onClick={() => {
-                setError(null);
-                setNewPin("");
-                setResetting(u);
-              }}
-            >
-              <KeyRound size={14} /> {u.uses_pin ? "Reset PIN" : "Add PIN"}
-            </button>
+            {!u.is_kid && (
+              <button
+                type="button"
+                data-testid="reset-pin"
+                className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-sm text-white"
+                onClick={() => {
+                  setError(null);
+                  setNewPin("");
+                  setResetting(u);
+                }}
+              >
+                <KeyRound size={14} /> {u.uses_pin ? "Reset PIN" : "Add PIN"}
+              </button>
+            )}
             {!u.is_kid && !u.is_admin && (
               <button
                 type="button"
@@ -254,15 +256,34 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
           value={form.display_name}
           onChange={(e) => setForm({ ...form, display_name: e.target.value })}
         />
-        <label className="flex items-center gap-2 text-sm text-white/70">
-          <input
-            type="checkbox"
-            checked={form.use_pin}
-            onChange={(e) => setForm({ ...form, use_pin: e.target.checked, pin: e.target.checked ? form.pin : "" })}
-          />
-          Require a PIN
-        </label>
-        {form.use_pin && (
+        <div className="flex flex-wrap items-center gap-4 text-sm text-white/70 sm:col-span-2">
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={form.is_kid}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  is_kid: e.target.checked,
+                  use_pin: e.target.checked ? false : form.use_pin,
+                  pin: e.target.checked ? "" : form.pin,
+                })
+              }
+            />{" "}
+            Kid&apos;s profile
+          </label>
+        </div>
+        {!form.is_kid && (
+          <label className="flex items-center gap-2 text-sm text-white/70">
+            <input
+              type="checkbox"
+              checked={form.use_pin}
+              onChange={(e) => setForm({ ...form, use_pin: e.target.checked, pin: e.target.checked ? form.pin : "" })}
+            />
+            Require a PIN
+          </label>
+        )}
+        {!form.is_kid && form.use_pin && (
           <input
             className={field}
             inputMode="numeric"
@@ -274,12 +295,7 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
             onChange={(e) => setForm({ ...form, pin: e.target.value.replace(/\D/g, "").slice(0, 6) })}
           />
         )}
-        <div className="flex flex-wrap items-center gap-4 text-sm text-white/70 sm:col-span-2">
-          <label className="flex items-center gap-2">
-            <input type="checkbox" checked={form.is_kid} onChange={(e) => setForm({ ...form, is_kid: e.target.checked })} /> Kid&apos;s
-            profile
-          </label>
-        </div>
+        {form.is_kid && <p className="text-xs text-white/45 sm:col-span-2">Kids&apos; profiles don&apos;t use a PIN.</p>}
         {form.is_kid && (
           <select className={field} value={form.max_rating_level} onChange={(e) => setForm({ ...form, max_rating_level: Number(e.target.value) })}>
             {[1, 2, 3].map((level) => (

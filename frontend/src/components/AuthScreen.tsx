@@ -4,7 +4,9 @@
 // on tap; profiles with a PIN show the pad. First start creates the admin.
 
 import { PinPad } from "@/components/PinPad";
+import { KID_LEVELS } from "@/components/PeopleView";
 import {
+  addHouseholdProfile,
   listProfiles,
   type PublicProfile,
   resetPinWithAdmin,
@@ -12,7 +14,7 @@ import {
   signInProfile,
   type User,
 } from "@/lib/api";
-import { ArrowLeft, UserPlus } from "lucide-react";
+import { ArrowLeft, Plus, UserPlus } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
 type Props = { needsSetup: boolean; onSignedIn: (user: User) => void };
@@ -93,6 +95,7 @@ function ProfilePicker({ onSignedIn }: { onSignedIn: (user: User) => void }) {
   const [profiles, setProfiles] = useState<PublicProfile[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selected, setSelected] = useState<PublicProfile | null>(null);
+  const [adding, setAdding] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [tapError, setTapError] = useState<string | null>(null);
   // Admin tiles stay hidden until someone holds "Who's watching?" for ~2s.
@@ -100,10 +103,17 @@ function ProfilePicker({ onSignedIn }: { onSignedIn: (user: User) => void }) {
   const [holding, setHolding] = useState(false);
   const holdTimer = useRef<number | null>(null);
 
-  useEffect(() => {
-    listProfiles()
-      .then((data) => setProfiles(data.profiles))
+  function reloadProfiles() {
+    return listProfiles()
+      .then((data) => {
+        setProfiles(data.profiles);
+        setLoadError(null);
+      })
       .catch((err: unknown) => setLoadError(err instanceof Error ? err.message : String(err)));
+  }
+
+  useEffect(() => {
+    void reloadProfiles();
   }, []);
 
   useEffect(() => {
@@ -158,12 +168,27 @@ function ProfilePicker({ onSignedIn }: { onSignedIn: (user: User) => void }) {
     );
   }
 
+  if (adding) {
+    return (
+      <AddProfileFlow
+        onBack={() => setAdding(false)}
+        onDone={() => {
+          setAdding(false);
+          void reloadProfiles();
+        }}
+      />
+    );
+  }
+
   const household = (profiles ?? []).filter((p) => !p.is_admin);
   const admins = (profiles ?? []).filter((p) => p.is_admin);
   const visible = showAdmins ? [...household, ...admins] : household;
 
   return (
     <main className="room flex min-h-screen flex-col items-center justify-center px-4 py-16">
+      <p className="mb-6 font-[family-name:var(--font-display)] text-sm font-semibold tracking-[0.35em] text-white/50 uppercase">
+        Fluker
+      </p>
       <h1
         className="mb-3 touch-none select-none text-center text-4xl font-bold tracking-tight text-white sm:text-5xl"
         data-testid="whos-watching"
@@ -181,15 +206,14 @@ function ProfilePicker({ onSignedIn }: { onSignedIn: (user: User) => void }) {
           ? "Keep holding…"
           : showAdmins
             ? "Administrator profiles are visible. Tap one to continue."
-            : "Tap a profile to continue. Some profiles ask for a PIN."}
+            : "Tap a profile to continue, or Add profile for someone new."}
       </p>
       {loadError && <p className="mb-6 text-rose-300">{loadError}</p>}
       {tapError && <p className="mb-6 text-rose-300">{tapError}</p>}
       {!profiles && !loadError && <p className="text-white/50">Loading profiles…</p>}
-      {profiles && profiles.length === 0 && <p className="text-white/50">No profiles yet.</p>}
       {profiles && visible.length === 0 && (
         <p className="mb-6 max-w-sm text-center text-white/50">
-          No family profiles yet. Press and hold &ldquo;Who&apos;s watching?&rdquo; to open the administrator profile.
+          No family profiles yet. Tap <span className="text-white/80">Add profile</span> to create one.
         </p>
       )}
       <ul className="flex flex-wrap items-start justify-center gap-8 sm:gap-10">
@@ -224,7 +248,133 @@ function ProfilePicker({ onSignedIn }: { onSignedIn: (user: User) => void }) {
             </button>
           </li>
         ))}
+        <li>
+          <button
+            type="button"
+            data-testid="add-profile-tile"
+            onClick={() => setAdding(true)}
+            className="group flex w-28 flex-col items-center gap-3 sm:w-36"
+            aria-label="Add profile"
+          >
+            <span className="flex h-24 w-24 items-center justify-center rounded-2xl bg-white text-black shadow-lg transition group-hover:scale-105 group-focus-visible:ring-2 group-focus-visible:ring-white sm:h-32 sm:w-32">
+              <Plus size={40} strokeWidth={2} aria-hidden />
+            </span>
+            <span className="text-center text-base font-medium text-white sm:text-lg">Add profile</span>
+            <span className="text-xs text-white/40">New</span>
+          </button>
+        </li>
       </ul>
+    </main>
+  );
+}
+
+function AddProfileFlow({ onBack, onDone }: { onBack: () => void; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [form, setForm] = useState({
+    display_name: "",
+    pin: "",
+    use_pin: false,
+    is_kid: false,
+    max_rating_level: 2,
+  });
+  const field = "w-full rounded-xl bg-white/5 px-4 py-3 text-white ring-1 ring-white/10 outline-none focus:ring-2 focus:ring-accent";
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!form.display_name.trim()) {
+      setError("Enter a name for the profile.");
+      return;
+    }
+    if (!form.is_kid && form.use_pin && form.pin.length !== 4 && form.pin.length !== 6) {
+      setError("PIN must be 4 or 6 digits, or turn Require a PIN off.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await addHouseholdProfile({
+        display_name: form.display_name.trim(),
+        pin: form.is_kid || !form.use_pin ? null : form.pin,
+        is_kid: form.is_kid,
+        max_rating_level: form.is_kid ? form.max_rating_level : 4,
+      });
+      onDone();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="room flex min-h-screen flex-col items-center justify-center px-4 py-10">
+      <button type="button" onClick={onBack} className="mb-8 flex items-center gap-2 text-sm text-white/60 hover:text-white">
+        <ArrowLeft size={16} /> Back
+      </button>
+      <h2 className="mb-2 text-2xl font-semibold text-white">Add a profile</h2>
+      <p className="mb-8 max-w-sm text-center text-sm text-white/55">Choose a name. Kids open with a tap; adults can use an optional PIN.</p>
+      {error && (
+        <p role="alert" className="mb-4 text-sm text-rose-300">
+          {error}
+        </p>
+      )}
+      <form onSubmit={submit} className="w-full max-w-md space-y-4 rounded-3xl bg-surface p-6 ring-1 ring-white/10" aria-label="New profile">
+        <input
+          className={field}
+          placeholder="Name shown on the profile"
+          required
+          value={form.display_name}
+          onChange={(e) => setForm({ ...form, display_name: e.target.value })}
+        />
+        <label className="flex items-center gap-2 text-sm text-white/70">
+          <input
+            type="checkbox"
+            checked={form.is_kid}
+            onChange={(e) =>
+              setForm({
+                ...form,
+                is_kid: e.target.checked,
+                use_pin: e.target.checked ? false : form.use_pin,
+                pin: e.target.checked ? "" : form.pin,
+              })
+            }
+          />
+          Kid&apos;s profile
+        </label>
+        {!form.is_kid && (
+          <label className="flex items-center gap-2 text-sm text-white/70">
+            <input
+              type="checkbox"
+              checked={form.use_pin}
+              onChange={(e) => setForm({ ...form, use_pin: e.target.checked, pin: e.target.checked ? form.pin : "" })}
+            />
+            Require a PIN
+          </label>
+        )}
+        {!form.is_kid && form.use_pin && (
+          <PinPad value={form.pin} onChange={(pin) => setForm({ ...form, pin })} disabled={busy} label="New profile PIN" />
+        )}
+        {form.is_kid && <p className="text-xs text-white/45">Kids&apos; profiles don&apos;t use a PIN — tap the tile to open.</p>}
+        {form.is_kid && (
+          <select
+            className={field}
+            value={form.max_rating_level}
+            onChange={(e) => setForm({ ...form, max_rating_level: Number(e.target.value) })}
+            aria-label="Allowed ratings"
+          >
+            {[1, 2, 3].map((level) => (
+              <option key={level} value={level}>
+                {KID_LEVELS[level]}
+              </option>
+            ))}
+          </select>
+        )}
+        <button type="submit" disabled={busy} className="flex w-full items-center justify-center gap-2 rounded-full bg-white py-3 font-semibold text-black disabled:opacity-50">
+          <UserPlus size={18} />
+          {busy ? "Saving…" : "Add profile"}
+        </button>
+      </form>
     </main>
   );
 }

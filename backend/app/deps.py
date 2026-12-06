@@ -29,6 +29,8 @@ PUBLIC_PATHS = {
     "/api/auth/reset-pin",
     "/api/hooks/library",
 }
+# POST /api/auth/profiles (add a household profile from Who's watching) is the
+# same path as GET and is public too — create_household_profile never makes admins.
 
 # Catalog numbers (videos, channels, people) are limited to what the database
 # can store, so a made-up huge number gets a clear "invalid" answer.
