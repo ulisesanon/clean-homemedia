@@ -75,7 +75,7 @@ export const LibraryGrid = memo(function LibraryGrid({ title, entries, showHidde
     <section className="space-y-5" aria-label={title}>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <h2 className="text-2xl font-bold tracking-tight text-white">
-          {title} <span className="text-base font-normal text-white/40">{shown.length}</span>
+          {title} <span className="text-base font-normal text-white/60">{shown.length}</span>
         </h2>
         <div className="flex flex-wrap items-center gap-2">
           <select aria-label="Sort by" data-testid="sort-select" className={select} value={sort} onChange={(e) => setSort(e.target.value as SortKey)}>
@@ -102,7 +102,7 @@ export const LibraryGrid = memo(function LibraryGrid({ title, entries, showHidde
         </div>
       </div>
       {shown.length === 0 ? (
-        <p className="text-white/50">{emptyText}</p>
+        <p className="text-white/60">{emptyText}</p>
       ) : (
         <>
           <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">

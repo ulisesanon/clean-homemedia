@@ -1,5 +1,9 @@
 /* Site-wide styles. Tailwind CSS provides the utility classes used in the
-   components (like "rounded-2xl" or "text-white/60"). */
+   components (like "rounded-2xl" or "text-white/60").
+
+   Readable text: secondary text is text-white/60 or brighter (about 6.8:1 on
+   the field colour; text-white/40 was about 3.8:1, below the 4.5:1 minimum of
+   WCAG 1.4.3). Keep fainter white for decoration only, never for words. */
 @import "tailwindcss";
 
 /* Living-room dark, taken from the Apple TV screens used as reference:

@@ -10,6 +10,7 @@ import { PosterCard } from "@/components/PosterCard";
 import { SafeImage } from "@/components/SafeImage";
 import { type MediaItem, tmdbImage } from "@/lib/api";
 import { displayTitle, isStarted, isWatched, showName, similarTo } from "@/lib/library";
+import { usePanelFocus } from "@/lib/usePanelFocus";
 import { formatDuration } from "@/lib/utils";
 
 type Props = {
@@ -25,6 +26,7 @@ type Props = {
 };
 
 export function DetailPanel({ item, library, busy, onPlay, onWatched, onHidden, onParty, onOpen, onClose }: Props) {
+  const panel = usePanelFocus<HTMLElement>({ focusKey: item.id, onClose });
   const backdrop = tmdbImage(item.backdrop_path, "w1280");
   const similar = similarTo(item, library);
   const button = "flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold disabled:opacity-50";
@@ -37,7 +39,12 @@ export function DetailPanel({ item, library, busy, onPlay, onWatched, onHidden, 
   ].filter(Boolean);
 
   return (
-    <section data-testid="detail-panel" aria-label="Details" className="overflow-hidden rounded-3xl bg-surface ring-1 ring-white/10">
+    <section
+      {...panel}
+      data-testid="detail-panel"
+      aria-label={`Details: ${displayTitle(item)}`}
+      className="overflow-hidden rounded-3xl bg-surface ring-1 ring-white/10 outline-none"
+    >
       <div className="relative">
         {backdrop && <div className="h-56 w-full bg-black/40 sm:h-72" />}
         <SafeImage src={backdrop} className="absolute inset-0 h-56 w-full object-cover opacity-50 sm:h-72" />
@@ -83,12 +90,12 @@ export function DetailPanel({ item, library, busy, onPlay, onWatched, onHidden, 
         </div>
         {item.overview && <p className="max-w-3xl text-white/80">{item.overview}</p>}
         {item.cast_names && item.cast_names.length > 0 && (
-          <p className="text-sm text-white/50">
+          <p className="text-sm text-white/60">
             <span className="text-white/70">Starring:</span> {item.cast_names.slice(0, 6).join(", ")}
           </p>
         )}
         {!item.overview && !item.poster_path && (
-          <p className="text-sm text-white/40">No details yet. With a TMDB key (see docs), posters and descriptions appear here.</p>
+          <p className="text-sm text-white/60">No details yet. With a TMDB key (see docs), posters and descriptions appear here.</p>
         )}
         {similar.length > 0 && (
           <MediaRow title="More like this" testId="more-like-this">

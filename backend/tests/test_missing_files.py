@@ -63,7 +63,7 @@ def save_progress(client, media_id: int, seconds: float) -> None:
 
 
 def listed_ids(client) -> set[int]:
-    return {entry["id"] for entry in client.get("/api/media").json()}
+    return {entry["id"] for entry in client.get("/api/media?version=2").json()}
 
 
 def test_a_missing_file_is_hidden_kept_and_comes_back(admin):
@@ -164,3 +164,29 @@ def test_an_empty_media_folder_hides_nothing(admin):
     summary = scan()
     assert summary["missing"] == 0
     assert heat.id in listed_ids(admin)
+
+
+def test_a_long_scan_saves_as_it_goes(monkeypatch):
+    """Videos are committed in batches, so a scan stopped halfway keeps what it found."""
+    monkeypatch.setattr(indexer, "COMMIT_EVERY_FILES", 2)
+    for number in range(1, 6):
+        make_video(f"Movies/Film {number} (200{number}).mp4")
+    seen_during_scan = []
+
+    def on_commit():
+        # Another connection sees the rows already: they were really committed.
+        with SessionLocal() as other:
+            seen_during_scan.append(len(other.scalars(select(MediaItem)).all()))
+
+    with SessionLocal() as db:
+        summary = indexer.scan_media(db, on_commit=on_commit)
+    assert summary["added"] == 5
+    assert seen_during_scan == [2, 4]
+    with SessionLocal() as db:
+        assert len(db.scalars(select(MediaItem)).all()) == 5
+
+    # Nothing changed: no in-between commits at all.
+    seen_during_scan.clear()
+    with SessionLocal() as db:
+        assert indexer.scan_media(db, on_commit=on_commit)["unchanged"] == 5
+    assert seen_during_scan == []

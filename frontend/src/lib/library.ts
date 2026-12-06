@@ -3,7 +3,7 @@
 // "More like this" and "Pick something for me". Plain functions, no
 // requests: the backend sends the whole list once (GET /api/media).
 
-import type { MediaItem } from "@/lib/api";
+import type { Chapter, MediaItem } from "@/lib/api";
 
 // The name to show: TMDB's title if known, else the one from the file name.
 export const displayTitle = (item: MediaItem) =>
@@ -247,6 +247,6 @@ export function languageName(code: string | null): string {
 }
 
 // The chapter to skip when "Skip intro" is pressed: one named like an intro or opening.
-export function introChapter(item: MediaItem) {
-  return (item.chapters ?? []).find((c) => /\b(intro|opening|op|title sequence|recap)\b/i.test(c.title) && c.end) ?? null;
+export function introChapter(chapters: Chapter[]) {
+  return chapters.find((c) => /\b(intro|opening|op|title sequence|recap)\b/i.test(c.title) && c.end) ?? null;
 }

@@ -43,7 +43,8 @@ export type SubtitleTrack = {
 export type MediaItem = {
   id: number;
   title: string;
-  file_path: string;
+  // e.g. "mp4" or "mkv" (the server keeps the file's path to itself).
+  file_extension: string;
   container_format: string | null;
   duration_seconds: number | null;
   video_codec: string | null;
@@ -57,9 +58,6 @@ export type MediaItem = {
   season_number: number | null;
   episode_number: number | null;
   year: number | null;
-  chapters: Chapter[] | null;
-  subtitle_tracks: SubtitleTrack[] | null;
-  audio_tracks: AudioTrack[] | null;
   tmdb_id: number | null;
   tmdb_type: "movie" | "tv" | null;
   metadata_title: string | null;
@@ -158,8 +156,17 @@ export class ApiError extends Error {
 }
 
 export const getHealth = () => call<Health>("/health");
+// Match the catalog version in backend/app/routes_library.py.
 export const getMedia = (includeHidden = false) =>
-  call<MediaItem[]>(`/api/media${includeHidden ? "?include_hidden=true" : ""}`);
+  call<MediaItem[]>(`/api/media?version=2${includeHidden ? "&include_hidden=true" : ""}`);
+// Chapters and track lists come per video (the library list leaves them out).
+export type MediaTracks = {
+  media_id: number;
+  chapters: Chapter[];
+  audio_tracks: AudioTrack[];
+  subtitle_tracks: SubtitleTrack[];
+};
+export const getTracks = (id: number, signal?: AbortSignal) => call<MediaTracks>(`/api/media/${id}/tracks`, { signal });
 export const getLibraryStatus = () => call<LibraryStatus>("/api/library/status");
 export const setWatched = (id: number, watched: boolean) =>
   call<Progress>(`/api/media/${id}/watched`, json("PUT", { watched }));
