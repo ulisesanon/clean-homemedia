@@ -28,6 +28,7 @@ import type Hls from "hls.js";
 import { AlertTriangle, Info, ListVideo, Loader2, SkipForward, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   directStreamUrl,
   getTracks,
   nextSaveSeq,
@@ -368,14 +369,17 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
   useEffect(() => {
     const controller = new AbortController();
     let retry: ReturnType<typeof setTimeout> | undefined;
-    // A failed request is tried again a few times (5 s apart), so one
-    // dropout doesn't leave the menus empty. Playback works meanwhile.
-    const load = (triesLeft: number) => {
-      getTracks(mediaId, controller.signal).then(setTrackLists, () => {
-        if (!controller.signal.aborted && triesLeft > 0) retry = setTimeout(() => load(triesLeft - 1), 5000);
+    // A failed request is tried again while this video is open (5 s, then
+    // 10, 20, 40, then every 60 s), so the menus fill in once the server is
+    // back. Playback works meanwhile. Not for "not found"/"not allowed".
+    const load = (wait: number) => {
+      getTracks(mediaId, controller.signal).then(setTrackLists, (err: unknown) => {
+        if (controller.signal.aborted) return;
+        if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429) return;
+        retry = setTimeout(() => load(Math.min(wait * 2, 60_000)), wait);
       });
     };
-    load(3);
+    load(5000);
     return () => {
       controller.abort();
       clearTimeout(retry);
