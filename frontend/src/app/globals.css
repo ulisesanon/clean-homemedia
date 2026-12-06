@@ -820,15 +820,30 @@ input[type="search"]::-webkit-search-cancel-button {
   animation: fluker-fade 1.4s ease 0.35s both;
 }
 
-.fluker-splash__status {
+.fluker-splash__footer {
   position: absolute;
-  bottom: 12%;
+  bottom: 8%;
   left: 0;
   right: 0;
+  display: grid;
+  gap: 0.65rem;
+  justify-items: center;
   text-align: center;
+  animation: fluker-fade 1.2s ease 0.9s both;
+}
+
+.fluker-splash__status {
+  margin: 0;
   font-size: 0.85rem;
   color: rgb(244 247 251 / 0.4);
-  animation: fluker-fade 1s ease 0.8s both;
+}
+
+.fluker-splash__credit {
+  margin: 0;
+  font-size: 0.72rem;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: rgb(244 247 251 / 0.32);
 }
 
 @keyframes fluker-rise {
@@ -882,7 +897,7 @@ input[type="search"]::-webkit-search-cancel-button {
 @media (prefers-reduced-motion: reduce) {
   .fluker-splash__mark,
   .fluker-splash__tag,
-  .fluker-splash__status,
+  .fluker-splash__footer,
   .fluker-splash__beam,
   .fluker-splash__glow {
     animation: none !important;

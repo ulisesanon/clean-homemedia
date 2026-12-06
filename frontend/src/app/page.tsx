@@ -93,7 +93,7 @@ const LIVE_TV_POLL_MS = 30_000;
 // Titles and other catalog text are shown as they are.
 const errorText = (err: unknown) => plainError(err) || "Something went wrong.";
 
-const SPLASH_MS = 2200;
+const SPLASH_MS = 5200;
 
 export default function Page() {
   const [auth, setAuth] = useState<{ user: User | null; needsSetup: boolean; adminSearchUnlocked: boolean } | null>(null);
@@ -131,13 +131,16 @@ export default function Page() {
     };
   }, [auth?.user?.is_kid]);
 
-  if (!splashDone || !auth) {
+  if (!splashDone) {
     return <SplashScreen status={authError ? "Can't reach the server…" : "Opening Fluker…"} />;
   }
-  if (authError) {
+  // Auth never arrived (network / CORS / backend down): show the error, don't
+  // sit on the splash forever — that looked like "not loading" on phones.
+  if (authError || !auth) {
     return (
       <main className="room flex min-h-screen items-center justify-center p-6 text-center text-rose-300">
-        Can&apos;t reach the backend: {authError}. Is it running? (docker compose ps)
+        Can&apos;t reach the backend{authError ? `: ${authError}` : ""}. On a phone open this Mac&apos;s
+        Wi‑Fi address on port 3000 (same Wi‑Fi, not a guest network), and keep this Mac awake.
       </main>
     );
   }
@@ -363,7 +366,7 @@ function App({
     setPlayingId(null);
     setWatchingId(channel.id);
     setWatchView(view);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    // LivePlayer scrolls itself fully into view once it mounts / retunes.
   }
 
   const skipLiveChannel = useCallback(

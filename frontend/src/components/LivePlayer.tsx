@@ -14,8 +14,9 @@
 // failure, so asking doesn't connect to the channel a second time (many
 // providers allow only one connection per account).
 //
-// A "Next channel" overlay (like Next episode) lets you skip ahead. When a
-// channel errors or never starts, a short countdown auto-skips to the next.
+// A "Next channel" overlay (like Next episode) lets you skip ahead. Auto-skip
+// only runs after a real playback failure — not while a channel is still
+// tuning in (slow IPTV feeds often take longer than a short timer).
 
 import type Hls from "hls.js";
 import { AlertTriangle, Info, Radio, SkipForward, X } from "lucide-react";
@@ -37,10 +38,10 @@ type Props = {
   onExpand?: () => void;
 };
 
-// Seconds before auto-skipping after a channel fails to load.
+// Seconds before auto-skipping after a hard playback failure.
 const ERROR_SKIP_COUNTDOWN = 5;
-// Give up tuning if nothing has started playing by then.
-const TUNE_TIMEOUT_MS = 12_000;
+// Only for channels that never get a playlist/frame at all (not slow starters).
+const NO_SIGNAL_TIMEOUT_MS = 45_000;
 
 export function LivePlayer({
   channel,
@@ -67,14 +68,20 @@ export function LivePlayer({
     if (!video) return;
     let hls: Hls | null = null;
     let cancelled = false; // set when another channel is picked meanwhile
-    let tunedIn = false;
+    let hasSignal = false; // playlist/segments arrived — don't treat slow start as failure
     setError(null);
     setSkipCountdown(null);
     setStatus("Tuning in…");
     const url = liveStreamUrl(channelId);
 
     function fail(message: string) {
-      if (cancelled || tunedIn) return;
+      if (cancelled) return;
+      // Once this channel has real media, leave it alone (manual Next still works).
+      if (hasSignal) {
+        setError(message);
+        setStatus(null);
+        return;
+      }
       setError(message);
       setStatus(null);
       if (nextRef.current && onSkipRef.current) setSkipCountdown(ERROR_SKIP_COUNTDOWN);
@@ -84,6 +91,14 @@ export function LivePlayer({
     async function explain(fallback: string) {
       const problem = await liveStreamProblem(channelId);
       if (!cancelled) fail(problem ?? fallback);
+    }
+
+    function markLive(note = "Live") {
+      if (cancelled) return;
+      hasSignal = true;
+      setStatus(note);
+      setError(null);
+      setSkipCountdown(null);
     }
 
     async function load(video: HTMLVideoElement) {
@@ -106,8 +121,18 @@ export function LivePlayer({
           },
         });
         hls = player;
+        player.on(HlsLibrary.Events.MANIFEST_PARSED, () => {
+          hasSignal = true;
+          setSkipCountdown(null);
+          setStatus("Tuning in…");
+        });
+        player.on(HlsLibrary.Events.FRAG_BUFFERED, () => {
+          if (!cancelled) hasSignal = true;
+        });
         player.on(HlsLibrary.Events.ERROR, (_event, data) => {
           if (!data.fatal) return; // hls.js retries small problems by itself
+          // Fatal after we already had video: show the error, don't auto-skip
+          // a working channel that dropped for a moment.
           player.destroy();
           hls = null; // already cleaned up; the cleanup below must not do it twice
           void explain(`This channel stopped playing (${data.details}). It may have gone offline; try again.`);
@@ -133,21 +158,20 @@ export function LivePlayer({
           "Try a channel with an .m3u8 (HLS) address, or open it in VLC.",
       );
     };
-    const handlePlaying = () => {
-      tunedIn = true;
-      setStatus("Live");
-      setError(null);
-      setSkipCountdown(null);
-    };
+    const handlePlaying = () => markLive("Live");
     // Start playing as soon as there's enough video. Browsers may block
     // starting with sound until you've clicked play; then say so instead of
     // showing "Tuning in…" for ever.
     const handleCanPlay = () => {
-      if (!video.paused) return;
+      hasSignal = true;
+      setSkipCountdown(null);
+      if (!video.paused) {
+        markLive("Live");
+        return;
+      }
       video.play().catch(() => {
         if (!cancelled) {
-          tunedIn = true; // ready enough — don't auto-skip a click-to-play prompt
-          setStatus("Ready: press play ▶ to start (your browser didn't allow it to start by itself).");
+          markLive("Ready: press play ▶ to start (your browser didn't allow it to start by itself).");
         }
       });
     };
@@ -155,17 +179,17 @@ export function LivePlayer({
     video.addEventListener("playing", handlePlaying);
     video.addEventListener("canplay", handleCanPlay);
 
-    const tuneTimer = window.setTimeout(() => {
-      if (!cancelled && !tunedIn) {
-        void explain("This channel didn't start in time. Trying the next one…");
+    const noSignalTimer = window.setTimeout(() => {
+      if (!cancelled && !hasSignal) {
+        void explain("This channel never started. Trying the next one…");
       }
-    }, TUNE_TIMEOUT_MS);
+    }, NO_SIGNAL_TIMEOUT_MS);
 
     // Switching channel or closing: stop the video. The browser then closes
     // its connection, and the backend closes the one to the channel.
     return () => {
       cancelled = true;
-      window.clearTimeout(tuneTimer);
+      window.clearTimeout(noSignalTimer);
       video.removeEventListener("error", handleError);
       video.removeEventListener("playing", handlePlaying);
       video.removeEventListener("canplay", handleCanPlay);
@@ -187,8 +211,23 @@ export function LivePlayer({
     return () => window.clearTimeout(timer);
   }, [skipCountdown]);
 
+  // Bring the whole player on screen when tuning a channel (clears the fixed nav).
+  useEffect(() => {
+    if (docked) return;
+    const node = document.getElementById("live-player");
+    if (!node) return;
+    const frame = window.requestAnimationFrame(() => {
+      node.scrollIntoView({ behavior: "smooth", block: "start", inline: "nearest" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [channelId, docked]);
+
   return (
-    <section id="live-player" className={docked ? DOCKED_FRAME : "space-y-4"} aria-label="Live TV player">
+    <section
+      id="live-player"
+      className={docked ? DOCKED_FRAME : "scroll-mt-28 space-y-4"}
+      aria-label="Live TV player"
+    >
       {docked ? (
         <DockedBar label="Live TV" title={channel.name} onExpand={onExpand} onClose={onClose} />
       ) : (
