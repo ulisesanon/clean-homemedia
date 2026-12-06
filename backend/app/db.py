@@ -67,6 +67,7 @@ def init_db(attempts: int = 10, wait_seconds: float = 2.0) -> None:
         ProgramGuideEntry,
         User,
         UserSession,
+        WatchHistory,
         WatchPartyMember,
         WatchPartyRoom,
         WatchProgress,
@@ -131,8 +132,11 @@ def _add_missing_columns() -> None:
                 "trailer_key VARCHAR(64)",
                 "metadata_status VARCHAR(16)",
                 "metadata_checked_at TIMESTAMPTZ",
+                "missing_since TIMESTAMPTZ",
             )
         ),
+        # Live TV: which channels came from your own playlist file (see models.LiveChannel).
+        "ALTER TABLE live_channels ADD COLUMN IF NOT EXISTS from_local_file BOOLEAN NOT NULL DEFAULT FALSE",
         "CREATE INDEX IF NOT EXISTS ix_media_items_added_at ON media_items (added_at)",
         "CREATE INDEX IF NOT EXISTS ix_media_items_show_title ON media_items (show_title)",
         "CREATE INDEX IF NOT EXISTS ix_media_items_tmdb_id ON media_items (tmdb_id)",
@@ -147,6 +151,17 @@ def _add_missing_columns() -> None:
         # Living-room PINs replaced long passwords. Existing rows stay False
         # until an administrator sets a PIN (see auth.py).
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS uses_pin BOOLEAN NOT NULL DEFAULT FALSE",
+        # Watch history (Slice 3): titles finished before the table existed
+        # get one row each, dated by their last save. Only where the person
+        # has no history for that video yet, so running it again adds nothing.
+        """
+        INSERT INTO watch_history (user_id, media_id, finished_at)
+        SELECT p.user_id, p.media_id, p.updated_at FROM watch_progress p
+        WHERE p.completed AND p.user_id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM watch_history h WHERE h.user_id = p.user_id AND h.media_id = p.media_id
+          )
+        """,
     ]
     with engine.begin() as connection:
         for statement in statements:

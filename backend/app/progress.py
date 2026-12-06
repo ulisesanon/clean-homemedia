@@ -12,25 +12,35 @@ Rules:
 - Reaching 95% of the video counts as finished ("completed"), so the end
   credits don't stop a movie from being marked as watched. A finished video
   starts from the beginning next time.
+- Every finish is also written to watch_history (one row per finish), so a
+  title stays "watched" after you start it again, and rewatches are counted.
+  Seeking back and forth over the 95% mark doesn't count twice: a new finish
+  needs half the video's length (at least 10 minutes) since the last one.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from app.models import MediaItem, WatchProgress
+from app.models import MediaItem, WatchHistory, WatchProgress
 
 # Watching this share of a video marks it as finished.
 COMPLETED_FRACTION = 0.95
+
+# Two finishes of the same video closer together than this share of its
+# length (or than MIN_GAP) are one finish: someone seeking around the end.
+REWATCH_GAP_FRACTION = 0.5
+REWATCH_MIN_GAP = timedelta(minutes=10)
 
 
 class MediaNotFound(Exception):
     """There's no video with this id in the catalog."""
 
 
-def _as_dict(media_id: int, row: WatchProgress | None) -> dict:
+def _as_dict(media_id: int, row: WatchProgress | None, times_finished: int, last_finished_at) -> dict:
+    history = {"times_finished": times_finished, "last_finished_at": last_finished_at}
     if row is None:
         # Never played: start at the beginning.
         return {
@@ -39,6 +49,7 @@ def _as_dict(media_id: int, row: WatchProgress | None) -> dict:
             "duration_seconds": None,
             "completed": False,
             "updated_at": None,
+            **history,
         }
     return {
         "media_id": media_id,
@@ -46,7 +57,25 @@ def _as_dict(media_id: int, row: WatchProgress | None) -> dict:
         "duration_seconds": row.duration_seconds,
         "completed": row.completed,
         "updated_at": row.updated_at,
+        **history,
     }
+
+
+def finish_counts(user_id: int):
+    """A subquery: per video, how often this person finished it, and when last.
+
+    Columns: media_id, times_finished, last_finished_at.
+    """
+    return (
+        select(
+            WatchHistory.media_id,
+            func.count().label("times_finished"),
+            func.max(WatchHistory.finished_at).label("last_finished_at"),
+        )
+        .where(WatchHistory.user_id == user_id)
+        .group_by(WatchHistory.media_id)
+        .subquery()
+    )
 
 
 def get_progress(db: Session, user_id: int, media_id: int) -> dict:
@@ -54,7 +83,30 @@ def get_progress(db: Session, user_id: int, media_id: int) -> dict:
     if db.get(MediaItem, media_id) is None:
         raise MediaNotFound
     row = db.scalar(select(WatchProgress).where(WatchProgress.media_id == media_id, WatchProgress.user_id == user_id))
-    return _as_dict(media_id, row)
+    times, last = db.execute(
+        select(func.count(), func.max(WatchHistory.finished_at)).where(
+            WatchHistory.user_id == user_id, WatchHistory.media_id == media_id
+        )
+    ).one()
+    return _as_dict(media_id, row, times, last)
+
+
+def _record_finish(db: Session, user_id: int, media_id: int, duration: float | None) -> None:
+    """Add a row to watch_history, unless the last finish was only moments ago.
+
+    Callers hold the watch_progress row lock, so two saves crossing 95% at
+    the same moment are decided one after the other and add one row.
+    """
+    now = datetime.now(UTC)
+    last = db.scalar(
+        select(func.max(WatchHistory.finished_at)).where(
+            WatchHistory.user_id == user_id, WatchHistory.media_id == media_id
+        )
+    )
+    gap = max(timedelta(seconds=(duration or 0) * REWATCH_GAP_FRACTION), REWATCH_MIN_GAP)
+    if last is not None and now - last < gap:
+        return
+    db.add(WatchHistory(user_id=user_id, media_id=media_id, finished_at=now))
 
 
 def new_playback_session(db: Session) -> int:
@@ -132,6 +184,8 @@ def save_progress(
     )
 
     if _is_newest(row, session_number, save_seq):
+        if completed and not row.completed:
+            _record_finish(db, user_id, media_id, duration)
         row.position_seconds = position
         row.duration_seconds = duration
         row.completed = completed
@@ -145,14 +199,35 @@ def set_watched(db: Session, user_id: int, media_id: int, watched: bool) -> dict
 
     Unlike player saves, a choice made by hand always applies; it also resets
     the save-ordering record, so the next playback starts fresh.
+
+    "Mark as unwatched" also forgets every finish of it (watch_history), so
+    it really counts as never seen. "Mark as watched" records a finish unless
+    it's already marked finished.
     """
     item = db.get(MediaItem, media_id)
     if item is None:
         raise MediaNotFound
     if not watched:
         db.execute(delete(WatchProgress).where(WatchProgress.media_id == media_id, WatchProgress.user_id == user_id))
+        db.execute(delete(WatchHistory).where(WatchHistory.media_id == media_id, WatchHistory.user_id == user_id))
         db.commit()
         return get_progress(db, user_id, media_id)
+    # Make sure the progress row exists, then lock it, so this and a player
+    # save (or a second click) are decided one after the other and record
+    # one finish. A row that doesn't exist yet can't be locked.
+    db.execute(
+        insert(WatchProgress)
+        .values(user_id=user_id, media_id=media_id, position_seconds=0.0, completed=False, updated_at=datetime.now(UTC))
+        .on_conflict_do_nothing(index_elements=[WatchProgress.user_id, WatchProgress.media_id])
+    )
+    current = db.scalar(
+        select(WatchProgress)
+        .where(WatchProgress.media_id == media_id, WatchProgress.user_id == user_id)
+        .with_for_update()
+    )
+    # No row here means a "Mark unwatched" deleted it just now: never seen.
+    if current is None or not current.completed:
+        db.add(WatchHistory(user_id=user_id, media_id=media_id, finished_at=datetime.now(UTC)))
     position = item.duration_seconds or 0.0
     statement = insert(WatchProgress).values(
         user_id=user_id,
@@ -175,6 +250,9 @@ def set_watched(db: Session, user_id: int, media_id: int, watched: bool) -> dict
         )
     )
     db.commit()
+    # The row loaded above still holds its old values (the upsert went
+    # straight to the database), so forget it and read the saved row.
+    db.expire_all()
     return get_progress(db, user_id, media_id)
 
 

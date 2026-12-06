@@ -72,6 +72,7 @@ import {
   displayTitle,
   findShow,
   groupShows,
+  isWatched,
   nextEpisode,
   recentlyAdded,
   showName,
@@ -79,6 +80,8 @@ import {
 import { orbitFrames } from "@/lib/loader-frames";
 import { type SamplePoster, sampleContinue, sampleMovies, sampleShows } from "@/lib/samples";
 import { plainError } from "@/lib/utils";
+
+const progressOf = (i: MediaItem) => (i.duration_seconds ? i.position_seconds / i.duration_seconds : 0);
 
 type View = "home" | "movies" | "shows" | "live" | "party" | "requests" | "people";
 const LIBRARY_POLL_MS = 15_000;
@@ -176,6 +179,8 @@ function App({
   // Live TV (adults only).
   const [live, setLive] = useState<LiveChannelList | null>(null);
   const [liveError, setLiveError] = useState<string | null>(null);
+  // Bumped after the channel playlist changes, to reload the channels at once.
+  const [liveReload, setLiveReload] = useState(0);
   const [watchingId, setWatchingId] = useState<number | null>(null);
   const watching = live?.channels.find((channel) => channel.id === watchingId) ?? null;
 
@@ -241,7 +246,7 @@ function App({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [user.is_kid, view]);
+  }, [user.is_kid, view, liveReload]);
 
   // Something plays on another tab than the one it started on: it's in the corner.
   const playerDocked = (playing !== null && view !== playView) || (watching !== null && view !== watchView);
@@ -256,25 +261,32 @@ function App({
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  function play(item: MediaItem) {
+  const play = useCallback((item: MediaItem) => {
     setWatchingId(null);
     setSample(null);
     setPlayingId(item.id);
     setPlayView(view);
     window.scrollTo({ top: 0, behavior: "smooth" });
-  }
+  }, [view]);
 
-  function open(item: MediaItem) {
+  const open = useCallback((item: MediaItem) => {
     setDetailId(item.id);
     play(item);
-  }
+  }, [play]);
 
   const handleProgressSaved = useCallback((p: Progress) => {
     setMedia(
       (list) =>
         list?.map((i) =>
           i.id === p.media_id
-            ? { ...i, position_seconds: p.position_seconds, completed: p.completed, progress_updated_at: p.updated_at }
+            ? {
+                ...i,
+                position_seconds: p.position_seconds,
+                completed: p.completed,
+                progress_updated_at: p.updated_at,
+                times_finished: p.times_finished,
+                last_finished_at: p.last_finished_at,
+              }
             : i,
         ) ?? list,
     );
@@ -333,7 +345,6 @@ function App({
     ...(user.is_admin ? [{ name: "People", panelId: "people", icon: UserCog, view: "people" as View }] : []),
   ];
 
-  const progressOf = (i: MediaItem) => (i.duration_seconds ? i.position_seconds / i.duration_seconds : 0);
   const card = (i: MediaItem) => (
     <RowItem key={i.id}>
       <PosterCard
@@ -341,7 +352,7 @@ function App({
         subtitle={i.media_type === "episode" ? displayTitle(i) : (i.year?.toString() ?? undefined)}
         posterPath={i.poster_path}
         progress={progressOf(i)}
-        watched={i.completed}
+        watched={isWatched(i)}
         hidden={i.hidden}
         selected={i.id === playingId}
         onClick={() => open(i)}
@@ -349,39 +360,50 @@ function App({
     </RowItem>
   );
 
-  const movieEntries: GridEntry[] = visible
-    .filter((i) => i.media_type === "movie")
-    .map((i) => ({
-      key: `m${i.id}`,
-      name: displayTitle(i),
-      subtitle: i.year?.toString(),
-      year: i.year,
-      added: i.added_at,
-      rating: i.rating,
-      genres: i.genres ?? [],
-      posterPath: i.poster_path,
-      progress: progressOf(i),
-      watched: i.completed,
-      hidden: i.hidden,
-      onOpen: () => open(i),
-    }));
-  const showEntries: GridEntry[] = groupShows(visible).map((s) => ({
-    key: `s${s.key}`,
-    name: s.name,
-    subtitle: `${s.episodes.length} episode${s.episodes.length === 1 ? "" : "s"}`,
-    year: s.year,
-    added: s.latestAdded,
-    rating: s.rating,
-    genres: s.genres,
-    posterPath: s.poster_path,
-    progress: 0,
-    watched: s.episodes.every((e) => e.completed),
-    hidden: s.episodes.every((e) => e.hidden),
-    onOpen: () => {
-      setShowSeason(null);
-      setShowKey(s.key);
-    },
-  }));
+  // Prepared only when the library itself changes, not on every redraw (e.g.
+  // opening a title), so the grids don't redraw thousands of posters for
+  // nothing (see LibraryGrid). Measured with 5,000 titles.
+  const movieEntries: GridEntry[] = useMemo(
+    () =>
+      visible
+        .filter((i) => i.media_type === "movie")
+        .map((i) => ({
+          key: `m${i.id}`,
+          name: displayTitle(i),
+          subtitle: i.year?.toString(),
+          year: i.year,
+          added: i.added_at,
+          rating: i.rating,
+          genres: i.genres ?? [],
+          posterPath: i.poster_path,
+          progress: progressOf(i),
+          watched: isWatched(i),
+          hidden: i.hidden,
+          onOpen: () => open(i),
+        })),
+    [visible, open],
+  );
+  const showEntries: GridEntry[] = useMemo(
+    () =>
+      groupShows(visible).map((s) => ({
+        key: `s${s.key}`,
+        name: s.name,
+        subtitle: `${s.episodes.length} episode${s.episodes.length === 1 ? "" : "s"}`,
+        year: s.year,
+        added: s.latestAdded,
+        rating: s.rating,
+        genres: s.genres,
+        posterPath: s.poster_path,
+        progress: 0,
+        watched: s.episodes.every(isWatched),
+        hidden: s.episodes.every((e) => e.hidden),
+        onOpen: () => {
+          setShowSeason(null);
+          setShowKey(s.key);
+        },
+      })),
+    [visible],
+  );
   // Sample posters fill a shelf only while there's nothing real for it.
   const sampleCard = (s: SamplePoster) => (
     <RowItem key={s.id} wide={s.shape === "wide"}>
@@ -404,9 +426,9 @@ function App({
   );
   const noMovies = media !== null && !items.some((i) => i.media_type === "movie");
   const noShows = media !== null && !items.some((i) => i.media_type === "episode");
-  const resume = continueWatching(unhidden);
-  const recent = recentlyAdded(unhidden);
-  const because = becauseYouWatched(unhidden);
+  const resume = useMemo(() => continueWatching(unhidden), [unhidden]);
+  const recent = useMemo(() => recentlyAdded(unhidden), [unhidden]);
+  const because = useMemo(() => becauseYouWatched(unhidden), [unhidden]);
 
   return (
     <>
@@ -589,7 +611,14 @@ function App({
 
         {!user.is_kid && (
           <TabPanel id="live" active={view === "live"}>
-            <LiveTvView list={live} loadError={liveError} playingId={watchingId} onPlay={watch} />
+            <LiveTvView
+              list={live}
+              loadError={liveError}
+              playingId={watchingId}
+              onPlay={watch}
+              isAdmin={user.is_admin}
+              onPlaylistChanged={() => setLiveReload((n) => n + 1)}
+            />
           </TabPanel>
         )}
 

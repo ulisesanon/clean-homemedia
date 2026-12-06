@@ -1,0 +1,22 @@
+# Settings for the backend's checks (ruff = linter, pytest = tests).
+# The backend itself is installed from requirements.txt; this file only
+# configures the tools that check it.
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+# E/W: style, F: real mistakes (unused imports, undefined names), B: likely
+# bugs, I: import order, UP: outdated syntax.
+select = ["E", "F", "W", "B", "I", "UP"]
+ignore = [
+    # "Depends(get_db)" as a default is how FastAPI is meant to be used.
+    "B008",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+filterwarnings = ["error::DeprecationWarning:app"]

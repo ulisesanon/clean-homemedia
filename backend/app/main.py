@@ -19,6 +19,10 @@ Live TV (Slice 2, see livetv.py):
 - GET  /api/livetv/guide                    Upcoming programmes (optionally ?channel_id=).
 - GET  /api/livetv/stream/{channel_id}      Watch a channel (the backend relays its stream).
 - GET  /api/livetv/channels/{id}/last-error Why a channel last failed to play (past minute).
+- GET  /api/livetv/playlist                 Where the channel list comes from (admins).
+- PUT  /api/livetv/playlist/url             Use the playlist at a web address (admins).
+- PUT  /api/livetv/playlist/file            Use an uploaded playlist file (admins).
+- DELETE /api/livetv/playlist               Forget the page's playlist (admins).
 
 Watch Party (see watchparty.py):
 - POST /api/watchparty/rooms                Start a watch party for a video (gives an invite code).
@@ -44,6 +48,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Annotated, Literal
@@ -57,6 +62,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 from starlette.datastructures import Headers
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.websockets import WebSocketClose
 
@@ -73,7 +79,7 @@ from app import (
     watchparty,
 )
 from app.db import SessionLocal, get_db, init_db
-from app.deps import MAX_ROW_ID, Adult, MediaId, User, check_viewable, require_signed_in, viewable_item
+from app.deps import MAX_ROW_ID, Admin, Adult, MediaId, User, check_viewable, require_signed_in, viewable_item
 from app.models import LiveChannel
 
 # Settings come from environment variables set in docker-compose.yml.
@@ -112,6 +118,8 @@ ALLOWED_HOSTS = [
 def _scheduled_livetv_refresh() -> None:
     """One automatic Live TV refresh (runs in a background thread)."""
     with SessionLocal() as db:
+        if not livetv.is_configured(db)["m3u_configured"]:
+            return  # Live TV isn't set up (yet): nothing to do, and nothing to log every hour
         try:
             summary = livetv.refresh(db)
             logger.info(
@@ -129,11 +137,10 @@ def _scheduled_livetv_refresh() -> None:
 async def _refresh_livetv_regularly() -> None:
     """Refresh the channel list and guide at startup, then every GUIDE_REFRESH_SECONDS.
 
-    Does nothing if Live TV isn't set up. A failed refresh is logged and the
-    next one is tried on schedule; it never stops the backend.
+    Does nothing while Live TV isn't set up (a playlist added on the Live TV
+    page is refreshed from then on). A failed refresh is logged and the next
+    one is tried on schedule; it never stops the backend.
     """
-    if not livetv.LIVE_TV_M3U_URL:
-        return
     while True:
         try:
             await anyio.to_thread.run_sync(_scheduled_livetv_refresh)
@@ -316,7 +323,7 @@ class RejectOtherWebsites:
 
 
 # Order matters: the last one added runs first. So requests go through, in order:
-# host check -> CORS -> other-website check -> error safety net -> the endpoint.
+# host check -> compression -> CORS -> other-website check -> error safety net -> the endpoint.
 
 # Added first (runs last): CORS wraps this safety net, so its error
 # messages get the CORS permission too.
@@ -335,6 +342,33 @@ app.add_middleware(
     # The page sends its sign-in cookie with every request.
     allow_credentials=True,
 )
+
+# Compression for data answers (JSON). The library list is the big one: with
+# 5,000 titles it measured 11.3 MB, and 0.5 MB compressed. Never for video,
+# Live TV, pictures or subtitles: they're compressed already, and compressing
+# a video answer would waste the processor and break seeking (Range). Those
+# paths skip it entirely (a Live TV provider may label video as anything);
+# Starlette also skips video/* and image/* answers by itself.
+NEVER_COMPRESS_PREFIXES = ("/api/stream/", "/api/livetv/stream/", "/api/images/")
+
+
+class CompressDataAnswers:
+    def __init__(self, app) -> None:
+        self.app = app
+        # Level 5: nearly the smallest result for a fraction of level 9's work.
+        # Big answers are compressed in a worker thread (thread_minimum_size,
+        # 128 KB by default), so the server keeps answering meanwhile.
+        self.gzip = GZipMiddleware(app, minimum_size=1024, compresslevel=5)
+
+    async def __call__(self, scope, receive, send) -> None:
+        path = scope.get("path", "")
+        if scope["type"] != "http" or path.startswith(NEVER_COMPRESS_PREFIXES) or path.endswith(".vtt"):
+            await self.app(scope, receive, send)
+        else:
+            await self.gzip(scope, receive, send)
+
+
+app.add_middleware(CompressDataAnswers)
 
 # Host check (runs first): only answer requests addressed to localhost or
 # 127.0.0.1 (plus any names in ALLOWED_HOSTS). Anything else gets "400
@@ -435,6 +469,9 @@ class ProgressOut(BaseModel):
     duration_seconds: float | None
     completed: bool
     updated_at: datetime | None
+    # From watch_history: finishes so far (a rewatch keeps the old ones).
+    times_finished: int = 0
+    last_finished_at: datetime | None = None
 
 
 def _progress_or_404(action, *args) -> dict:
@@ -509,6 +546,12 @@ def stream_direct(
     """
     viewable_item(db, user, media_id)
     _item, path = streamer.get_media_file(db, media_id)
+    # Hand the database connection back before the video starts. FastAPI only
+    # closes this request's session once the whole response has been sent,
+    # which for a film is when it ends: 15 viewers (the pool's size) then
+    # froze every other request (measured: the library list failed after a
+    # 30 s wait). Nothing below needs the database.
+    db.close()
     file_size = path.stat().st_size
     headers = {
         "Accept-Ranges": "bytes",
@@ -549,10 +592,12 @@ def prepare_hls(
     ] = "original",
     db: Session = Depends(get_db),
 ) -> dict:
-    """Convert a video to HLS (if not already done) and say when it's ready.
+    """Convert a video to HLS (if not already done) and say when playback can start.
 
-    The first time can take a while: FFmpeg converts the whole video before
-    this answers. After that, the saved copy in the cache is reused.
+    The first time, this answers once the first few seconds are converted;
+    the rest converts while you watch ("converting": true, the playlist
+    grows). After that, the saved copy in the cache is reused. 409 = still
+    starting, ask again in a few seconds.
     """
     viewable_item(db, user, media_id)
     profile = streamer.Profile(audio=audio, height=None if quality == "original" else int(quality))
@@ -591,14 +636,21 @@ def hls_versioned_file(media_id: MediaId, version: str, file_name: str, user: Us
     """A playlist or segment of one specific conversion (version).
 
     A version's files never change once it's finished, so browsers may keep
-    them. Only names like "index.m3u8"/"seg_000.ts" and 16-hex-character
-    versions are accepted (see streamer.hls_file).
+    them (while it's still converting, its playlist grows). Only names like
+    "index.m3u8"/"seg_000.ts" and 16-hex-character versions are accepted (see
+    streamer.hls_file).
     """
     check_viewable(user, media_id)
     return _hls_response(streamer.hls_file(media_id, file_name, version), file_name, immutable=True)
 
 
 def _hls_response(path, file_name: str, immutable: bool) -> FileResponse:
+    # Path safety: `path` is never built from raw user input here. Both callers
+    # get it from streamer.hls_file(), which (1) only accepts file names and
+    # versions matching strict patterns (no slashes, no ".."), and (2) calls
+    # streamer.resolve_inside(), which resolves the final path and rejects
+    # anything outside this video's HLS cache folder. So the FileResponse
+    # below can only serve files inside that folder.
     if immutable:
         # "no-cache" = the browser may keep a copy but must ask the server
         # before reusing it (a quick "304 Not Modified" when unchanged). That
@@ -609,8 +661,28 @@ def _hls_response(path, file_name: str, immutable: bool) -> FileResponse:
     else:
         # The current conversion can be replaced, so always check again.
         headers = {"Cache-Control": "no-cache"}
-    media_type = "application/vnd.apple.mpegurl" if file_name == "index.m3u8" else "video/mp2t"
-    return FileResponse(path, media_type=media_type, headers=headers)
+    if file_name == "index.m3u8":
+        # Playlists are tiny. While a video is still converting, its playlist
+        # grows (an HLS "EVENT" playlist), and players start such playlists
+        # at the newest part, as for live TV. EXT-X-START tells them to start
+        # at the beginning instead.
+        text = path.read_text(errors="replace")
+        if "#EXT-X-START" not in text:
+            text = text.replace("#EXTM3U\n", "#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n", 1)
+        # The first segments are 2 s (streamer.HLS_FIRST_SEGMENT_SECONDS), so
+        # FFmpeg's first playlists say TARGETDURATION 2 and later ones 4. HLS
+        # requires it to stay the same (RFC 8216), so report at least 4 from
+        # the start (CodeRabbit review).
+        text = re.sub(
+            r"^#EXT-X-TARGETDURATION:(\d+)$",
+            lambda m: f"#EXT-X-TARGETDURATION:{max(int(m.group(1)), streamer.HLS_SEGMENT_SECONDS)}",
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        return Response(text, media_type="application/vnd.apple.mpegurl", headers=headers)
+    # Safe: `path` was already validated by streamer.hls_file() (see above).
+    return FileResponse(path, media_type="video/mp2t", headers=headers)
 
 
 # ---------------------------------------------------------------------------
@@ -642,11 +714,69 @@ def livetv_refresh(_adult: Adult, db: Session = Depends(get_db)) -> dict:
 def livetv_channels(_adult: Adult, db: Session = Depends(get_db)) -> dict:
     """All channels with what's on now and next, plus whether Live TV is set up.
 
-    If Live TV has been turned off (LIVE_TV_M3U_URL emptied), no channels are
-    listed; the saved ones stay in the database for when it's turned back on.
+    If Live TV has been turned off (no playlist on the page and
+    LIVE_TV_M3U_URL emptied), no channels are listed; the saved ones stay in
+    the database for when it's turned back on.
     """
-    channels = livetv.list_channels(db) if livetv.LIVE_TV_M3U_URL else []
-    return {**livetv.is_configured(), "channels": channels}
+    configured = livetv.is_configured(db)
+    channels = livetv.list_channels(db) if configured["m3u_configured"] else []
+    return {**configured, "channels": channels}
+
+
+class PlaylistLink(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    url: str = Field(min_length=1, max_length=2000)
+
+
+@app.get("/api/livetv/playlist")
+def livetv_playlist(_admin: Admin, db: Session = Depends(get_db)) -> dict:
+    """Where the channel list comes from: "url"/"file" (added on the page), "env" (.env file) or "none".
+
+    A web address is shown shortened (no login or ?query), never in full.
+    """
+    return livetv.playlist_info(db)
+
+
+@app.put("/api/livetv/playlist/url")
+def livetv_playlist_url(link: PlaylistLink, _admin: Admin, db: Session = Depends(get_db)) -> dict:
+    """Use the M3U playlist at this web address. Checked first: a bad link (400) changes nothing.
+
+    Answers with the refresh summary (like POST /api/livetv/refresh).
+    """
+    return livetv.set_playlist_url(db, link.url)
+
+
+@app.put("/api/livetv/playlist/file")
+async def livetv_playlist_file(
+    request: Request,
+    _admin: Admin,
+    name: Annotated[str, Query(max_length=255)] = "playlist.m3u",
+) -> dict:
+    """Use an uploaded M3U file (sent as the request body, at most 50 MB).
+
+    The file is kept in the database, so the automatic refresh keeps reading
+    it. Answers with the refresh summary. 400 if no channels are in it.
+    """
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > livetv.MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="That file is larger than 50 MB.")
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > livetv.MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="That file is larger than 50 MB.")
+
+    def save() -> dict:
+        with SessionLocal() as db:
+            return livetv.set_playlist_file(db, name, bytes(data))
+
+    return await anyio.to_thread.run_sync(save)
+
+
+@app.delete("/api/livetv/playlist")
+def livetv_playlist_remove(_admin: Admin, db: Session = Depends(get_db)) -> dict:
+    """Forget the playlist added on the page (the .env file's LIVE_TV_M3U_URL is used again, if set)."""
+    return livetv.remove_playlist(db)
 
 
 @app.get("/api/livetv/guide")
@@ -672,16 +802,19 @@ async def livetv_stream(channel_id: ChannelId, _adult: Adult) -> Response:
 
     # Look the channel up in a short database session that's closed before
     # streaming starts, so a long viewing doesn't hold a connection.
-    def find_stream_url() -> str | None:
+    def find_stream_url() -> tuple[str, str | None] | None:
         with SessionLocal() as db:
             channel = db.get(LiveChannel, channel_id)
-            return channel.stream_url if channel else None
+            if channel is None:
+                return None
+            return channel.stream_url, livetv.trusted_channel_host(channel, livetv.playlist_source(db))
 
-    stream_url = await anyio.to_thread.run_sync(find_stream_url)
-    if stream_url is None:
+    found = await anyio.to_thread.run_sync(find_stream_url)
+    if found is None:
         raise HTTPException(status_code=404, detail="No Live TV channel with that id.")
+    stream_url, channel_host = found
     try:
-        opened = await livetv.open_stream(stream_url, channel_id, livetv.trusted_channel_host(stream_url))
+        opened = await livetv.open_stream(stream_url, channel_id, channel_host)
     except livetv.LiveTvError as error:
         livetv.remember_failure(channel_id, error)  # for GET .../last-error
         raise
@@ -707,6 +840,20 @@ async def livetv_relay(
     if target is None:
         raise HTTPException(status_code=404, detail="This piece of the channel has expired. Reload the channel.")
     address, channel_host = target
+    if channel_host is not None:
+        # The token was issued while the channel counted as your own file's.
+        # Check that still holds (the playlist may have changed since), or a
+        # kept token would keep the home-network exemption (CodeRabbit review).
+        def still_trusted() -> bool:
+            with SessionLocal() as db:
+                channel = db.get(LiveChannel, channel_id)
+                return (
+                    channel is not None
+                    and livetv.trusted_channel_host(channel, livetv.playlist_source(db)) == channel_host
+                )
+
+        if not await anyio.to_thread.run_sync(still_trusted):
+            channel_host = None
     try:
         opened = await livetv.open_stream(address, channel_id, channel_host, range_header=range_header)
     except livetv.LiveTvError as error:

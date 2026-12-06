@@ -481,6 +481,30 @@ class RoomHub:
 
     def __init__(self) -> None:
         self._rooms: dict[str, set[Connection]] = {}
+        # One lock per room for joining and leaving (see membership).
+        self._membership_locks: dict[str, tuple[asyncio.Lock, list[int]]] = {}
+
+    @contextlib.asynccontextmanager
+    async def membership(self, code: str):
+        """Joining and leaving a room take turns.
+
+        Without this, a quick reconnect with the same member_id (React's
+        development mode reconnects on every page load) could go: old
+        connection leaves the hub -> new connection reuses its member (no open
+        connection holds it any more) -> old connection's clean-up deletes that
+        member. The viewer then vanished from everyone's member list (seen in
+        the browser tests, about 1 run in 10). Each lock is dropped when nobody
+        is waiting for it, so finished rooms leave nothing behind.
+        """
+        lock, users = self._membership_locks.setdefault(code, (asyncio.Lock(), [0]))
+        users[0] += 1
+        try:
+            async with lock:
+                yield
+        finally:
+            users[0] -= 1
+            if users[0] == 0:
+                del self._membership_locks[code]
 
     def join(self, code: str, connection: Connection) -> None:
         self._rooms.setdefault(code, set()).add(connection)
@@ -595,18 +619,25 @@ async def handle_websocket(
     """
     code = normalize_code(room_code)
     await websocket.accept()
-    try:
-        member = await run_db(join_room, code, display_name, member_id, hub.connected_member_ids(code))
-    except WatchPartyError as error:
+    # Choosing the member and joining the hub happen in one turn (see
+    # RoomHub.membership), so no clean-up can delete the member in between.
+    refused: WatchPartyError | None = None
+    async with hub.membership(code or ""):
+        try:
+            member = await run_db(join_room, code, display_name, member_id, hub.connected_member_ids(code))
+        except WatchPartyError as error:
+            refused = error
+        else:
+            connection = Connection(websocket, member["id"], member["display_name"], (client_id or "")[:64] or None)
+            hub.join(code, connection)
+    if refused is not None:
         # Accept-then-close, so the client gets a readable reason and a clear
-        # close code instead of an anonymous refused connection.
+        # close code instead of an anonymous refused connection. (Outside the
+        # lock: a slow client mustn't hold up others joining or leaving.)
         with contextlib.suppress(Exception):
-            await websocket.send_json({"type": "error", "detail": error.message})
-            await websocket.close(code=CLOSE_ROOM_NOT_FOUND, reason=error.message)
+            await websocket.send_json({"type": "error", "detail": refused.message})
+            await websocket.close(code=CLOSE_ROOM_NOT_FOUND, reason=refused.message)
         return
-
-    connection = Connection(websocket, member["id"], member["display_name"], (client_id or "")[:64] or None)
-    hub.join(code, connection)
     logger.info("Watch party %s: %s joined (%d connected)", code, member["display_name"], hub.connection_count(code))
     try:
         # The snapshot must be the first thing this viewer receives. Holding
@@ -633,10 +664,18 @@ async def handle_websocket(
         # Shielded: this clean-up must finish even if the server is stopping
         # or the connection was cancelled mid-way.
         with anyio.CancelScope(shield=True):
+            # Out of the hub at once (not shown as connected while waiting).
             hub.leave(code, connection)
             try:
-                await run_db(leave_room, connection.member_id)
-                if hub.connection_count(code):
+                removed = False
+                async with hub.membership(code):
+                    # A reconnect may have taken this member over meanwhile
+                    # (or after the hub dropped this connection): keep it then,
+                    # and don't tell the others they left.
+                    if connection.member_id not in hub.connected_member_ids(code):
+                        await run_db(leave_room, connection.member_id)
+                        removed = True
+                if removed and hub.connection_count(code):
                     state = await run_db(get_room_state, code, hub.connected_member_ids(code))
                     await hub.broadcast(code, {"type": "member_left", "member": member, "room": state})
             except WatchPartyError:

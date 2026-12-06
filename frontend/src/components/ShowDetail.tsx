@@ -6,7 +6,7 @@ import { Check, Play, X } from "lucide-react";
 import { useState } from "react";
 import { SafeImage } from "@/components/SafeImage";
 import { type MediaItem, tmdbImage } from "@/lib/api";
-import { episodeLabel, isStarted, type Show } from "@/lib/library";
+import { episodeLabel, isStarted, isWatched, type Show } from "@/lib/library";
 import { cn, formatDuration } from "@/lib/utils";
 
 type Props = {
@@ -82,7 +82,7 @@ export function ShowDetail({ show, initialSeason, onOpenEpisode, onPlay, onClose
                     {isStarted(episode) ? ` · ${Math.round(share * 100)}% watched` : ""}
                   </span>
                 </span>
-                {episode.completed && <Check className="text-emerald-300" size={18} aria-label="Watched" />}
+                {isWatched(episode) && <Check className="text-emerald-300" size={18} aria-label="Watched" />}
               </button>
             </li>
           );

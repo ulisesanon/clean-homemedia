@@ -1,0 +1,387 @@
+"""Watch Party rooms (watchparty.py): state changes, members and the live connection."""
+
+import threading
+
+import anyio
+import pytest
+from starlette.websockets import WebSocketDisconnect
+
+from app import watchparty
+from app.db import SessionLocal
+from tests.conftest import FRONTEND_ORIGIN, add_video
+
+pytestmark = pytest.mark.usefixtures("empty_db")
+
+HEADERS = {"Origin": FRONTEND_ORIGIN}
+
+
+@pytest.fixture(autouse=True)
+def no_room_allowance_carry_over():
+    watchparty._rooms_started.clear()
+    yield
+    watchparty._rooms_started.clear()
+
+
+def _new_room(client, media_id: int, name: str = "Host") -> dict:
+    answer = client.post("/api/watchparty/rooms", json={"media_id": media_id, "display_name": name}, headers=HEADERS)
+    assert answer.status_code == 201, answer.text
+    return answer.json()
+
+
+def _post_state(client, code: str, **body) -> dict:
+    answer = client.post(f"/api/watchparty/rooms/{code}/state", json=body, headers=HEADERS)
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+def _socket(client, code: str, **params):
+    query = "&".join(f"{k}={v}" for k, v in params.items())
+    # A full address: the backend only answers to "localhost" (TrustedHostMiddleware),
+    # and the test client would otherwise call itself "testserver".
+    return client.websocket_connect(f"ws://localhost/api/watchparty/ws/{code}?{query}", headers=HEADERS)
+
+
+# ---------------------------------------------------------------------------
+# State over plain HTTP
+# ---------------------------------------------------------------------------
+
+
+def test_new_room_has_a_readable_code_and_starts_paused(admin):
+    created = _new_room(admin, add_video(duration_seconds=600.0))
+    room = created["room"]
+    assert len(room["room_code"]) == watchparty.CODE_LENGTH
+    assert set(room["room_code"]) <= set(watchparty.CODE_ALPHABET)
+    assert room["is_playing"] is False
+    assert room["position_seconds"] == 0
+    assert room["state_version"] == 0
+    assert created["member"]["display_name"] == "Host"
+
+
+def test_only_play_pause_and_seek_change_the_state(admin):
+    code = _new_room(admin, add_video(duration_seconds=600.0))["room"]["room_code"]
+
+    played = _post_state(admin, code, event_type="play", position_seconds=10)
+    assert played["changed"] is True
+    assert played["room"]["state_version"] == 1
+    assert played["room"]["is_playing"] is True
+
+    heartbeat = _post_state(admin, code, event_type="heartbeat", position_seconds=99)
+    assert heartbeat["changed"] is False
+    assert heartbeat["room"]["state_version"] == 1  # a heartbeat never moves anyone
+    assert heartbeat["room"]["position_seconds"] == 10
+
+    seeked = _post_state(admin, code, position_seconds=120)  # a position alone means "seek"
+    assert seeked["event_type"] == "seek"
+    assert seeked["room"]["state_version"] == 2
+    assert seeked["room"]["is_playing"] is True  # a seek keeps playing
+
+    paused = _post_state(admin, code, is_playing=False)
+    assert paused["event_type"] == "pause"
+    assert paused["room"]["state_version"] == 3
+    assert paused["room"]["is_playing"] is False
+
+
+def test_positions_stay_inside_the_video(admin):
+    code = _new_room(admin, add_video(duration_seconds=600.0))["room"]["room_code"]
+    assert _post_state(admin, code, event_type="seek", position_seconds=10_000)["room"]["position_seconds"] == 600
+    for bad in [-1, "nan", "infinity"]:
+        answer = admin.post(
+            f"/api/watchparty/rooms/{code}/state", json={"event_type": "seek", "position_seconds": bad}, headers=HEADERS
+        )
+        assert answer.status_code == 422, bad
+
+
+def test_codes_are_case_insensitive_and_unknown_codes_are_404(admin):
+    code = _new_room(admin, add_video())["room"]["room_code"]
+    assert admin.get(f"/api/watchparty/rooms/{code.lower()}").status_code == 200
+    assert admin.get("/api/watchparty/rooms/ZZZZZZ").status_code == 404
+    assert admin.get("/api/watchparty/rooms/not-a-code").status_code == 404
+    answer = admin.post("/api/watchparty/rooms/ZZZZZZ/state", json={"event_type": "play"}, headers=HEADERS)
+    assert answer.status_code == 404
+
+
+def test_rooms_need_sign_in_and_a_known_video(admin):
+    assert admin.post("/api/watchparty/rooms", json={"media_id": 999}, headers=HEADERS).status_code == 404
+    media_id = add_video()
+    code = _new_room(admin, media_id)["room"]["room_code"]
+    admin.post("/api/auth/logout", headers=HEADERS)
+    assert admin.get(f"/api/watchparty/rooms/{code}").status_code == 401
+    assert admin.post("/api/watchparty/rooms", json={"media_id": media_id}, headers=HEADERS).status_code == 401
+
+
+def test_too_many_rooms_in_an_hour(admin, monkeypatch):
+    monkeypatch.setattr(watchparty, "MAX_ROOMS_PER_HOUR", 2)
+    media_id = add_video()
+    _new_room(admin, media_id)
+    _new_room(admin, media_id)
+    answer = admin.post("/api/watchparty/rooms", json={"media_id": media_id}, headers=HEADERS)
+    assert answer.status_code == 429
+
+
+def test_state_versions_stay_consecutive_under_simultaneous_changes(admin):
+    from concurrent.futures import ThreadPoolExecutor
+
+    code = _new_room(admin, add_video(duration_seconds=600.0))["room"]["room_code"]
+
+    def seek(position):
+        with SessionLocal() as db:
+            state, _changed = watchparty.apply_event(db, code, "seek", float(position), None, None, set())
+            return state["state_version"]
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        versions = sorted(pool.map(seek, range(10, 60, 5)))
+    assert versions == list(range(1, 11))
+
+
+def test_kids_cant_see_a_party_for_a_video_above_their_level(admin):
+    code = _new_room(admin, add_video("Grown-up film", certification="R"))["room"]["room_code"]
+    admin.post(
+        "/api/users",
+        json={"username": "kid", "password": "kid password 1", "is_kid": True, "max_rating_level": 1},
+        headers=HEADERS,
+    )
+    admin.post("/api/auth/logout", headers=HEADERS)
+    admin.post("/api/auth/login", json={"username": "kid", "password": "kid password 1"}, headers=HEADERS)
+    assert admin.get(f"/api/watchparty/rooms/{code}").status_code == 404
+    answer = admin.post(f"/api/watchparty/rooms/{code}/state", json={"event_type": "play"}, headers=HEADERS)
+    assert answer.status_code == 404
+    with _socket(admin, code) as ws:
+        assert ws.receive_json() == {"type": "error", "detail": watchparty.ROOM_NOT_FOUND}
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+    assert closed.value.code == watchparty.CLOSE_ROOM_NOT_FOUND
+
+
+# ---------------------------------------------------------------------------
+# Members
+# ---------------------------------------------------------------------------
+
+
+def test_a_member_id_is_reused_only_when_no_connection_holds_it(admin):
+    code = _new_room(admin, add_video())["room"]["room_code"]
+    with SessionLocal() as db:
+        first = watchparty.join_room(db, code, "Ana", None, set())
+    with SessionLocal() as db:
+        # Coming back (nobody connected with that id): same member, new name kept.
+        again = watchparty.join_room(db, code, "Ana B", first["id"], set())
+    assert again == {"id": first["id"], "display_name": "Ana B"}
+    with SessionLocal() as db:
+        # A second tab while the first is still connected: a member of its own.
+        second_tab = watchparty.join_room(db, code, "Ana", first["id"], {first["id"]})
+    assert second_tab["id"] != first["id"]
+
+
+class _FakeSocket:
+    """Just enough of a WebSocket for handle_websocket, driven by the test."""
+
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+        self.snapshot = anyio.Event()
+        self._incoming = anyio.create_memory_object_stream(10)
+
+    async def accept(self) -> None:
+        pass
+
+    async def send_json(self, message: dict) -> None:
+        self.sent.append(message)
+        if message["type"] == "snapshot":
+            self.snapshot.set()
+
+    async def receive(self) -> dict:
+        return await self._incoming[1].receive()
+
+    async def disconnect(self) -> None:
+        await self._incoming[0].send({"type": "websocket.disconnect"})
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        pass
+
+
+def test_a_quick_reconnect_with_the_same_member_id_keeps_the_viewer_listed(admin, monkeypatch):
+    """The old connection's clean-up must not delete the member the new one took over.
+
+    The old connection's database clean-up is made slow (it starts, then
+    waits), and the new connection arrives in the middle of it every time, as
+    with React's development mode reconnecting. Before the fix, the new
+    connection reused the member and the late delete removed it from the room.
+    """
+    code = _new_room(admin, add_video())["room"]["room_code"]
+    cleanup_started = threading.Event()
+    cleanup_done = threading.Event()
+    reconnect_chose_member = threading.Event()
+    real_leave_room, real_join_room = watchparty.leave_room, watchparty.join_room
+
+    def slow_leave_room(db, member_id):
+        cleanup_started.set()
+        # Without the fix the reconnect picks its member now, while this
+        # delete is pending: wait for that, so the delete comes after it. With
+        # the fix the reconnect waits for this clean-up, so this times out.
+        reconnect_chose_member.wait(1)
+        real_leave_room(db, member_id)
+        cleanup_done.set()
+
+    def watched_join_room(*args):
+        try:
+            return real_join_room(*args)
+        finally:
+            if cleanup_started.is_set():
+                reconnect_chose_member.set()
+
+    monkeypatch.setattr(watchparty, "leave_room", slow_leave_room)
+    monkeypatch.setattr(watchparty, "join_room", watched_join_room)
+
+    async def scenario() -> tuple[int, list[int]]:
+        old, new = _FakeSocket(), _FakeSocket()
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(watchparty.handle_websocket, old, code, "Host", None, "tab")
+            await old.snapshot.wait()
+            member_id = old.sent[0]["you"]["id"]
+            await old.disconnect()
+            # Wait (without blocking the event loop) until the clean-up is on
+            # its way: the old connection has left the hub by then.
+            while not cleanup_started.is_set():
+                await anyio.sleep(0.01)
+            tasks.start_soon(watchparty.handle_websocket, new, code, "Host", member_id, "tab")
+            await new.snapshot.wait()
+            me = new.sent[0]["you"]["id"]
+            with anyio.fail_after(5):
+                while not cleanup_done.is_set():
+                    await anyio.sleep(0.01)
+            state = await watchparty.run_db(watchparty.get_room_state, code, watchparty.hub.connected_member_ids(code))
+            await new.disconnect()
+        return me, [m["id"] for m in state["members"]]
+
+    me, listed = anyio.run(scenario)
+    assert me in listed
+
+
+def test_a_member_of_another_room_isnt_borrowed(admin):
+    media_id = add_video()
+    room_a = _new_room(admin, media_id)
+    room_b = _new_room(admin, media_id)["room"]["room_code"]
+    with SessionLocal() as db:
+        joined = watchparty.join_room(db, room_b, "Guest", room_a["member"]["id"], set())
+    assert joined["id"] != room_a["member"]["id"]
+
+
+def test_deleting_the_video_deletes_its_rooms(admin):
+    from app.models import MediaItem, WatchPartyRoom
+
+    media_id = add_video()
+    _new_room(admin, media_id)
+    with SessionLocal() as db:
+        db.delete(db.get(MediaItem, media_id))
+        db.commit()
+        assert db.query(WatchPartyRoom).count() == 0
+
+
+# ---------------------------------------------------------------------------
+# The live connection (WebSocket)
+# ---------------------------------------------------------------------------
+
+
+def test_snapshot_comes_first_then_acks_and_syncs(admin):
+    code = _new_room(admin, add_video(duration_seconds=600.0))["room"]["room_code"]
+    with _socket(admin, code, display_name="Ana", client_id="tab1") as ws:
+        snapshot = ws.receive_json()
+        assert snapshot["type"] == "snapshot"
+        assert snapshot["you"]["display_name"] == "Ana"
+        assert snapshot["room"]["room_code"] == code
+        me = snapshot["you"]["id"]
+        assert me in [m["id"] for m in snapshot["room"]["members"] if m["connected"]]
+
+        ws.send_json({"type": "play", "position_seconds": 30})
+        ack = ws.receive_json()
+        assert ack["type"] == "ack"
+        assert ack["source_member_id"] == me
+        assert ack["client_id"] == "tab1"
+        assert ack["room"]["state_version"] == 1
+
+        ws.send_json({"type": "heartbeat", "position_seconds": 500})
+        sync = ws.receive_json()
+        assert sync["type"] == "sync"
+        assert sync["room"]["state_version"] == 1
+
+
+def test_changes_reach_others_without_echoing_to_the_sender(admin):
+    code = _new_room(admin, add_video(duration_seconds=600.0))["room"]["room_code"]
+    with _socket(admin, code, display_name="Ana") as ana:
+        ana_id = ana.receive_json()["you"]["id"]
+        with _socket(admin, code, display_name="Ben") as ben:
+            assert ben.receive_json()["type"] == "snapshot"
+            joined = ana.receive_json()
+            assert joined["type"] == "member_joined"
+            assert joined["member"]["display_name"] == "Ben"
+
+            ana.send_json({"type": "seek", "position_seconds": 42, "client_id": "a-1"})
+            assert ana.receive_json()["type"] == "ack"
+            state = ben.receive_json()
+            assert state["type"] == "state"
+            assert state["event_type"] == "seek"
+            assert state["source_member_id"] == ana_id
+            assert state["client_id"] == "a-1"
+            assert state["room"]["position_seconds"] == 42
+
+            # A change over plain HTTP reaches everyone connected.
+            _post_state(admin, code, event_type="pause", member_id=ana_id)
+            assert ana.receive_json()["type"] == "state"
+            assert ben.receive_json()["type"] == "state"
+        left = ana.receive_json()
+        assert left["type"] == "member_left"
+        assert left["member"]["display_name"] == "Ben"
+
+
+def test_bad_messages_get_an_error_and_the_connection_stays_open(admin):
+    code = _new_room(admin, add_video())["room"]["room_code"]
+    with _socket(admin, code) as ws:
+        ws.receive_json()
+        for bad in [
+            "not json",
+            "[1, 2]",
+            '{"type": "dance"}',
+            '{"type": "seek"}',
+            '{"type": "play", "is_playing": "yes"}',
+        ]:
+            ws.send_text(bad)
+            answer = ws.receive_json()
+            assert answer["type"] == "error", bad
+        ws.send_text("x" * (watchparty.MAX_MESSAGE_CHARS + 1))
+        assert ws.receive_json() == {"type": "error", "detail": "Message too large."}
+        ws.send_bytes(b"\x00\x01")
+        assert ws.receive_json()["type"] == "error"
+        ws.send_json({"type": "pause"})
+        assert ws.receive_json()["type"] == "ack"  # still working
+
+
+def test_too_many_messages_are_slowed_down(admin, monkeypatch):
+    monkeypatch.setattr(watchparty, "RATE_LIMIT_MESSAGES", 3)
+    code = _new_room(admin, add_video())["room"]["room_code"]
+    with _socket(admin, code) as ws:
+        ws.receive_json()
+        answers = []
+        for _ in range(4):
+            ws.send_json({"type": "heartbeat"})
+            answers.append(ws.receive_json()["type"])
+    assert answers == ["sync", "sync", "sync", "error"]
+
+
+def test_unknown_room_closes_with_4404(admin):
+    with _socket(admin, "ZZZZZZ") as ws:
+        assert ws.receive_json() == {"type": "error", "detail": watchparty.ROOM_NOT_FOUND}
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+    assert closed.value.code == watchparty.CLOSE_ROOM_NOT_FOUND
+
+
+def test_socket_needs_sign_in_and_the_frontends_origin(admin):
+    code = _new_room(admin, add_video())["room"]["room_code"]
+    with (
+        pytest.raises(WebSocketDisconnect),
+        admin.websocket_connect(
+            f"ws://localhost/api/watchparty/ws/{code}", headers={"Origin": "https://evil.example"}
+        ) as ws,
+    ):
+        ws.receive_json()
+    admin.post("/api/auth/logout", headers=HEADERS)
+    with pytest.raises(WebSocketDisconnect), _socket(admin, code) as ws:
+        ws.receive_json()

@@ -76,6 +76,9 @@ export type MediaItem = {
   position_seconds: number;
   completed: boolean;
   progress_updated_at: string | null;
+  // How many times you finished it (kept when you start it again), and when last.
+  times_finished: number;
+  last_finished_at: string | null;
   hidden: boolean;
 };
 
@@ -85,12 +88,15 @@ export type Progress = {
   duration_seconds: number | null;
   completed: boolean;
   updated_at: string | null;
+  times_finished: number;
+  last_finished_at: string | null;
 };
 
 export type HlsInfo = {
   playlist_url: string;
   segment_count: number;
   cached: boolean;
+  converting: boolean; // true while the rest is still being converted (watch meanwhile)
   audio_track: number;
   max_height: number | null;
 };
@@ -395,6 +401,27 @@ export type LiveTvRefreshSummary = {
 export const getLiveChannels = (signal?: AbortSignal) =>
   call<LiveChannelList>("/api/livetv/channels", { signal });
 export const refreshLiveTv = () => call<LiveTvRefreshSummary>("/api/livetv/refresh", { method: "POST" });
+// Where the channel list comes from: a link or file added on the Live TV
+// page, the .env file's LIVE_TV_M3U_URL, or nothing yet. Administrators only.
+// The address is shortened by the backend (no login), never shown in full.
+export type LivePlaylistInfo = {
+  origin: "url" | "file" | "env" | "none";
+  address: string | null;
+  file_name: string | null;
+  updated_at: string | null;
+  env_configured: boolean;
+};
+
+export const getLivePlaylist = () => call<LivePlaylistInfo>("/api/livetv/playlist");
+export const setLivePlaylistUrl = (url: string) =>
+  call<LiveTvRefreshSummary>("/api/livetv/playlist/url", json("PUT", { url }));
+export const uploadLivePlaylist = (file: File) =>
+  call<LiveTvRefreshSummary>(`/api/livetv/playlist/file?name=${encodeURIComponent(file.name)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: file,
+  });
+export const removeLivePlaylist = () => call<LiveTvRefreshSummary>("/api/livetv/playlist", { method: "DELETE" });
 export const liveStreamUrl = (channelId: number) => `${apiUrl()}/api/livetv/stream/${channelId}`;
 
 // Why a channel just failed to play, in the backend's words (e.g. "The

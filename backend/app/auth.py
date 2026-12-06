@@ -269,6 +269,15 @@ def create_first_admin(
     db.add(user)
     db.flush()
     db.execute(update(WatchProgress).where(WatchProgress.user_id.is_(None)).values(user_id=user.id))
+    # ...and its finished titles get their watch history now, as the start-up
+    # fill-in (db._add_missing_columns) would, so they show as watched at once.
+    db.execute(
+        text(
+            "INSERT INTO watch_history (user_id, media_id, finished_at) "
+            "SELECT user_id, media_id, updated_at FROM watch_progress WHERE completed AND user_id = :user_id"
+        ),
+        {"user_id": user.id},
+    )
     db.commit()
     return _snapshot(user)
 

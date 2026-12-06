@@ -1,13 +1,13 @@
 // Starting HLS playback of a library video, shared by the player and Watch Party.
 //
-// Steps: ask the backend to prepare (convert) the video, waiting if it's
-// already being converted (the backend answers 409 at once and we ask again
-// every 3 seconds, so no request is held open), then play the playlist with
-// hls.js (Chrome, Firefox, Edge) or natively (Safari). The sign-in cookie is
-// sent with every playlist and segment request.
+// Steps: ask the backend to prepare (convert) the video. It answers as soon
+// as the first few seconds are ready and converts the rest while you watch
+// (if it's still starting, it answers 409 and we ask again every 3 seconds).
+// Then play the playlist with hls.js (Chrome, Firefox, Edge) or natively
+// (Safari). The sign-in cookie is sent with every playlist and segment request.
 
 import type Hls from "hls.js";
-import { ApiError, apiUrl, type HlsInfo, prepareHls, type Quality } from "@/lib/api";
+import { ApiError, apiUrl, type HlsInfo, type MediaItem, prepareHls, type Quality } from "@/lib/api";
 
 // Codecs a browser can actually decode. DTS and Dolby (ac3) are what Blu-rays
 // use; the picture still plays, but the sound stays silent. Those files are
@@ -53,9 +53,10 @@ export async function attachHls(
   audio: number,
   quality: Quality,
   { onStatus, onBusy, onError, isCancelled }: Callbacks,
+  startPosition = 0,
 ): Promise<{ hls: Hls | null; info: HlsInfo } | null> {
   onBusy(true);
-  onStatus("Preparing a copy this browser can play, with sound. The first time takes a little while.");
+  onStatus("Preparing HLS… playback starts as soon as the first seconds are ready.");
   let info: HlsInfo;
   try {
     for (;;) {
@@ -64,7 +65,7 @@ export async function attachHls(
         break;
       } catch (err) {
         if (!(err instanceof ApiError && err.status === 409) || isCancelled()) throw err;
-        onStatus("Converting for HLS… (already in progress, checking again every few seconds)");
+        onStatus("Starting the conversion… (checking again every few seconds)");
         await new Promise((resolve) => setTimeout(resolve, 3000));
         if (isCancelled()) return null;
       }
@@ -73,7 +74,11 @@ export async function attachHls(
     if (!isCancelled()) onBusy(false);
   }
   if (isCancelled()) return null;
-  onStatus(`HLS ready: ${info.segment_count} segments${info.cached ? " (from the cache)" : " (just converted)"}.`);
+  onStatus(
+    info.converting
+      ? "Converting while you watch: the rest is being prepared. Skipping ahead works up to the part that's ready."
+      : `HLS ready: ${info.segment_count} segments${info.cached ? " (from the cache)" : " (just converted)"}.`,
+  );
   const playlist = `${apiUrl()}${info.playlist_url}`;
 
   // hls.js is loaded only when needed, so the page stays light.
@@ -88,6 +93,21 @@ export async function attachHls(
       xhrSetup: (xhr) => {
         xhr.withCredentials = true;
       },
+      // Fetch the resume spot first instead of the opening seconds (the
+      // player then jumps there anyway). Only for a finished conversion: a
+      // running one may not have reached that spot yet, and the player
+      // already waits for it (handleDurationChange in Player.tsx).
+      startPosition: startPosition > 0 && !info.converting ? startPosition : -1,
+      // Keep up to 60 s ahead (hls.js default: 30 s), so Starlink's short
+      // dropouts (satellite handovers) don't stall playback. hls.js always
+      // fills maxBufferLength, even past maxBufferSize (that only stops it
+      // going further, up to maxMaxBufferLength), so 60 s is the real target:
+      // ~150 MB at the 20 Mbps ceiling, ~22 MB at 720p. At most 90 s already
+      // watched is kept, so long films don't keep growing memory.
+      maxBufferLength: 60,
+      maxMaxBufferLength: 60,
+      maxBufferSize: 120 * 1000 * 1000,
+      backBufferLength: 90,
     });
     let lastRecovery = 0;
     // Error handling as in the hls.js API docs: non-fatal errors are retried
@@ -163,7 +183,45 @@ export async function loadSubtitleCues(url: string, signal: AbortSignal): Promis
   return parseVtt(await res.text());
 }
 
-// Kept for callers that still want a blob address. The players draw cues themselves.
+// Can this browser play the file as it is ("Direct stream")? Asked of the
+// browser itself (canPlayType) from the file's container and codecs, which
+// the library already knows. If not, the player uses HLS, which converts it
+// (just a quick repackage when the picture is already H.264; see
+// streamer.can_copy_video). If the browser says yes but then fails anyway,
+// the player still switches to HLS by itself (see Player.tsx).
+const VIDEO_CODECS: Record<string, string> = {
+  h264: "avc1.640028",
+  hevc: "hvc1.1.6.L120.90",
+  vp8: "vp8",
+  vp9: "vp09.00.10.08",
+  av1: "av01.0.08M.08",
+};
+const AUDIO_CODECS: Record<string, string> = {
+  aac: "mp4a.40.2",
+  mp3: "mp4a.6B",
+  opus: "opus",
+  vorbis: "vorbis",
+  flac: "flac",
+  ac3: "ac-3",
+  eac3: "ec-3",
+};
+
+export function canPlayDirect(item: Pick<MediaItem, "file_path" | "video_codec" | "audio_codec">): boolean {
+  if (typeof document === "undefined") return true; // not in a browser (never used there)
+  const extension = item.file_path.split(".").pop()?.toLowerCase() ?? "";
+  // MKV, AVI, TS, WMV...: browsers don't reliably play these containers.
+  const mime = extension === "webm" ? "video/webm" : ["mp4", "m4v", "mov"].includes(extension) ? "video/mp4" : null;
+  if (!mime) return false;
+  const video = item.video_codec ? VIDEO_CODECS[item.video_codec] : undefined;
+  const audio = item.audio_codec ? AUDIO_CODECS[item.audio_codec] : undefined;
+  if ((item.video_codec && !video) || (item.audio_codec && !audio)) return false; // a codec we don't know
+  const codecs = [video, audio].filter(Boolean).join(", ");
+  return document.createElement("video").canPlayType(codecs ? `${mime}; codecs="${codecs}"` : mime) !== "";
+}
+
+// Subtitles are fetched with the sign-in cookie and handed to the <track>
+// element as a local "blob:" address, because a <track> from another port
+// would need extra cross-site permissions to load.
 export async function subtitleBlobUrl(url: string, signal: AbortSignal): Promise<string> {
   const res = await fetch(url, { credentials: "include", signal });
   if (!res.ok) {
@@ -171,4 +229,57 @@ export async function subtitleBlobUrl(url: string, signal: AbortSignal): Promise
     throw new Error(typeof body?.detail === "string" ? body.detail : `HTTP ${res.status}`);
   }
   return URL.createObjectURL(await res.blob());
+}
+
+// Watching away from home (over Tailscale and Starlink), the upload from the
+// server is often only 5 to 25 Mbps and changes by the minute, while a
+// Blu-ray copy can need 30 to 80 Mbps. So away from home, a video whose
+// average data rate is above REMOTE_MAX_BITS_PER_SECOND plays as a smaller
+// HLS conversion by default (720p, capped at 3 Mbps). Choosing a quality or
+// Direct stream by hand still works. "Away" is a guess from the address the
+// page was opened with: localhost, home-network addresses (192.168.x.x,
+// 10.x.x.x, 172.16-31.x.x), names ending in .local/.lan/.home.arpa and
+// one-word names like "razer" count as home; everything else (a Tailscale
+// 100.x address or *.ts.net name, a public domain) counts as away.
+export const REMOTE_MAX_BITS_PER_SECOND = 6_000_000;
+
+export function isAwayFromHome(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host || host === "localhost" || host.endsWith(".localhost") || host === "::1") return false;
+  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    const home = a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254);
+    return !home;
+  }
+  if (host.includes(":")) {
+    // Tailscale's IPv6 addresses (fd7a:115c:a1e0::/48) sit inside the private
+    // range, so check them first (CodeRabbit review).
+    if (host.startsWith("fd7a:115c:a1e0:")) return true;
+    return !/^(fe80:|fc|fd)/.test(host); // IPv6: link-local and private ranges are home
+  }
+  if ([".local", ".lan", ".home.arpa", ".internal"].some((ending) => host.endsWith(ending))) return false;
+  return host.includes("."); // "razer" = home; "razer.tail1234.ts.net" or a domain = away
+}
+
+function pageHostname(): string {
+  return typeof window === "undefined" ? "localhost" : window.location.hostname;
+}
+
+type SizeInfo = Pick<MediaItem, "file_size_bytes" | "duration_seconds" | "height">;
+
+// True if this video is likely too big to play smoothly from here.
+export function tooBigForHere(item: SizeInfo, hostname = pageHostname()): boolean {
+  if (!isAwayFromHome(hostname)) return false;
+  if (item.duration_seconds && item.duration_seconds > 0 && item.file_size_bytes > 0) {
+    return (item.file_size_bytes * 8) / item.duration_seconds > REMOTE_MAX_BITS_PER_SECOND;
+  }
+  return (item.height ?? 0) > 720; // length unknown: go by picture size
+}
+
+// The HLS quality to start with when you haven't picked one yourself.
+export function autoQuality(item: SizeInfo, hostname = pageHostname()): Quality {
+  if (!tooBigForHere(item, hostname)) return "original";
+  const height = item.height ?? 1080;
+  return height > 720 ? "720" : height > 480 ? "480" : "original";
 }
