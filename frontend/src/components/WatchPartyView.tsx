@@ -147,8 +147,13 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
     socket.current = ws;
     ws.onopen = () => setConnection("connected");
     ws.onclose = (event) => {
+      // A connection this page closed itself (leaving, or React's development
+      // mode connecting twice) says nothing about the current one: its late
+      // "close" showed "closed" while the new connection was open (seen in the
+      // browser tests).
+      if (closedByUs) return;
       setConnection("closed");
-      if (!closedByUs) setNotice(event.reason || "The connection to the party closed.");
+      setNotice(event.reason || "The connection to the party closed.");
     };
     ws.onmessage = (event) => {
       const receivedAt = performance.now();

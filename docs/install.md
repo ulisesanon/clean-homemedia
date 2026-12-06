@@ -141,7 +141,7 @@ docker compose up -d
 **Pull origin**. Then rebuild and start:
 
 ```bash
-docker compose up --build
+docker compose up --build --force-recreate
 ```
 
 **Use your real video library** instead of `test-media` (replace the path

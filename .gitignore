@@ -25,3 +25,8 @@ livetv/*
 
 # Nightly database backups (made by the backup container; keep them out of GitHub)
 backups/
+
+# Browser tests: test videos, logs and reports made by each run
+frontend/e2e/.run/
+frontend/test-results/
+frontend/playwright-report/
