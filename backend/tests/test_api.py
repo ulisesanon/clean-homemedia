@@ -149,3 +149,17 @@ def test_kids_only_see_titles_rated_for_them(admin):
     assert admin.get(f"/api/progress/{for_teens}").status_code == 404
     assert admin.get(f"/api/progress/{unrated}").status_code == 404
     assert admin.get("/api/livetv/channels").status_code == 403  # kids get no Live TV
+
+
+def test_watch_party_socket_needs_sign_in(client):
+    """The Watch Party WebSocket closes with "sign in first" (4401) and sends no room state."""
+    from starlette.websockets import WebSocketDisconnect
+
+    from app.deps import CLOSE_NOT_SIGNED_IN
+
+    with pytest.raises(WebSocketDisconnect) as closed:
+        with client.websocket_connect(
+            "ws://localhost/api/watchparty/ws/ABCDEF", headers={"Origin": FRONTEND_ORIGIN}
+        ) as socket:
+            socket.receive_json()
+    assert closed.value.code == CLOSE_NOT_SIGNED_IN
