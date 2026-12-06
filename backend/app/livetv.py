@@ -36,6 +36,7 @@ Every problem (feed not set, unreachable, malformed) becomes a clear warning
 in the refresh summary instead of a crash.
 """
 
+import base64
 import contextlib
 import hashlib
 import io
@@ -279,6 +280,46 @@ def load_checked_feed(location: str) -> bytes:
 def _as_text(data: bytes) -> str:
     """Decode a feed, tolerating a byte-order mark and stray bad bytes."""
     return data.decode("utf-8-sig", errors="replace")
+
+
+_BASE64_BODY = re.compile(r"^[A-Za-z0-9+/_-]+={0,2}$")
+
+
+def unwrap_base64_m3u(text: str) -> tuple[str, list[str]]:
+    """If the playlist file is Base64-wrapped M3U, unwrap it once.
+
+    Some lists are stored as one Base64 blob instead of plain ``#EXTM3U`` text.
+    This only decodes encoding (Base64) — it is not a password unlocker. Nested
+    or encrypted wrappers are left alone.
+    """
+    stripped = text.strip().lstrip("\ufeff")
+    if not stripped or stripped.startswith("#EXT"):
+        return text, []
+
+    compact = re.sub(r"\s+", "", stripped)
+    if len(compact) < 32 or not _BASE64_BODY.fullmatch(compact):
+        return text, []
+
+    padded = compact + ("=" * (-len(compact) % 4))
+    raw: bytes | None = None
+    for decoder in (base64.b64decode, base64.urlsafe_b64decode):
+        try:
+            raw = decoder(padded, validate=False)
+            break
+        except Exception:
+            continue
+    if raw is None:
+        return text, []
+
+    try:
+        decoded = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return text, []
+
+    body = decoded.strip().lstrip("\ufeff")
+    if not (body.startswith("#EXTM3U") or body.startswith("#EXTINF")):
+        return text, []
+    return decoded, ["playlist was Base64-encoded; decoded it"]
 
 
 # ---------------------------------------------------------------------------
@@ -578,6 +619,7 @@ def set_playlist_url(db: Session, url: str) -> dict:
             text = _as_text(load_checked_feed(url))
         except FeedError as error:
             raise LiveTvError(400, f"Couldn't load that playlist: {error}") from error
+        text, _b64 = unwrap_base64_m3u(text)
         parsed = parse_m3u(text)
         if not parsed[0]:
             raise LiveTvError(400, "No channels were found at that address. Is it an M3U playlist?")
@@ -590,6 +632,7 @@ def set_playlist_file(db: Session, file_name: str, data: bytes) -> dict:
     if len(data) > MAX_UPLOAD_BYTES:
         raise LiveTvError(413, f"That file is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB.")
     text = _as_text(data).replace("\x00", "")
+    text, _b64 = unwrap_base64_m3u(text)
     parsed = parse_m3u(text)
     if not parsed[0]:
         raise LiveTvError(400, "No channels were found in that file. Is it an M3U playlist?")
@@ -652,7 +695,12 @@ def _refresh(db: Session, parsed: tuple[list[ParsedChannel], list[str]] | None =
         summary["status"] = "not_configured"
     else:
         try:
-            channels, m3u_warnings = parsed if parsed is not None else parse_m3u(_read_playlist(db, source))
+            if parsed is not None:
+                channels, m3u_warnings = parsed
+            else:
+                playlist_text, b64_warnings = unwrap_base64_m3u(_read_playlist(db, source))
+                warnings += [f"playlist: {w}" for w in b64_warnings]
+                channels, m3u_warnings = parse_m3u(playlist_text)
             warnings += [f"playlist: {w}" for w in m3u_warnings]
             if channels:
                 _save_channels(db, channels, from_local_file=source_is_local(source))
