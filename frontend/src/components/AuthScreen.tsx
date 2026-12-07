@@ -10,6 +10,7 @@ import {
   listProfiles,
   type PublicProfile,
   resetPinWithAdmin,
+  setAdminPinWithSetupCode,
   setupFirstAccount,
   signInProfile,
   type User,
@@ -28,21 +29,20 @@ function FirstSetup({ onSignedIn }: { onSignedIn: (user: User) => void }) {
   const [displayName, setDisplayName] = useState("");
   const [setupCode, setSetupCode] = useState("");
   const [pin, setPin] = useState("");
-  const [usePin, setUsePin] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const field = "w-full rounded-xl bg-white/5 px-4 py-3 text-white ring-1 ring-white/10 outline-none focus:ring-2 focus:ring-accent";
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (usePin && pin.length !== 4 && pin.length !== 6) {
-      setError("Choose a 4- or 6-digit PIN, or turn PIN off.");
+    if (pin.length !== 4 && pin.length !== 6) {
+      setError("Choose a 4- or 6-digit PIN. The administrator's profile always has one.");
       return;
     }
     setBusy(true);
     setError(null);
     try {
-      const { user } = await setupFirstAccount(displayName || "Admin", usePin ? pin : null, setupCode);
+      const { user } = await setupFirstAccount(displayName || "Admin", pin, setupCode);
       onSignedIn(user);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -79,11 +79,8 @@ function FirstSetup({ onSignedIn }: { onSignedIn: (user: User) => void }) {
           <span>Your name</span>
           <input className={field} value={displayName} onChange={(e) => setDisplayName(e.target.value)} required />
         </label>
-        <label className="flex items-center gap-2 text-sm text-white/70">
-          <input type="checkbox" checked={usePin} onChange={(e) => { setUsePin(e.target.checked); setPin(""); }} />
-          Require a PIN for this profile
-        </label>
-        {usePin && <PinPad value={pin} onChange={setPin} disabled={busy} label="Choose a PIN" />}
+        <p className="text-sm text-white/70">Choose a PIN. The administrator&apos;s profile always needs one.</p>
+        <PinPad value={pin} onChange={setPin} disabled={busy} label="Choose a PIN" />
         {error && (
           <p role="alert" data-testid="auth-error" className="text-sm text-rose-300">
             {error}
@@ -152,7 +149,8 @@ function ProfilePicker({ onSignedIn }: { onSignedIn: (user: User) => void }) {
 
   async function openProfile(profile: PublicProfile) {
     setTapError(null);
-    if (profile.uses_pin) {
+    // An admin tile never opens with a tap: one without a PIN sets one first.
+    if (profile.uses_pin || profile.is_admin) {
       setSelected(profile);
       return;
     }
@@ -443,6 +441,10 @@ function UnlockProfile({
     };
   }, [pin, profile.id, profile.password_login, resetting, onSignedIn]);
 
+  if (profile.is_admin && !profile.uses_pin) {
+    return <AdminPinWithSetupCode profile={profile} onBack={onBack} onSignedIn={onSignedIn} />;
+  }
+
   if (resetting) {
     return (
       <ResetPinFlow
@@ -622,6 +624,7 @@ function ResetPinFlow({ profile, onBack, onDone }: { profile: PublicProfile; onB
         <div className="w-full max-w-sm space-y-4">
           <p className="text-center text-white/70">New PIN for {profile.display_name}</p>
           <PinPad value={newPin} onChange={setNewPin} disabled={busy} label="New PIN" />
+          {!profile.is_admin && (
           <button
             type="button"
             disabled={busy || !admin}
@@ -637,9 +640,75 @@ function ResetPinFlow({ profile, onBack, onDone }: { profile: PublicProfile; onB
           >
             Remove PIN instead (tap to enter)
           </button>
+          )}
           {busy && <p className="text-center text-sm text-white/50">Saving…</p>}
         </div>
       )}
+    </main>
+  );
+}
+
+// An administrator left without a PIN by an early test version: the admin
+// tile never opens with a tap, so a PIN is set with the setup code from the
+// server's log (only whoever runs the server can read it).
+function AdminPinWithSetupCode({
+  profile,
+  onBack,
+  onSignedIn,
+}: {
+  profile: PublicProfile;
+  onBack: () => void;
+  onSignedIn: (user: User) => void;
+}) {
+  const [setupCode, setSetupCode] = useState("");
+  const [pin, setPin] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const field = "w-full rounded-xl bg-white/5 px-4 py-3 text-white ring-1 ring-white/10 outline-none focus:ring-2 focus:ring-accent";
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (pin.length !== 4 && pin.length !== 6) {
+      setError("Choose a 4- or 6-digit PIN.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const { user } = await setAdminPinWithSetupCode(profile.id, setupCode, pin);
+      onSignedIn(user);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="room flex min-h-screen flex-col items-center justify-center px-4 py-10">
+      <button type="button" onClick={onBack} className="mb-8 flex items-center gap-2 text-sm text-white/60 hover:text-white">
+        <ArrowLeft size={16} /> Profiles
+      </button>
+      <form onSubmit={submit} className="w-full max-w-sm space-y-4" aria-label="Set the administrator's PIN" data-testid="admin-pin-setup">
+        <h2 className="text-2xl font-semibold text-white">{profile.display_name} needs a PIN</h2>
+        <p className="text-sm text-white/60">
+          The administrator&apos;s profile always has a PIN. To set it, enter the setup code from the server&apos;s log
+          (run <code className="text-white/70">docker compose logs backend</code> on the server and look for &ldquo;setup code&rdquo;).
+        </p>
+        <label className="block space-y-1.5 text-sm font-medium text-white/80">
+          <span>Setup code</span>
+          <input className={field} autoComplete="off" spellCheck={false} value={setupCode} onChange={(e) => setSetupCode(e.target.value)} required />
+        </label>
+        <PinPad value={pin} onChange={setPin} disabled={busy} label="Choose a PIN" />
+        {error && (
+          <p role="alert" className="text-sm text-rose-300">
+            {error}
+          </p>
+        )}
+        <button type="submit" disabled={busy} className="w-full rounded-xl bg-white px-4 py-3 font-semibold text-black disabled:opacity-50">
+          {busy ? "Saving…" : "Set PIN and continue"}
+        </button>
+      </form>
     </main>
   );
 }

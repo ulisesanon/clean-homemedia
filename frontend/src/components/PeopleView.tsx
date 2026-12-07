@@ -129,6 +129,7 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
             </button>
           </div>
           <PinPad value={newPin} onChange={setNewPin} disabled={resetBusy} label={`New PIN for ${resetting.display_name}`} />
+          {!resetting.is_admin && (
           <button
             type="button"
             disabled={resetBusy}
@@ -143,6 +144,7 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
           >
             Remove PIN (tap to enter)
           </button>
+          )}
           {resetBusy && <p className="text-sm text-white/60">Saving…</p>}
         </div>
       )}
@@ -203,7 +205,11 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
                 <KeyRound size={14} aria-hidden="true" /> {u.uses_pin ? "Reset PIN" : "Add PIN"}
               </button>
             )}
-            {!u.is_kid && !u.is_admin && (
+            {!u.is_kid && !u.is_admin && !u.uses_pin && (
+              // The administrator's profile always has a PIN.
+              <span className="text-xs text-white/60">Add a PIN to make them administrator</span>
+            )}
+            {!u.is_kid && !u.is_admin && u.uses_pin && (
               <button
                 type="button"
                 data-testid="make-admin"

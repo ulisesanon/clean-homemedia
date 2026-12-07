@@ -27,6 +27,7 @@ PUBLIC_PATHS = {
     "/api/auth/setup",
     "/api/auth/profiles",
     "/api/auth/reset-pin",
+    "/api/auth/admin-pin",  # needs the setup code from the backend's log
     "/api/hooks/library",
 }
 # POST /api/auth/profiles (add a household profile from Who's watching) is the

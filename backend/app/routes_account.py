@@ -198,6 +198,23 @@ def setup(body: FirstAccountIn, request: Request, response: Response, db: Sessio
     return {"user": _with_secret_fields(db, user.id), "must_set_pin": False}
 
 
+class AdminPinIn(BaseModel):
+    admin_profile_id: int = Field(ge=1, le=MAX_ROW_ID)
+    setup_code: str = Field(default="", max_length=32)
+    pin: str | None = Field(default=None, max_length=6)
+
+
+@router.post("/api/auth/admin-pin")
+def set_admin_pin(body: AdminPinIn, request: Request, response: Response, db: Session = Depends(get_db)) -> dict:
+    """Give an administrator who has no PIN one, using the setup code from the
+    backend's log, and sign in. Refused (409) once the admin has a PIN."""
+    user = auth.set_admin_pin_with_setup_code(db, body.admin_profile_id, body.setup_code, body.pin, _address(request))
+    token, device_token = auth.start_session(db, user.id)
+    _set_session_cookie(response, token, request)
+    _remember_device(db, response, request, device_token)
+    return {"user": _with_secret_fields(db, user.id), "must_set_pin": False}
+
+
 @router.post("/api/auth/login")
 def login(body: PinLoginIn, request: Request, response: Response, db: Session = Depends(get_db)) -> dict:
     token, user, device_token = auth.login(
