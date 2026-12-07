@@ -101,7 +101,7 @@ export function SearchBar({ onOpenLibraryHit, autoFocus = false }: Props) {
       </label>
 
       {open && (
-        <div data-testid="search-results" className="absolute z-40 mt-2 max-h-[65vh] w-full overflow-y-auto rounded-2xl bg-[#111318] p-3 shadow-2xl ring-1 ring-white/10">
+        <div data-testid="search-results" className="absolute z-40 mt-2 max-h-[min(65vh,calc(100dvh-11rem))] w-full overflow-y-auto rounded-2xl bg-[#111318] p-3 shadow-2xl ring-1 ring-white/10">
           {error && <p className="p-2 text-sm text-rose-300">{error}</p>}
           {results && (
             <>
