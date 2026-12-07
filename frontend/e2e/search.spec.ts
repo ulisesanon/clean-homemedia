@@ -106,18 +106,20 @@ test("Request title sends the request, and a failed one offers Try again", async
   expect(sent).toEqual([100, 100]);
 });
 
-test("on a short screen the last result can still be scrolled into view", async ({
-  page,
-}) => {
-  // A phone turned sideways: the panel stays under the fixed task bar, so the
-  // list itself must fit in the space left below the search box.
-  await page.setViewportSize({ width: 568, height: 320 });
-  await fakeSearch(page);
-  await page.goto("/");
-  await openSearch(page);
-  const list = page.getByTestId("search-results");
-  await list.evaluate((element) => element.scrollTo(0, element.scrollHeight));
-  const box = await page.getByTestId("request-button").last().boundingBox();
-  expect(box).not.toBeNull();
-  expect(box!.y + box!.height).toBeLessThanOrEqual(320);
-});
+for (const height of [320, 200]) {
+  test(`at ${height}px the last request button can be scrolled fully into view`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 568, height });
+    await fakeSearch(page);
+    await page.goto("/");
+    await page.addStyleTag({ content: "html { font-size: 16px; }" });
+    await openSearch(page);
+    const list = page.getByTestId("search-results");
+    await list.evaluate((element) => element.scrollTo(0, element.scrollHeight));
+    await expect(list).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId("request-button").last()).toBeInViewport({
+      ratio: 1,
+    });
+  });
+}
