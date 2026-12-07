@@ -481,8 +481,13 @@ def _current_admin(db: Session, actor: CurrentUser) -> User:
 def update_user(db: Session, actor: CurrentUser, user_id: int, changes: dict) -> CurrentUser:
     pin = changes.get("pin") or changes.get("password")
     changes_secret = bool(pin or changes.get("clear_pin") or changes.get("is_kid"))
-    if changes.get("is_kid"):
-        # Making someone a kid takes turns with admin transfers (see _lock_admin_roles).
+    if user_id != actor.id:
+        # Editing someone else is an administrator's job: take the roles lock
+        # and check the actor is still admin, so an edit that waited behind a
+        # handoff can't apply with rights the actor has just lost (CodeRabbit).
+        # Making someone a kid also takes turns with transfers this way.
+        _current_admin(db, actor)
+    elif changes.get("is_kid"):
         _lock_admin_roles(db)
     # A PIN change locks the row: it then waits for (and cleans up after)
     # someone changing their own PIN at the same moment (CodeRabbit).

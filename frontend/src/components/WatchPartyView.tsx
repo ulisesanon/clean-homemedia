@@ -107,6 +107,9 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
   const expected = useRef<Record<VideoEvent, number>>({ play: 0, pause: 0, seek: 0 });
   // The first room state, applied once the video can play.
   const pending = useRef<{ state: PartyRoom; receivedAt: number } | null>(null);
+  // The newest room state and when it arrived, to queue again when the video
+  // is reloaded (switching to the converted copy starts it at 0:00).
+  const latest = useRef<{ state: PartyRoom; receivedAt: number } | null>(null);
   const [room, setRoom] = useState<PartyRoom | null>(null);
   const [connection, setConnection] = useState<"connecting" | "connected" | "closed">("connecting");
   const [notice, setNotice] = useState<string | null>(null);
@@ -192,11 +195,17 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
           if (message.type !== "member_joined" && message.type !== "member_left") return;
         } else {
           newestSeen.current = Math.max(newestSeen.current, message.room.state_version ?? -1);
+          latest.current = { state: message.room, receivedAt };
           setRoom(message.room);
         }
       }
+      if (message.type === "member_joined") setNotice(`${message.member.display_name} joined`);
+      else if (message.type === "member_left") setNotice(`${message.member.display_name} left`);
+      // Any accepted message that moves the room to another episode (a join or
+      // leave notice can be the first to carry it) is queued for that video's
+      // canplay, replacing an older episode's queued state (CodeRabbit).
       const switching = message.room && message.room.media?.id !== loadedMedia.current;
-      if (message.type === "snapshot" || (switching && (message.type === "state" || message.type === "ack" || message.type === "sync"))) {
+      if (message.type === "snapshot" || switching) {
         if (message.type === "snapshot") me.current = message.you.id;
         if (switching && message.type !== "snapshot") holdEvents.current = true;
         pending.current = { state: message.room, receivedAt };
@@ -209,10 +218,6 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
         apply(message.room, receivedAt);
       } else if (message.type === "ack" && message.room) {
         version.current = Math.max(version.current, message.room.state_version);
-      } else if (message.type === "member_joined") {
-        setNotice(`${message.member.display_name} joined`);
-      } else if (message.type === "member_left") {
-        setNotice(`${message.member.display_name} left`);
       } else if (message.type === "error") {
         setNotice(message.detail);
       }
@@ -309,6 +314,18 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
     }
   };
 
+  // Switching between the original file and the converted copy reloads the
+  // video at 0:00: queue the room's state for the new copy and hold this
+  // page's events until it's applied, so an early play can't rewind the
+  // party (CodeRabbit).
+  const switchMode = (id: number, next: "direct" | "hls") => {
+    if (latest.current && latest.current.state.media.id === id) {
+      pending.current = latest.current;
+      holdEvents.current = true;
+    }
+    setPickedMode({ id, mode: next });
+  };
+
   const onCanPlay = () => {
     if (!pending.current || pending.current.state.media.id !== loadedMedia.current) return;
     const { state, receivedAt } = pending.current;
@@ -344,7 +361,7 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
         <div className="flex gap-2">
           <button
             type="button"
-            onClick={() => mediaId !== null && setPickedMode({ id: mediaId, mode: mode === "direct" ? "hls" : "direct" })}
+            onClick={() => mediaId !== null && switchMode(mediaId, mode === "direct" ? "hls" : "direct")}
             className="rounded-full bg-white/10 px-3 py-1.5 text-sm text-white"
           >
             {mode === "direct" ? "Use converted copy" : "Use original file"}
@@ -370,7 +387,7 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
             const code = e.currentTarget.error?.code;
             const pickedByHand = pickedMode?.id === mediaId && pickedMode?.mode === "direct";
             if (mode === "direct" && mediaId !== null && !pickedByHand && (code === 3 || code === 4) && e.currentTarget.getAttribute("src") !== null) {
-              setPickedMode({ id: mediaId, mode: "hls" });
+              switchMode(mediaId, "hls");
               setNotice("This browser couldn't play the original file, so the converted copy is used.");
             }
           }}

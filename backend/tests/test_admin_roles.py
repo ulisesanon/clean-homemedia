@@ -71,6 +71,22 @@ def test_a_former_admin_cannot_transfer(admin):
     assert _admins() == [bo["id"]]
 
 
+def test_a_former_admin_cannot_edit_others(admin):
+    """An edit admitted while its actor was admin (say, waiting behind a
+    handoff) is refused once they've lost the role, and changes nothing."""
+    bo = admin.post("/api/users", json={"display_name": "Bo", "pin": "1111"}, headers=ORIGIN).json()
+    cy = admin.post("/api/users", json={"display_name": "Cy", "pin": "2222"}, headers=ORIGIN).json()
+    with SessionLocal() as db:
+        stale_actor = auth._snapshot(db.get(User, 1))
+        auth.transfer_admin(db, stale_actor, bo["id"])
+    with SessionLocal() as db, pytest.raises(auth.AuthError) as refused:
+        auth.update_user(db, stale_actor, cy["id"], {"is_kid": True})
+    assert refused.value.status_code == 403
+    with SessionLocal() as db:
+        cy_row = db.get(User, cy["id"])
+        assert cy_row.is_kid is False and cy_row.uses_pin is True
+
+
 def test_the_admin_cannot_be_made_a_kid(admin):
     answer = admin.patch("/api/users/1", json={"is_kid": True}, headers=ORIGIN)
     assert answer.status_code == 409
@@ -128,11 +144,21 @@ def test_an_unlock_remembers_the_pin_it_was_checked_against(admin):
     """The fingerprint comes from the row whose PIN was checked: a PIN change
     right after the check still ends the unlock."""
     kid, kid_id = _kid_browser(admin)
+    new_hash = auth.hash_password("9999")
     with SessionLocal() as db:
         kid_user = auth._snapshot(db.get(User, kid_id))
+        real_rollback = db.rollback
+
+        def rollback_then_change_pin():
+            # The PIN changes in the window right after the check's rollback,
+            # when a later read of the admin row would fetch the new hash.
+            real_rollback()
+            with SessionLocal() as other:
+                other.execute(update(User).where(User.id == 1).values(password_hash=new_hash))
+                other.commit()
+
+        db.rollback = rollback_then_change_pin
         token = auth.create_admin_unlock(db, kid_user, 1, ADMIN_PIN)
     with SessionLocal() as db:
-        db.execute(update(User).where(User.id == 1).values(password_hash=auth.hash_password("9999")))
-        db.commit()
-    with SessionLocal() as db:
+        assert db.get(User, 1).password_hash == new_hash
         assert auth.admin_unlock_active(db, token, kid_user) is False

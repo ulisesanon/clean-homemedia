@@ -14,6 +14,7 @@ import {
   type PickFilters,
   pickForMe,
   recentlyAdded,
+  showByKey,
   similarTo,
   sortItems,
 } from "@/lib/library";
@@ -290,6 +291,20 @@ describe("introChapter", () => {
 });
 
 describe("review fixes (PR #32)", () => {
+  it("orders two copies of one episode by id, like the Watch Party server", () => {
+    const e1 = episode("Show", 1, 1);
+    const later = episode("Show", 1, 2);
+    const earlier = { ...episode("Show", 1, 2), id: later.id - 100 };
+    expect(nextEpisode(e1, [e1, later, earlier])?.id).toBe(earlier.id);
+  });
+
+  it("only follows a stale name key to a show when one show has that name", () => {
+    const matched = episode("Show", 1, 1, { tmdb_id: 9, tmdb_type: "tv" });
+    const other = episode("Show", 1, 1, { tmdb_id: 10, tmdb_type: "tv" });
+    expect(showByKey(groupShows([matched]), "name:show")?.key).toBe("tmdb:9");
+    expect(showByKey(groupShows([matched, other]), "name:show")).toBeNull();
+  });
+
   it("keeps an unmatched episode in its matched show", () => {
     const e1 = item({ media_type: "episode", show_title: "Show", season_number: 1, episode_number: 1, tmdb_id: 9, tmdb_type: "tv" });
     const e2 = item({ media_type: "episode", show_title: "show ", season_number: 1, episode_number: 2 });

@@ -42,7 +42,11 @@ export type Show = {
 };
 
 const byEpisode = (a: MediaItem, b: MediaItem) =>
-  (a.season_number ?? 0) - (b.season_number ?? 0) || (a.episode_number ?? 0) - (b.episode_number ?? 0);
+  (a.season_number ?? 0) - (b.season_number ?? 0) ||
+  (a.episode_number ?? 0) - (b.episode_number ?? 0) ||
+  // Two copies of one episode: lower id first, as the Watch Party server
+  // orders them (_following_episode), so both pick the same next one.
+  a.id - b.id;
 
 // Same series even when folder names differ only by capitals ("Mad Men" and
 // "mad men"). A TMDB match wins, so seasons found separately still join.
@@ -97,12 +101,16 @@ export function findShow(shows: Show[], hint: string): Show | undefined {
 }
 
 // The show a stored key points at. A show picked as "name:…" stays found when
-// one of its episodes gets matched and the show moves to "tmdb:…" (CodeRabbit).
+// one of its episodes gets matched and the show moves to "tmdb:…" (CodeRabbit);
+// only when exactly one show has that name, else nothing (back to the list).
 export function showByKey(shows: Show[], key: string | null): Show | null {
   if (!key) return null;
   const exact = shows.find((show) => show.key === key);
   if (exact || !key.startsWith("name:")) return exact ?? null;
-  return shows.find((show) => show.episodes.some((e) => e.show_title && `name:${normalizedShowName(e.show_title)}` === key)) ?? null;
+  const matches = shows.filter((show) =>
+    show.episodes.some((e) => e.show_title && `name:${normalizedShowName(e.show_title)}` === key),
+  );
+  return matches.length === 1 ? matches[0] : null;
 }
 
 // aliases: pass the whole library's (showAliases) when grouping a filtered
