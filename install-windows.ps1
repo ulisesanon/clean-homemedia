@@ -89,6 +89,7 @@ Say "2. WSL (Linux inside Windows)"
 if ($LASTEXITCODE -ne 0) {
     Info "Installing WSL 2..."
     & wsl.exe --install --no-distribution
+    if ($LASTEXITCODE -ne 0) { Stop-Install "couldn't install WSL 2 (see the message above). Check the internet connection and that virtualization is turned on in the BIOS, then run this file again." }
     Say "Restart needed"
     Info "Windows needs a restart to finish installing WSL. Restart, then run this file again."
     if (-not $Yes) { Read-Host "Press Enter to close" | Out-Null }
@@ -169,6 +170,10 @@ if ($openLan) {
         Warn "Your network '$($netProfile.Name)' is set to Public, so other devices can't connect."
         Warn "Settings -> Network & internet -> your Wi-Fi/Ethernet -> Network profile type: Private."
     }
+}
+else {
+    # Declined this time: take away the rule an earlier run added.
+    Get-NetFirewallRule -DisplayName "Media server (ports 3000 and 8000)" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 }
 if (Ask-YesNo "Keep the Razer awake while it's plugged in (needed for a server)?" $true) {
     & powercfg /change standby-timeout-ac 0

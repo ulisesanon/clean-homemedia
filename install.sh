@@ -91,22 +91,73 @@ random_secret() {
 
 ENV_FILE=.env
 
+# Reads the forms Docker Compose accepts in .env: KEY=value, KEY = value,
+# export KEY=value, KEY='literal' and KEY="with \" escapes". The last
+# assignment wins, as in Compose.
 env_get() {
     [ -f "$ENV_FILE" ] || return 0
-    # Last assignment wins, as in Docker Compose.
-    sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1
+    K=$1 awk '
+        BEGIN { k = ENVIRON["K"] }
+        {
+            line = $0
+            sub(/^[ \t]*(export[ \t]+)?/, "", line)
+            if (index(line, k) != 1) next
+            rest = substr(line, length(k) + 1)
+            if (rest !~ /^[ \t]*=/) next
+            sub(/^[ \t]*=[ \t]*/, "", rest)
+            if (rest ~ /^\x27/) {                      # single quotes: literal
+                rest = substr(rest, 2); sub(/\x27.*$/, "", rest)
+            } else if (rest ~ /^"/) {                  # double quotes: \" \\ $$
+                rest = substr(rest, 2); out = ""
+                for (i = 1; i <= length(rest); i++) {
+                    c = substr(rest, i, 1)
+                    if (c == "\\") { i++; out = out substr(rest, i, 1) }
+                    else if (c == "$" && substr(rest, i + 1, 1) == "$") { out = out "$"; i++ }
+                    else if (c == "\"") break
+                    else out = out c
+                }
+                rest = out
+            } else {                                   # unquoted: " #" starts a comment
+                sub(/[ \t]+#.*$/, "", rest); sub(/[ \t]+$/, "", rest)
+            }
+            value = rest; found = 1
+        }
+        END { if (found) print value }
+    ' "$ENV_FILE"
 }
 
-# env_set KEY VALUE: replace the KEY= line(s), or add one at the end.
+# env_quote VALUE: the value as Compose reads it back literally.
+env_quote() {
+    case "$1" in
+        *[!A-Za-z0-9_./:,@%+=-]*) ;;
+        *) printf '%s' "$1"; return ;;
+    esac
+    case "$1" in
+        *"'"*) printf '"%s"' "$(printf '%s' "$1" | sed -e 's/[\\"]/\\&/g' -e 's/\$/$$/g')" ;;
+        *) printf "'%s'" "$1" ;;
+    esac
+}
+
+# env_set KEY VALUE: replace the KEY assignment(s) (in any form env_get
+# reads), or add one at the end.
 env_set() {
-    local key=$1 value=$2 tmp
+    local key=$1 tmp line
+    line="$key=$(env_quote "$2")"
     touch "$ENV_FILE"
     chmod 600 "$ENV_FILE"
     tmp=$(mktemp "$ENV_FILE.XXXXXX")
-    awk -v k="$key" -v v="$value" '
-        index($0, k "=") == 1 { if (!done) { print k "=" v; done = 1 } ; next }
-        { print }
-        END { if (!done) print k "=" v }
+    K=$key L=$line awk '
+        BEGIN { k = ENVIRON["K"]; l = ENVIRON["L"] }
+        {
+            t = $0
+            sub(/^[ \t]*(export[ \t]+)?/, "", t)
+            if (index(t, k) == 1 && substr(t, length(k) + 1) ~ /^[ \t]*=/) {
+                if (!done) { print l; done = 1 }
+                next
+            }
+            print
+        }
+        END { if (!done) print l }
     ' "$ENV_FILE" >"$tmp"
     chmod 600 "$tmp"
     mv "$tmp" "$ENV_FILE"
@@ -214,6 +265,12 @@ install_docker() {
         info "Using OrbStack's Docker."
         return
     fi
+    if [ "$PLATFORM" = other-linux ]; then
+        if ! docker_works && sudo -n true 2>/dev/null; then DOCKER=(sudo docker); fi
+        docker_works || die "Docker isn't answering. Install Docker Engine (docs.docker.com/engine/install) and start it, then run this again."
+        info "Using the Docker that's already installed."
+        return
+    fi
     if [ "$(id -u)" != 0 ]; then DOCKER=(sudo docker); fi
 
     # Fedora's own "moby-engine" Docker turns on SELinux labels, which stops
@@ -225,7 +282,6 @@ install_docker() {
     if command -v docker >/dev/null && rpm -q docker-ce >/dev/null 2>&1; then
         info "Docker is already installed."
     else
-        [ "$PLATFORM" = other-linux ] && die "this computer isn't Fedora. Install Docker Engine yourself (docs.docker.com/engine/install), then run this again."
         local repo_version
         repo_version=$(docker_repo_version) || die "couldn't reach download.docker.com. Check the internet connection and run this again."
         if [ "$repo_version" != "$FEDORA_VERSION" ]; then
@@ -374,6 +430,17 @@ gpu_container_check() {
 
 # --------------------------------------------------------- 3. Settings ---
 
+# Is there already a database volume for this folder's server?
+database_exists() {
+    local project
+    project=$("${DOCKER[@]}" compose config --format json 2>/dev/null \
+        | sed -n 's/^ *"name": *"\([^"]*\)".*/\1/p' | head -n 1)
+    [ -n "$project" ] || project=$(basename "$(pwd -P)" | tr '[:upper:]' '[:lower:]')
+    [ -n "$("${DOCKER[@]}" volume ls -q \
+        --filter "label=com.docker.compose.project=$project" \
+        --filter label=com.docker.compose.volume=pgdata 2>/dev/null)" ]
+}
+
 LAN_ADDRESS=""
 
 detect_lan_address() {
@@ -402,8 +469,17 @@ write_settings() {
     # Never replace an existing database password: the database was created
     # with it, and a new one would lock the server out of its own data.
     if [ -z "$(env_get POSTGRES_PASSWORD)" ]; then
-        env_set POSTGRES_PASSWORD "$(random_secret)"
-        info "Generated a database password."
+        if database_exists; then
+            # Started before without a .env: the database was created with
+            # docker-compose.yml's built-in password, and PostgreSQL only
+            # reads the password when it creates the database.
+            env_set POSTGRES_PASSWORD changeme_local_dev
+            warn "Your database already exists and uses the built-in password, so it's kept."
+            warn "Fine while the database only answers this computer (it does)."
+        else
+            env_set POSTGRES_PASSWORD "$(random_secret)"
+            info "Generated a database password."
+        fi
     fi
     if [ -z "$(env_get LIBRARY_WEBHOOK_TOKEN)" ]; then
         env_set LIBRARY_WEBHOOK_TOKEN "$(random_secret)"
@@ -462,7 +538,10 @@ write_settings() {
     detect_lan_address
     local open_lan=$LAN_CHOICE
     if [ -z "$open_lan" ]; then
-        if yes_no "Let phones, tablets and TVs at home open it (home Wi-Fi, plain http)?" y; then
+        # On a rerun, keep the earlier answer as the default.
+        local lan_default=y
+        [ "$(env_get BIND_ADDRESS)" = 127.0.0.1 ] && lan_default=n
+        if yes_no "Let phones, tablets and TVs at home open it (home Wi-Fi, plain http)?" "$lan_default"; then
             open_lan=yes; else open_lan=no; fi
     fi
     if [ "$open_lan" = yes ]; then
