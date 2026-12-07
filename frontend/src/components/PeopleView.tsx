@@ -105,7 +105,7 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
     <section aria-label="People" className="space-y-5">
       <div>
         <h2 className="text-2xl font-bold tracking-tight text-white">People</h2>
-        <p className="mt-1 text-sm text-white/50">Only one administrator is allowed. You approve admin access by transferring it.</p>
+        <p className="mt-1 text-sm text-white/60">Only one administrator is allowed. You approve admin access by transferring it.</p>
       </div>
       {error && <p role="alert" className="text-rose-300">{error}</p>}
 
@@ -114,7 +114,7 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
           <div className="flex items-start justify-between gap-3">
             <div>
               <h3 className="font-semibold text-white">PIN for {resetting.display_name}</h3>
-              <p className="text-sm text-white/50">Enter a new 4- or 6-digit PIN, or remove it.</p>
+              <p className="text-sm text-white/60">Enter a new 4- or 6-digit PIN, or remove it.</p>
             </div>
             <button
               type="button"
@@ -143,7 +143,7 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
           >
             Remove PIN (tap to enter)
           </button>
-          {resetBusy && <p className="text-sm text-white/50">Saving…</p>}
+          {resetBusy && <p className="text-sm text-white/60">Saving…</p>}
         </div>
       )}
 
@@ -158,9 +158,9 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
             </span>
             <span className="min-w-40 flex-1">
               <span className="block font-semibold text-white">{u.display_name}</span>
-              <span className="block text-xs text-white/50">
+              <span className="block text-xs text-white/60">
                 {u.is_admin ? "Administrator" : u.is_kid ? "Kid" : "Adult"}
-                {u.uses_pin ? " · PIN on" : " · no PIN"}
+                {u.password_login ? " · old password" : u.uses_pin ? " · PIN on" : " · no PIN"}
               </span>
             </span>
             {u.is_kid && (
@@ -177,7 +177,19 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
                 ))}
               </select>
             )}
-            {!u.is_kid && (
+            {u.is_kid && u.uses_pin && (
+              // A kid account from before PINs still has its old password until it's removed.
+              <button
+                type="button"
+                data-testid="remove-kid-password"
+                className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-sm text-white"
+                onClick={() => void run(() => changeUser(u.id, { clear_pin: true }))}
+              >
+                <KeyRound size={14} aria-hidden="true" /> Remove password (tap to enter)
+              </button>
+            )}
+            {!u.is_kid && u.id !== me.id && (
+              // Your own PIN is changed from the profile menu, which asks for the current one.
               <button
                 type="button"
                 data-testid="reset-pin"
@@ -188,7 +200,7 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
                   setResetting(u);
                 }}
               >
-                <KeyRound size={14} /> {u.uses_pin ? "Reset PIN" : "Add PIN"}
+                <KeyRound size={14} aria-hidden="true" /> {u.uses_pin ? "Reset PIN" : "Add PIN"}
               </button>
             )}
             {!u.is_kid && !u.is_admin && (
@@ -251,6 +263,7 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
         <h3 className="font-semibold text-white sm:col-span-2">Add a person</h3>
         <input
           className={field}
+          aria-label="Name shown on the profile"
           placeholder="Name shown on the profile"
           required
           value={form.display_name}
@@ -288,6 +301,7 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
             className={field}
             inputMode="numeric"
             pattern="\d{4}|\d{6}"
+            aria-label="PIN (4 or 6 digits)"
             placeholder="PIN (4 or 6 digits)"
             required
             autoComplete="new-password"
@@ -295,9 +309,9 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
             onChange={(e) => setForm({ ...form, pin: e.target.value.replace(/\D/g, "").slice(0, 6) })}
           />
         )}
-        {form.is_kid && <p className="text-xs text-white/45 sm:col-span-2">Kids&apos; profiles don&apos;t use a PIN.</p>}
+        {form.is_kid && <p className="text-xs text-white/60 sm:col-span-2">Kids&apos; profiles don&apos;t use a PIN.</p>}
         {form.is_kid && (
-          <select className={field} value={form.max_rating_level} onChange={(e) => setForm({ ...form, max_rating_level: Number(e.target.value) })}>
+          <select className={field} aria-label="Allowed ratings" value={form.max_rating_level} onChange={(e) => setForm({ ...form, max_rating_level: Number(e.target.value) })}>
             {[1, 2, 3].map((level) => (
               <option key={level} value={level}>
                 {KID_LEVELS[level]}
@@ -305,7 +319,7 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
             ))}
           </select>
         )}
-        <p className="text-xs text-white/40 sm:col-span-2">
+        <p className="text-xs text-white/60 sm:col-span-2">
           New profiles are never administrators. To give someone admin access, use Make administrator (you will stop being admin).
         </p>
         <button type="submit" className="flex items-center justify-center gap-2 rounded-full bg-white py-2 font-semibold text-black sm:col-span-2">

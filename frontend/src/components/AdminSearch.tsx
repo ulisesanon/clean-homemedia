@@ -2,7 +2,7 @@
 
 // On a kids' profile: Admin search unlock. Admin PIN only if that admin uses one.
 
-import { PinPad } from "@/components/PinPad";
+import { OldPasswordForm, PinPad } from "@/components/PinPad";
 import { SearchBar } from "@/components/SearchBar";
 import {
   listAdmins,
@@ -57,8 +57,10 @@ export function AdminSearch({ unlocked, onUnlockedChange, onOpenLibraryHit }: Pr
 
   useEffect(() => {
     if (!picked?.uses_pin) return;
-    if (pin.length !== 4 && pin.length !== 6) return;
-    const delay = pin.length === 4 ? 700 : 0;
+    // An old password is sent by its form's button (see OldPasswordForm), a PIN once it's complete.
+    if (!picked.password_login && pin.length !== 4 && pin.length !== 6) return;
+    if (picked.password_login && !pin) return;
+    const delay = picked.password_login ? 0 : pin.length === 4 ? 700 : 0;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void (async () => {
@@ -141,8 +143,14 @@ export function AdminSearch({ unlocked, onUnlockedChange, onOpenLibraryHit }: Pr
             <button type="button" onClick={() => { setPicked(null); setPin(""); }} className="text-sm text-white/60 hover:text-white">
               Choose a different admin
             </button>
-            <p className="text-center font-medium text-white">{picked.display_name}&apos;s PIN</p>
-            <PinPad value={pin} onChange={setPin} disabled={busy} />
+            <p className="text-center font-medium text-white">
+              {picked.display_name}&apos;s {picked.password_login ? "password" : "PIN"}
+            </p>
+            {picked.password_login ? (
+              <OldPasswordForm disabled={busy} label="Administrator password" onSubmit={setPin} />
+            ) : (
+              <PinPad value={pin} onChange={setPin} disabled={busy} />
+            )}
           </div>
         )}
       </div>

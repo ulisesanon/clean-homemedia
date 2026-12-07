@@ -110,6 +110,20 @@ def client(empty_db):
     yield TestClient(app, base_url="http://localhost")
 
 
+# The first account's PIN in tests (see the admin fixture). It is profile 1.
+ADMIN_PIN = "2468"
+
+
+def sign_in(client, profile_id: int, pin: str | None = None, password: str | None = None):
+    """Sign in on Who's watching: pick a profile and enter its PIN (if any)."""
+    body: dict = {"profile_id": profile_id}
+    if pin:
+        body["pin"] = pin
+    if password:
+        body["password"] = password
+    return client.post("/api/auth/login", json=body, headers={"Origin": FRONTEND_ORIGIN})
+
+
 @pytest.fixture
 def admin(client):
     """The same client, signed in as the first (administrator) account."""
@@ -117,7 +131,7 @@ def admin(client):
 
     answer = client.post(
         "/api/auth/setup",
-        json={"username": "ulises", "password": "correct horse battery", "setup_code": auth.SETUP_CODE},
+        json={"username": "ulises", "display_name": "ulises", "pin": ADMIN_PIN, "setup_code": auth.SETUP_CODE},
         headers={"Origin": FRONTEND_ORIGIN},
     )
     assert answer.status_code == 201, answer.text

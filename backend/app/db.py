@@ -137,6 +137,9 @@ def _add_missing_columns() -> None:
         ),
         # Live TV: which channels came from your own playlist file (see models.LiveChannel).
         "ALTER TABLE live_channels ADD COLUMN IF NOT EXISTS from_local_file BOOLEAN NOT NULL DEFAULT FALSE",
+        # Watch Party: whose member each row is (see models.WatchPartyMember).
+        "ALTER TABLE watch_party_members ADD COLUMN IF NOT EXISTS user_id INTEGER"
+        " REFERENCES users(id) ON DELETE SET NULL",
         "CREATE INDEX IF NOT EXISTS ix_media_items_added_at ON media_items (added_at)",
         "CREATE INDEX IF NOT EXISTS ix_media_items_show_title ON media_items (show_title)",
         "CREATE INDEX IF NOT EXISTS ix_media_items_tmdb_id ON media_items (tmdb_id)",
@@ -148,9 +151,27 @@ def _add_missing_columns() -> None:
         "DROP INDEX IF EXISTS ix_watch_progress_media_id",
         "CREATE INDEX IF NOT EXISTS ix_watch_progress_media_id ON watch_progress (media_id)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_watch_progress_user_media ON watch_progress (user_id, media_id)",
-        # Living-room PINs replaced long passwords. Existing rows stay False
-        # until an administrator sets a PIN (see auth.py).
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS uses_pin BOOLEAN NOT NULL DEFAULT FALSE",
+        # Living-room PINs replaced long passwords. Accounts from before keep
+        # their password: when the columns are first added, every existing
+        # row asks for a secret (uses_pin) and that secret is its old
+        # password (password_login), so upgrading never opens an account.
+        # Only done once, when uses_pin doesn't exist yet.
+        """
+        DO $$
+        BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = current_schema() AND table_name = 'users' AND column_name = 'uses_pin'
+          ) THEN
+            ALTER TABLE users ADD COLUMN uses_pin BOOLEAN NOT NULL DEFAULT TRUE;
+            ALTER TABLE users ADD COLUMN password_login BOOLEAN NOT NULL DEFAULT TRUE;
+            ALTER TABLE users ALTER COLUMN password_login SET DEFAULT FALSE;
+          END IF;
+        END $$
+        """,
+        # A database that ran an early test version of PINs has uses_pin but
+        # not password_login.
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_login BOOLEAN NOT NULL DEFAULT FALSE",
         # Watch history (Slice 3): titles finished before the table existed
         # get one row each, dated by their last save. Only where the person
         # has no history for that video yet, so running it again adds nothing.

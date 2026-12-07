@@ -189,7 +189,7 @@ export function LivePlaylistPanel({ configured, onChanged }: Props) {
               {busy && <span className="text-white/55">Loading channels…</span>}
             </div>
           )}
-          <p className="text-xs text-white/40">
+          <p className="text-xs text-white/60">
             The link is kept on your server and never shown in full, because IPTV links usually contain your
             account&apos;s login. Links to devices on your home network are refused for safety (see
             <code> livetv/README.md</code>).
@@ -206,7 +206,7 @@ export function LivePlaylistPanel({ configured, onChanged }: Props) {
         <div role="status" className="space-y-1">
           <p className="text-emerald-300">{describeResult(result)}</p>
           {[...result.errors, ...result.warnings].slice(0, 5).map((note) => (
-            <p key={note} className="text-xs text-white/50">
+            <p key={note} className="text-xs text-white/60">
               {note}
             </p>
           ))}

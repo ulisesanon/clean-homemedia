@@ -281,7 +281,7 @@ export function LivePlayer({
               <Radio size={14} /> Live TV
             </p>
             <h2 className="text-3xl font-bold tracking-tight text-white">
-              {channel.channel_number != null && <span className="mr-2 text-white/40">{channel.channel_number}</span>}
+              {channel.channel_number != null && <span className="mr-2 text-white/60">{channel.channel_number}</span>}
               {channel.name}
             </h2>
             {channel.now && <p className="text-sm text-white/60">Now: {channel.now.title}</p>}
@@ -349,7 +349,7 @@ export function LivePlayer({
       </div>
 
       {!docked && status && !error && (
-        <p data-testid="live-player-status" className="flex items-center gap-2 text-sm text-white/50">
+        <p data-testid="live-player-status" className="flex items-center gap-2 text-sm text-white/60">
           <Info size={14} /> {status}
         </p>
       )}

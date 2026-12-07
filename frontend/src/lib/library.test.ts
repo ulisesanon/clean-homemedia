@@ -26,7 +26,7 @@ function item(fields: Partial<MediaItem> = {}): MediaItem {
   return {
     id,
     title: `Title ${id}`,
-    file_path: `title-${id}.mp4`,
+    file_extension: "mp4",
     container_format: "mp4",
     duration_seconds: 5400,
     video_codec: "h264",
@@ -40,9 +40,6 @@ function item(fields: Partial<MediaItem> = {}): MediaItem {
     season_number: null,
     episode_number: null,
     year: 2020,
-    chapters: null,
-    subtitle_tracks: null,
-    audio_tracks: null,
     tmdb_id: null,
     tmdb_type: null,
     metadata_title: null,
@@ -100,7 +97,7 @@ describe("groupShows", () => {
     const shows = groupShows(items);
     expect(shows.map((s) => s.name)).toEqual(["A Show (TMDB)", "B Show"]);
     const aShow = shows[0];
-    expect(aShow.key).toBe("A Show");
+    expect(aShow.key).toBe("name:a show");
     expect(aShow.episodes.map((e) => [e.season_number, e.episode_number])).toEqual([
       [1, 1],
       [1, 2],
@@ -276,9 +273,9 @@ describe("introChapter", () => {
       { title: "Opening Credits", start: 30, end: 90 },
       { title: "Part 1", start: 90, end: null },
     ];
-    expect(introChapter(item({ chapters }))?.title).toBe("Recap");
-    expect(introChapter(item({ chapters: [{ title: "Part 1", start: 0, end: null }] }))).toBeNull();
-    expect(introChapter(item())).toBeNull();
+    expect(introChapter(chapters)?.title).toBe("Recap");
+    expect(introChapter([{ title: "Part 1", start: 0, end: null }])).toBeNull();
+    expect(introChapter([])).toBeNull();
   });
 
   it("treats a short opening timestamp chapter as the intro", () => {
@@ -286,8 +283,8 @@ describe("introChapter", () => {
       { title: "00:00:00.000", start: 0, end: 38.5 },
       { title: "00:00:38.500", start: 38.5, end: 1200 },
     ];
-    expect(introChapter(item({ chapters }))?.end).toBe(38.5);
-    expect(introChapter(item({ chapters: [{ title: "00:00:00.000", start: 0, end: 5 }] }))).toBeNull();
-    expect(introChapter(item({ chapters: [{ title: "00:00:00.000", start: 0, end: 400 }] }))).toBeNull();
+    expect(introChapter(chapters)?.end).toBe(38.5);
+    expect(introChapter([{ title: "00:00:00.000", start: 0, end: 5 }])).toBeNull();
+    expect(introChapter([{ title: "00:00:00.000", start: 0, end: 400 }])).toBeNull();
   });
 });

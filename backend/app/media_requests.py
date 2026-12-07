@@ -188,12 +188,20 @@ def search(db: Session, user: CurrentUser, query: str, *, admin_unlocked: bool =
         if item.media_type == "episode" and item.show_title:
             # "Mad Men" and "mad men" are one show. A TMDB id joins them even
             # when the folder names don't match exactly.
-            identity = ("tmdb", item.tmdb_id) if item.tmdb_id and item.tmdb_type == "tv" else ("name", item.show_title.casefold())
+            identity = (
+                ("tmdb", item.tmdb_id)
+                if item.tmdb_id and item.tmdb_type == "tv"
+                else ("name", item.show_title.casefold())
+            )
             if identity in seen_shows:
                 continue
             seen_shows.add(identity)
             library_results.append(
-                {"kind": "show", "show_title": item.metadata_title or item.show_title, "title": item.metadata_title or item.show_title}
+                {
+                    "kind": "show",
+                    "show_title": item.metadata_title or item.show_title,
+                    "title": item.metadata_title or item.show_title,
+                }
             )
         else:
             library_results.append({"kind": "movie", "media_id": item.id, "title": item.metadata_title or item.title})
@@ -211,49 +219,70 @@ def search(db: Session, user: CurrentUser, query: str, *, admin_unlocked: bool =
             online_error = str(error)
     return {
         "library": library_results,
-        "online": [_online_entry(db, result) for result in online],
+        "online": _online_entries(db, online),
         "online_error": online_error,
         "can_request": can_request,
         **downloaders_status(),
     }
 
 
-def _online_entry(db: Session, result: dict) -> dict:
-    media_type = result["media_type"]
-    title = result.get("title") or result.get("name") or "Untitled"
-    year = _year(result.get("release_date") or result.get("first_air_date"))
+def _online_entries(db: Session, results: list[dict]) -> list[dict]:
+    """TMDB search results, each marked with whether it's in the library or already requested.
+
+    Three queries for the whole list (not two or three per result): with a
+    big library the title comparison reads every row, so it runs once.
+    """
+    if not results:
+        return []
+    ids = {result["id"] for result in results}
     # A video whose file is missing doesn't count as "in the library": it can be requested again.
     present = MediaItem.missing_since.is_(None)
-    in_library = db.scalar(
-        select(MediaItem.id)
-        .where(MediaItem.tmdb_id == result["id"], MediaItem.tmdb_type == media_type, present)
-        .limit(1)
+    matched = set(
+        db.execute(select(MediaItem.tmdb_id, MediaItem.tmdb_type).where(MediaItem.tmdb_id.in_(ids), present).distinct())
     )
-    if in_library is None and media_type == "movie":
-        # Not matched to TMDB yet (no details fetched): compare title and year.
-        in_library = db.scalar(
-            select(MediaItem.id)
-            .where(
-                MediaItem.tmdb_id.is_(None),
-                present,
-                func.lower(MediaItem.title) == title.lower(),
-                or_(MediaItem.year.is_(None), MediaItem.year == year),
+    # Movies not matched to TMDB yet (no details fetched) are compared by title and year.
+    titles = {_title(result).lower() for result in results if result["media_type"] == "movie"}
+    unmatched_movies: dict[str, set[int | None]] = {}
+    if titles:
+        rows = db.execute(
+            select(func.lower(MediaItem.title), MediaItem.year).where(
+                MediaItem.tmdb_id.is_(None), present, func.lower(MediaItem.title).in_(titles)
             )
-            .limit(1)
         )
-    request = db.scalar(
-        select(MediaRequest).where(MediaRequest.tmdb_id == result["id"], MediaRequest.media_type == media_type)
-    )
-    return {
-        "tmdb_id": result["id"],
-        "media_type": media_type,
-        "title": title,
-        "year": year,
-        "overview": result.get("overview") or None,
-        "poster_path": result.get("poster_path"),
-        "in_library": in_library is not None,
-        "request": _request_dict(request) if request else None,
+        for title, year in rows:
+            unmatched_movies.setdefault(title, set()).add(year)
+    requests = {
+        (row.tmdb_id, row.media_type): row
+        for row in db.scalars(select(MediaRequest).where(MediaRequest.tmdb_id.in_(ids)))
     }
+
+    entries = []
+    for result in results:
+        media_type = result["media_type"]
+        title = _title(result)
+        year = _year(result.get("release_date") or result.get("first_air_date"))
+        in_library = (result["id"], media_type) in matched
+        if not in_library and media_type == "movie":
+            years = unmatched_movies.get(title.lower(), set())
+            in_library = None in years or year in years
+        request = requests.get((result["id"], media_type))
+        entries.append(
+            {
+                "tmdb_id": result["id"],
+                "media_type": media_type,
+                "title": title,
+                "year": year,
+                "overview": result.get("overview") or None,
+                "poster_path": result.get("poster_path"),
+                "in_library": in_library,
+                "request": _request_dict(request) if request else None,
+            }
+        )
+    return entries
+
+
+def _title(result: dict) -> str:
+    return result.get("title") or result.get("name") or "Untitled"
 
 
 # ---------------------------------------------------------------------------
@@ -281,7 +310,9 @@ def list_requests(db: Session) -> list[dict]:
     return [_request_dict(r) for r in rows]
 
 
-def request_title(db: Session, user: CurrentUser, tmdb_id: int, media_type: str, *, admin_unlocked: bool = False) -> dict:
+def request_title(
+    db: Session, user: CurrentUser, tmdb_id: int, media_type: str, *, admin_unlocked: bool = False
+) -> dict:
     """Ask for a movie or show. Asking again retries a failed or pending request."""
     if user.is_kid and not admin_unlocked:
         raise RequestError(403, "Kids' profiles can't request titles without Admin search.")

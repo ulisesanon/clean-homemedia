@@ -206,9 +206,11 @@ const AUDIO_CODECS: Record<string, string> = {
   eac3: "ec-3",
 };
 
-export function canPlayDirect(item: Pick<MediaItem, "file_path" | "video_codec" | "audio_codec">): boolean {
+export function canPlayDirect(item: Pick<MediaItem, "file_extension" | "video_codec" | "audio_codec">): boolean {
   if (typeof document === "undefined") return true; // not in a browser (never used there)
-  const extension = item.file_path.split(".").pop()?.toLowerCase() ?? "";
+  // Missing only in an answer from an older backend (a tab left open across
+  // an update): then use the converted copy rather than fail.
+  const extension = item.file_extension?.toLowerCase() ?? "";
   // MKV, AVI, TS, WMV...: browsers don't reliably play these containers.
   const mime = extension === "webm" ? "video/webm" : ["mp4", "m4v", "mov"].includes(extension) ? "video/mp4" : null;
   if (!mime) return false;

@@ -85,7 +85,7 @@ export function LiveTvView({ list, loadError, playingId, onPlay, isAdmin, onPlay
       <div className="flex flex-wrap items-end justify-between gap-4">
         <h2 className="text-4xl font-bold tracking-tight text-balance text-white">Live TV</h2>
         {list && (
-          <span data-testid="livetv-status" className="text-sm text-white/45">
+          <span data-testid="livetv-status" className="text-sm text-white/60">
             {list.m3u_configured
               ? `${region === "all" ? channels.length : `${visible.length} of ${channels.length}`} channel${
                   (region === "all" ? channels.length : visible.length) === 1 ? "" : "s"
@@ -104,7 +104,7 @@ export function LiveTvView({ list, loadError, playingId, onPlay, isAdmin, onPlay
         </p>
       )}
       {list?.m3u_configured && channels.length === 0 && (
-        <p className="text-white/50">No channels yet. We’ll check again while this tab is open.</p>
+        <p className="text-white/60">No channels yet. We’ll check again while this tab is open.</p>
       )}
 
       {channels.length > 0 && (
@@ -147,7 +147,7 @@ export function LiveTvView({ list, loadError, playingId, onPlay, isAdmin, onPlay
       ) : (
         (list || loadError) && channels.length === 0 && (
           <div className="space-y-4" data-testid="sample-guide">
-            <p className="text-sm text-white/50">Sample guide: this is how your channels will look.</p>
+            <p className="text-sm text-white/60">Sample guide: this is how your channels will look.</p>
             <TvGuide rows={sampleGuide} marks={sampleGuideMarks} playingId={null} />
           </div>
         )

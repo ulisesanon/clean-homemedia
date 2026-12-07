@@ -3,7 +3,7 @@
 // Who's watching (HBO Max–style tiles). PIN is optional: open profiles unlock
 // on tap; profiles with a PIN show the pad. First start creates the admin.
 
-import { PinPad } from "@/components/PinPad";
+import { OldPasswordForm, PinPad } from "@/components/PinPad";
 import { KID_LEVELS } from "@/components/PeopleView";
 import {
   addHouseholdProfile,
@@ -51,25 +51,34 @@ function FirstSetup({ onSignedIn }: { onSignedIn: (user: User) => void }) {
     }
   }
 
+  // Every box has a visible label: a placeholder disappears while you type
+  // and isn't a label for screen readers (WCAG 1.3.1, 3.3.2).
+  const label = "block space-y-1.5 text-sm font-medium text-white/80";
   return (
     <main className="room flex min-h-screen items-center justify-center px-4 py-10">
       <form onSubmit={submit} className="w-full max-w-md space-y-5 rounded-3xl bg-surface p-8 ring-1 ring-white/10" aria-label="Create the first profile">
         <h1 className="text-3xl font-bold tracking-tight text-white">Who&apos;s watching?</h1>
         <p className="text-sm text-white/60">Create the first profile. It becomes the administrator, who can add family and friends.</p>
-        <input
-          className={field}
-          placeholder="Setup code"
-          aria-label="Setup code"
-          autoComplete="off"
-          spellCheck={false}
-          value={setupCode}
-          onChange={(e) => setSetupCode(e.target.value)}
-          required
-        />
-        <p className="text-xs text-white/50">
-          Find the setup code in the server log: <code className="text-white/70">docker compose logs backend</code>
+        <label className={label}>
+          <span>Setup code</span>
+          <input
+            className={field}
+            autoComplete="off"
+            spellCheck={false}
+            value={setupCode}
+            onChange={(e) => setSetupCode(e.target.value)}
+            required
+          />
+        </label>
+        <p className="text-xs text-white/60">
+          The setup code is in the server&apos;s log, so only whoever runs the server can create the first profile.
+          On the server, run <code className="text-white/70">docker compose logs backend</code> and look for
+          &ldquo;setup code&rdquo;.
         </p>
-        <input className={field} placeholder="Your name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} required />
+        <label className={label}>
+          <span>Your name</span>
+          <input className={field} value={displayName} onChange={(e) => setDisplayName(e.target.value)} required />
+        </label>
         <label className="flex items-center gap-2 text-sm text-white/70">
           <input type="checkbox" checked={usePin} onChange={(e) => { setUsePin(e.target.checked); setPin(""); }} />
           Require a PIN for this profile
@@ -393,8 +402,21 @@ function UnlockProfile({
   const [error, setError] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
 
+  async function signInWithPassword(password: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      const { user } = await signInProfile(profile.id, undefined, password);
+      onSignedIn(user);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   useEffect(() => {
-    if (resetting) return;
+    if (resetting || profile.password_login) return;
     if (pin.length !== 4 && pin.length !== 6) return;
     const delay = pin.length === 4 ? 700 : 0;
     let cancelled = false;
@@ -419,7 +441,7 @@ function UnlockProfile({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [pin, profile.id, resetting, onSignedIn]);
+  }, [pin, profile.id, profile.password_login, resetting, onSignedIn]);
 
   if (resetting) {
     return (
@@ -452,7 +474,11 @@ function UnlockProfile({
       </div>
       <h2 className="mb-8 text-2xl font-semibold text-white">{profile.display_name}</h2>
       <div className="w-full max-w-sm space-y-4">
-        <PinPad value={pin} onChange={setPin} disabled={busy} />
+        {profile.password_login ? (
+          <OldPasswordForm disabled={busy} onSubmit={(password) => void signInWithPassword(password)} />
+        ) : (
+          <PinPad value={pin} onChange={setPin} disabled={busy} />
+        )}
         {error && (
           <p role="alert" data-testid="auth-error" className="text-center text-sm text-rose-300">
             {error}
@@ -500,7 +526,7 @@ function ResetPinFlow({ profile, onBack, onDone }: { profile: PublicProfile; onB
   }
 
   useEffect(() => {
-    if (step !== "admin-pin" || !admin) return;
+    if (step !== "admin-pin" || !admin || admin.password_login) return;
     if (adminPin.length !== 4 && adminPin.length !== 6) return;
     const delay = adminPin.length === 4 ? 700 : 0;
     const timer = window.setTimeout(() => setStep("new-pin"), delay);
@@ -576,8 +602,19 @@ function ResetPinFlow({ profile, onBack, onDone }: { profile: PublicProfile; onB
 
       {step === "admin-pin" && admin && (
         <div className="w-full max-w-sm space-y-4">
-          <p className="text-center text-white/70">{admin.display_name}&apos;s PIN</p>
-          <PinPad value={adminPin} onChange={setAdminPin} disabled={busy} label="Administrator PIN" />
+          <p className="text-center text-white/70">{admin.display_name}&apos;s {admin.password_login ? "password" : "PIN"}</p>
+          {admin.password_login ? (
+            <OldPasswordForm
+              disabled={busy}
+              label="Administrator password"
+              onSubmit={(password) => {
+                setAdminPin(password);
+                setStep("new-pin");
+              }}
+            />
+          ) : (
+            <PinPad value={adminPin} onChange={setAdminPin} disabled={busy} label="Administrator PIN" />
+          )}
         </div>
       )}
 

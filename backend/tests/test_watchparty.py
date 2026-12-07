@@ -4,11 +4,13 @@ import threading
 
 import anyio
 import pytest
+from sqlalchemy import select
 from starlette.websockets import WebSocketDisconnect
 
 from app import watchparty
 from app.db import SessionLocal
-from tests.conftest import FRONTEND_ORIGIN, add_video
+from app.models import WatchPartyRoom
+from tests.conftest import FRONTEND_ORIGIN, add_video, sign_in
 
 pytestmark = pytest.mark.usefixtures("empty_db")
 
@@ -135,13 +137,13 @@ def test_state_versions_stay_consecutive_under_simultaneous_changes(admin):
 
 def test_kids_cant_see_a_party_for_a_video_above_their_level(admin):
     code = _new_room(admin, add_video("Grown-up film", certification="R"))["room"]["room_code"]
-    admin.post(
+    kid = admin.post(
         "/api/users",
-        json={"username": "kid", "password": "kid password 1", "is_kid": True, "max_rating_level": 1},
+        json={"username": "kid", "display_name": "kid", "is_kid": True, "max_rating_level": 1},
         headers=HEADERS,
-    )
+    ).json()
     admin.post("/api/auth/logout", headers=HEADERS)
-    admin.post("/api/auth/login", json={"username": "kid", "password": "kid password 1"}, headers=HEADERS)
+    assert sign_in(admin, kid["id"]).status_code == 200
     assert admin.get(f"/api/watchparty/rooms/{code}").status_code == 404
     answer = admin.post(f"/api/watchparty/rooms/{code}/state", json={"event_type": "play"}, headers=HEADERS)
     assert answer.status_code == 404
@@ -385,3 +387,40 @@ def test_socket_needs_sign_in_and_the_frontends_origin(admin):
     admin.post("/api/auth/logout", headers=HEADERS)
     with pytest.raises(WebSocketDisconnect), _socket(admin, code) as ws:
         ws.receive_json()
+
+
+def _episode(number: int, certification: str) -> int:
+    return add_video(
+        f"Show S01E0{number}",
+        media_type="episode",
+        show_title="Show",
+        season_number=1,
+        episode_number=number,
+        certification=certification,
+    )
+
+
+def test_next_episode_must_suit_everyone_watching(admin):
+    """The next episode plays on every screen in the party, so a kid in the
+    room blocks one above their level, whoever chose it."""
+    first = _episode(1, "TV-Y")
+    second = _episode(2, "TV-MA")
+    host = _new_room(admin, first)
+    code = host["room"]["room_code"]
+    kid = admin.post(
+        "/api/users",
+        json={"username": "kid", "display_name": "kid", "is_kid": True, "max_rating_level": 1},
+        headers=HEADERS,
+    ).json()
+    with SessionLocal() as db:
+        kid_member = watchparty.join_room(db, code, "Kid", None, set(), kid["id"])
+    connected = {host["member"]["id"], kid_member["id"]}
+    with SessionLocal() as db, pytest.raises(watchparty.WatchPartyError) as refused:
+        watchparty.apply_event(db, code, "media", None, None, None, connected, second)
+    assert refused.value.status_code == 403
+    with SessionLocal() as db:
+        assert db.scalar(select(WatchPartyRoom.media_id).where(WatchPartyRoom.room_code == code)) == first
+    # Once the kid has left, the adults may go on.
+    with SessionLocal() as db:
+        state, changed = watchparty.apply_event(db, code, "media", None, None, None, {host["member"]["id"]}, second)
+    assert changed and state["media"]["id"] == second

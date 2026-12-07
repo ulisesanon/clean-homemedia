@@ -3,7 +3,7 @@
 // "More like this" and "Pick something for me". Plain functions, no
 // requests: the backend sends the whole list once (GET /api/media).
 
-import type { MediaItem } from "@/lib/api";
+import type { Chapter, MediaItem } from "@/lib/api";
 
 // The name to show: TMDB's title if known, else the one from the file name.
 export const displayTitle = (item: MediaItem) =>
@@ -401,8 +401,7 @@ const INTRO_MAX_SECONDS = 180;
 // The chapter to skip when "Skip intro" is pressed: a chapter named like an
 // intro/opening, or (when titles are only timestamps) a short first chapter
 // at the start of the file — common on Blu-ray rips.
-export function introChapter(item: MediaItem) {
-  const chapters = item.chapters ?? [];
+export function introChapter(chapters: Chapter[]) {
   const named = chapters.find((c) => INTRO_NAME.test(c.title) && c.end != null && c.end > c.start);
   if (named) return named;
 

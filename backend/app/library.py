@@ -89,9 +89,14 @@ def request_scan_from_thread() -> None:
         _loop.call_soon_threadsafe(_wake.set)
 
 
+def _bump_generation() -> None:
+    """New videos were saved partway through a scan: let the page reload its list."""
+    status["generation"] += 1
+
+
 def _scan_and_follow_up() -> dict:
     with SessionLocal() as db:
-        summary = scan_media(db)
+        summary = scan_media(db, on_commit=_bump_generation)
     for task in _after_scan:
         try:
             task(summary)
