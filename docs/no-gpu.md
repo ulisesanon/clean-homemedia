@@ -46,8 +46,9 @@ Pick any of these; they add up.
 
 ### 1. Prefer files that play directly
 
-**MP4 files with H.264 video and AAC sound play directly in every browser**,
-on every device, at no cost to the server. Safari (Mac, iPhone, iPad) also
+**MP4 files with ordinary (8-bit) H.264 video and AAC sound play directly
+in every browser**, on every device, at no cost to the server. (10-bit
+H.264 is rare and still needs converting; see below for how to tell.) Safari (Mac, iPhone, iPad) also
 plays HEVC in MP4 directly.
 
 If you use **Radarr and Sonarr**, set their quality profiles to prefer
@@ -63,8 +64,10 @@ is the easiest way:
 
 1. Open the video (or a whole folder, for a batch).
 2. Choose the preset **General → Fast 1080p30**. It makes an MP4 with H.264
-   video and AAC sound (the frame rate stays as it is). Tick **Web
-   Optimized**.
+   video and AAC sound. Video above 30 frames a second (such as 60 fps
+   sports) is brought down to 30; slower video stays as it is. Tick **Web
+   Optimized**. Check the **Audio** and **Subtitles** tabs: HandBrake may
+   keep only one language, so add any others you want before starting.
 3. Save it **outside the videos folder** (for example in a `converted`
    folder on the desktop), with the same file name, so only the ending
    changes (`Movie (2020).mkv` becomes `Movie (2020).mp4`).
@@ -75,15 +78,18 @@ before replacing the original. If the colours look grey or washed out, keep
 the original and let the server convert it while you watch instead.
 
 Or, if you have **FFmpeg** (`brew install ffmpeg` on a Mac,
-`sudo apt install ffmpeg` on Ubuntu, `winget install ffmpeg` on Windows):
+`sudo apt install ffmpeg` on Ubuntu, `winget install ffmpeg` on Windows),
+make a `converted` folder **outside the videos folder**, open a terminal in
+the folder that holds the video, and run (with your folder's path in place
+of `converted/`, for example `~/Desktop/converted/`):
 
 ```bash
 # 8-bit H.264 already, but in MKV or with surround sound: quick, the picture is kept as it is.
-ffmpeg -i "Movie (2020).mkv" -map 0:V:0 -map 0:a:0 -c:v copy -c:a aac -ac 2 -b:a 192k -movflags +faststart "converted/Movie (2020).mp4"
+ffmpeg -i "Movie (2020).mkv" -map 0:V:0 -map "0:a:0?" -c:v copy -c:a aac -ac 2 -b:a 192k -movflags +faststart "converted/Movie (2020).mp4"
 
 # Anything else (HEVC, 10-bit, 4K...): a full conversion to 1080p H.264. Slow, but only once.
 # Not for HDR videos (see the HDR note above).
-ffmpeg -i "Movie (2020).mkv" -map 0:V:0 -map 0:a:0 -vf "scale=-2:'min(1080,ih)'" -c:v libx264 -preset slow -crf 20 -pix_fmt yuv420p -c:a aac -ac 2 -b:a 192k -movflags +faststart "converted/Movie (2020).mp4"
+ffmpeg -i "Movie (2020).mkv" -map 0:V:0 -map "0:a:0?" -vf "scale=-2:'min(1080,ih)'" -c:v libx264 -preset slow -crf 20 -pix_fmt yuv420p -c:a aac -ac 2 -b:a 192k -movflags +faststart "converted/Movie (2020).mp4"
 
 # Keep the first subtitles as a file next to the video (text subtitles only).
 # Use the track's real language in the name: .en.srt for English, .es.srt for Spanish...
@@ -122,8 +128,11 @@ which also helps on a slow upload such as Starlink.
 
 ### 4. Keep converted copies longer
 
-Converted copies are kept until they take more than 50 GB; then the least
-recently watched are removed (and converted again if someone plays them).
+Converted copies are kept until they take more than about 50 GB; then the
+least recently watched are removed (and converted again if someone plays
+them). It's a target, not a hard limit: copies watched in the last 6 hours
+or still being made are never removed, so leave some spare disk space
+beyond it.
 With plenty of disk space, keep more so fewer videos are ever converted
 twice. Add this to `.env` (100 = 100 GB):
 

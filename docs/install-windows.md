@@ -321,5 +321,7 @@ docker compose logs backend | grep "setup code"
 
 For phones and TVs at home, also allow ports 3000 and 8000 on **private**
 networks in Windows Defender Firewall (Advanced settings → Inbound rules).
-For Tailscale, follow [security.md](security.md) step 2 (run the
+For Tailscale, first install it (`winget install Tailscale.Tailscale` in
+PowerShell, or from <https://tailscale.com/download>) and sign in from its
+icon by the clock. Then follow [security.md](security.md) step 2 (run the
 `tailscale serve` commands in PowerShell as administrator).

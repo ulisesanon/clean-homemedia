@@ -228,5 +228,12 @@ POSTGRES_PASSWORD=pick-a-long-password
 MEDIA_HOST_PATH=/Volumes/Media
 ```
 
-To change the password later you'd have to start the database over, so
-pick it first.
+To change the password later, keep the database and change it in two
+places: first inside the database (it asks for the new password twice):
+
+```bash
+docker compose exec db psql -U mediauser -d mediaserver -c "\\password mediauser"
+```
+
+then put the same password in `.env` as `POSTGRES_PASSWORD` and run
+`docker compose up -d`.

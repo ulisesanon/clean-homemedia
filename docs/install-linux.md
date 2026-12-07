@@ -191,7 +191,12 @@ drives), the password is already in `.env` (`grep LIBRARY_WEBHOOK_TOKEN .env`; i
 set it up as in [install-windows.md](install-windows.md#requests-with-radarr-and-sonarr-optional).
 On Linux, Radarr's and Sonarr's own containers need
 `--add-host=host.docker.internal:host-gateway` (or `extra_hosts` in their
-Compose file) to reach that webhook address.
+Compose file) to reach that webhook address. That only works when the
+server answers the home network (`BIND_ADDRESS=0.0.0.0`, the installer's
+"yes" to home Wi-Fi). If it answers only this computer (`--no-lan`), Radarr
+and Sonarr in containers can't reach it: skip the webhook (new files still
+appear by themselves), or, for Radarr and Sonarr installed directly on this
+computer (not in Docker), use `http://localhost:8000/api/hooks/library`.
 
 ## Backups
 

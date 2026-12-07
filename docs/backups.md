@@ -164,16 +164,20 @@ If the computer died and you're starting again:
    (or delete the lines) before running the installer.
 
    The installer starts the server, so the (empty) database exists. Don't
-   create the first account.
-2. Copy the newest good backup from your second-copy drive into the new
-   `backups` folder. (If the database won't start, see
+   create the first account. Pause the nightly backup until the restore is
+   done, so it can't save the empty database and clean up a good file:
+   `docker compose stop backup`.
+2. Copy the newest good backup from your second-copy drive into the
+   backups folder: the `BACKUP_HOST_PATH` folder from your saved `.env`, or
+   `backups` inside `clean-homemedia` if that line isn't there. (If the database won't start, see
    ["Database won't start"](troubleshooting.md#database-wont-start-unused-mountvolume-postgresql-19).)
    **Copy** it, don't move it: keep the original on the second-copy drive
    until the restore has worked.
 3. Follow "Restore a backup" above, **skipping its step 2** (there's nothing
    to save in the empty database, and that extra backup could make the
    nightly clean-up delete an older file). Your accounts come back with it,
-   so sign in with your old password.
+   so sign in with your old password. Then turn the nightly backup back on:
+   `docker compose start backup`.
 4. Check `MEDIA_HOST_PATH` points at your videos (the installer asks); the library check matches files by
    their path inside the media folder, so keeping the same folder layout
    keeps everyone's watch progress attached to the right videos.
