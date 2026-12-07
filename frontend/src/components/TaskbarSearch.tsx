@@ -78,14 +78,14 @@ export function TaskbarSearch({ onOpenLibraryHit }: Props) {
         </span>
       </button>
       {open && (
-        // Fixed under the bar and never wider than the screen (16px gutter
+        // Anchored just below the fixed bar and never wider than the screen (16px gutter
         // each side), so nothing is pushed off-screen on a phone.
         <div
           ref={panel}
           id={panelId}
           role="dialog"
           aria-label="Search"
-          className="fixed top-20 left-1/2 z-50 w-[min(36rem,calc(100vw-2rem))] -translate-x-1/2 rounded-3xl bg-field p-3 shadow-2xl shadow-black/60 ring-1 ring-line"
+          className="absolute top-full left-1/2 z-50 mt-2 w-[min(36rem,calc(100vw-2rem))] -translate-x-1/2 rounded-3xl bg-field p-3 shadow-2xl shadow-black/60 ring-1 ring-line"
         >
           <SearchBar
             autoFocus
