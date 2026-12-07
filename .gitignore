@@ -30,3 +30,7 @@ backups/
 frontend/e2e/.run/
 frontend/test-results/
 frontend/playwright-report/
+
+# Made by install.sh: the previous .env (has secrets) and a restart reminder
+.env.before-install
+.install-nvidia-restart

@@ -95,6 +95,11 @@ services:
     # Linux powers ("capabilities") containers get by default, so all are
     # removed, and it can't gain new rights later. If ffprobe/FFmpeg were ever
     # tricked by a booby-trapped video file, this limits what it could do.
+    # Radarr/Sonarr on the same computer are at host.docker.internal. Docker
+    # Desktop and OrbStack know that name by themselves; plain Docker on Linux
+    # (the Razer with Fedora) needs this line.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     cap_drop:
       - ALL
     security_opt:

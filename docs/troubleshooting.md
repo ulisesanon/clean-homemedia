@@ -121,6 +121,7 @@ Use this guide when something fails to build, start, or connect on macOS (M5 Mac
 
 ### Graphics Card (NVIDIA) on the Razer
 - Start with `docker compose -f docker-compose.yml -f docker-compose.nvidia.yml up -d --build`. The status pill says "HW accel: nvenc" once conversions use the card.
+- **Fedora (install.sh):** check the driver with `nvidia-smi` (it should name the card), then the containers with `sudo docker run --rm --gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,video,utility fedora:45 nvidia-smi -L`. If `nvidia-smi` fails after a restart, the usual causes are Secure Boot (the key wasn't enrolled on the blue "MOK management" screen; run `sudo mokutil --import /etc/pki/akmods/certs/public_key.der`, restart and enroll it) or a card older than the driver supports. Once both commands work, run `./install.sh` again and it switches to the card.
 - **It says "none":** the card wasn't usable, and conversions fell back to the processor (they still work, just slower). `docker compose logs backend | grep -i hardware` says why. Check `docker run --rm --gpus all nvidia/cuda:12.6.3-base-ubuntu24.04 nvidia-smi` works, update the NVIDIA driver, and restart the backend.
 
 ### Watch Progress
