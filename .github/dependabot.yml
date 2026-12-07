@@ -12,6 +12,13 @@ updates:
       # One pull request for all the small updates instead of a dozen.
       frontend-minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # The lint tools (eslint-config-next, typescript-eslint) only accept
+      # TypeScript below 6.1, and TypeScript 7 is a rewrite they can't use
+      # yet, so those bumps always fail the checks (PR #26). Remove this once
+      # eslint-config-next accepts a newer TypeScript.
+      - dependency-name: typescript
+        versions: [">=6.1.0"]
   - package-ecosystem: pip
     directory: /backend
     schedule:
