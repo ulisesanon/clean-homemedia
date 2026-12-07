@@ -56,6 +56,10 @@ Use this guide when something fails to build, start, or connect, on a Mac (OrbSt
 - **What to Do:** run `docker compose down`, then `docker volume rm clean-homemedia_transcode_cache`, then `docker compose up --build`. Only converted HLS copies are deleted; your videos, catalog and watch progress are untouched.
 - **Videos not found on a Linux server:** the `app` user must be able to read your media files. They usually are (readable by everyone); if not, make them readable with `chmod -R a+rX /path/to/videos`.
 
+### Database Won't Start: "unused mount/volume" (PostgreSQL 19)
+- PostgreSQL 18 and newer refuse a volume mounted at `/var/lib/postgresql/data`; the Compose file now mounts `/var/lib/postgresql`, and a new install just works.
+- **A database made before the change (PostgreSQL 17)** isn't upgraded automatically: the new version starts with an empty database next to the old files, which stay in the volume untouched. To bring your accounts and watch history over, restore last night's backup into the new database (see "Restore a backup" in [backups.md](backups.md)); backups are plain `pg_dump` files, so they load into the newer version.
+
 ### Port Already in Use (`5432`, `8000`, `3000`)
 - **Issue:** If something on your Mac already uses one of these ports (for example a PostgreSQL installed with Homebrew on `5432`), Docker fails with `port is already allocated` / `address already in use`.
 - **What to Check If It Fails:** Stop the other program (for example `brew services stop postgresql`), or change the middle number in `docker-compose.yml` (for example `"127.0.0.1:5433:5432"`).

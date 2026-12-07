@@ -161,7 +161,8 @@ If the computer died and you're starting again:
    The installer starts the server, so the (empty) database exists. Don't
    create the first account.
 2. Copy the newest good backup from your second-copy drive into the new
-   `backups` folder.
+   `backups` folder. (If the database won't start, see
+   ["Database won't start"](troubleshooting.md#database-wont-start-unused-mountvolume-postgresql-19).)
 3. Follow "Restore a backup" above. Your accounts come back with it, so sign
    in with your old password.
 4. Check `MEDIA_HOST_PATH` points at your videos (the installer asks); the library check matches files by

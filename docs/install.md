@@ -82,6 +82,10 @@ into `.env`, so the plain commands below are all you need.
 | Make a backup now | `docker compose run --rm backup once` |
 | Update to the newest version | Windows: run `install-windows.ps1` again. Mac and Linux: `git pull && ./install.sh --yes` |
 
+**Updating a server installed before December 2026?** The database moved
+to PostgreSQL 19, which needs a one-time step for an existing database: see
+["Database won't start"](troubleshooting.md#database-wont-start-unused-mountvolume-postgresql-19).
+
 ⚠️ **Never add `-v` to `docker compose down`.** `docker compose down -v`
 erases the database: every account, all watch progress and the catalog.
 
