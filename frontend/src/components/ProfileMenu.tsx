@@ -2,7 +2,7 @@
 
 // Who is signed in: change/remove PIN (adults), switch profile, admin-search log out.
 
-import { OldPasswordForm, PinPad } from "@/components/PinPad";
+import { OldPasswordForm, PinPad, pinComplete } from "@/components/PinPad";
 import { changeOwnPin, clearOwnPin, lockAdminSearch, signOut, type User } from "@/lib/api";
 import { KeyRound, LogOut, ShieldOff, Users, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
@@ -94,23 +94,13 @@ export function ProfileMenu({ user, onSignedOut, adminSearchUnlocked = false, on
     else setTask({ ...task, step: "new" });
   }
 
-  // A complete PIN on the keypad moves on by itself (short pause for 4 digits,
-  // in case a 6-digit PIN is being typed).
-  useEffect(() => {
-    if (!task || busy) return;
-    const value = task.step === "current" ? currentPin : pin;
-    if (task.step === "current" && user.password_login) return; // sent by its form
-    if (value.length !== 4 && value.length !== 6) return;
-    const timer = window.setTimeout(
-      () => {
-        if (task.step === "current") currentDone(value);
-        else void save(hasSecret ? currentPin : null, value);
-      },
-      value.length === 4 ? 700 : 0,
-    );
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [task, currentPin, pin, busy]);
+  // A keypad moves on with OK (or at the 6th digit), never after a pause:
+  // a pause after "1234" used to send part of "123456" (CodeRabbit).
+  function keypadDone(value: string) {
+    if (!task || busy || !pinComplete(value)) return;
+    if (task.step === "current") currentDone(value);
+    else void save(hasSecret ? currentPin : null, value);
+  }
 
   return (
     <div className="relative" ref={wrapper}>
@@ -157,10 +147,20 @@ export function ProfileMenu({ user, onSignedOut, adminSearchUnlocked = false, on
               type="button"
               data-testid="admin-search-logout"
               className={item}
+              disabled={busy}
               onClick={async () => {
-                await lockAdminSearch().catch(() => undefined);
-                onAdminSearchLocked?.();
-                setOpen(false);
+                // Shown as locked only once the server agrees (CodeRabbit).
+                setBusy(true);
+                setError(null);
+                try {
+                  await lockAdminSearch();
+                  onAdminSearchLocked?.();
+                  setOpen(false);
+                } catch (err) {
+                  setError(`Couldn't lock Admin search: ${err instanceof Error ? err.message : String(err)}. Try again.`);
+                } finally {
+                  setBusy(false);
+                }
               }}
             >
               <ShieldOff size={16} aria-hidden="true" /> Log out Admin search
@@ -188,6 +188,11 @@ export function ProfileMenu({ user, onSignedOut, adminSearchUnlocked = false, on
           >
             <LogOut size={16} aria-hidden="true" /> Sign out
           </button>
+          {error && !task && (
+            <p role="alert" className="px-3 py-2 text-sm text-rose-300">
+              {error}
+            </p>
+          )}
         </div>
       )}
       {task && (
@@ -216,9 +221,9 @@ export function ProfileMenu({ user, onSignedOut, adminSearchUnlocked = false, on
               currentDone(value);
             }} />
           ) : task.step === "current" ? (
-            <PinPad value={currentPin} onChange={setCurrentPin} disabled={busy} label="Current PIN" />
+            <PinPad value={currentPin} onChange={setCurrentPin} disabled={busy} label="Current PIN" onSubmit={keypadDone} />
           ) : (
-            <PinPad value={pin} onChange={setPin} disabled={busy} label="New PIN" />
+            <PinPad value={pin} onChange={setPin} disabled={busy} label="New PIN" onSubmit={keypadDone} />
           )}
           {error && (
             <p role="alert" className="text-sm text-rose-300">

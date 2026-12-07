@@ -100,7 +100,7 @@ export function LiveTvView({ list, loadError, playingId, onPlay, isAdmin, onPlay
       {list && isAdmin && <LivePlaylistPanel configured={list.m3u_configured} onChanged={onPlaylistChanged} />}
       {list && !list.m3u_configured && !isAdmin && (
         <p className="rounded-xl bg-surface p-4 text-sm text-white/60 ring-1 ring-white/10">
-          Live TV isn&apos;t set up yet. An administrator can add the channel playlist on this page.
+          Live TV isn&apos;t set up yet. The administrator can add the channel playlist from their profile (Live TV tab).
         </p>
       )}
       {list?.m3u_configured && channels.length === 0 && (

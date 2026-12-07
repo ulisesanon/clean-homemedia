@@ -21,6 +21,7 @@ import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import { directStreamUrl, getParty, getTracks, type MediaItem, type MediaTracks, type PartyRoom, partySocketUrl, subtitleUrl } from "@/lib/api";
 import { displayTitle, languageName, nextEpisode, preferredSubtitle } from "@/lib/library";
 import { attachHls, browserCanPlayDirect, type CaptionCue, captionAt, loadSubtitleCues } from "@/lib/playback";
+import { useFullscreenCaptions } from "@/lib/useFullscreenCaptions";
 import { cn } from "@/lib/utils";
 
 const DRIFT_SECONDS = 1.5;
@@ -36,6 +37,20 @@ type Props = {
   // Set when a party was just started from a video's details.
   started: { code: string; memberId: number } | null;
 };
+
+type QueuedState = { state: PartyRoom; receivedAt: number };
+type Unanswered = { mediaId: number; position: number; playing: boolean; at: number };
+
+// The room state to restore after reloading the video, with this page's own
+// control still unanswered on top: the room state we have is from before it
+// (CodeRabbit). Only one for this episode counts: the party may have moved on.
+function withUnanswered(latest: QueuedState, mine: Unanswered | null): QueuedState {
+  if (!mine || mine.mediaId !== latest.state.media.id) return latest;
+  return {
+    state: { ...latest.state, current_position_seconds: mine.position, is_playing: mine.playing },
+    receivedAt: mine.at,
+  };
+}
 
 export function WatchPartyView({ library, started }: Props) {
   const [code, setCode] = useState(started?.code ?? "");
@@ -99,10 +114,20 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
   const me = useRef<number | null>(memberId);
   const clientId = useRef(`tab-${Math.random().toString(36).slice(2, 10)}`);
   const version = useRef(-1);
+  // The newest room state received at all: an older one arriving late (each
+  // message is sent on its own) must not bring back an earlier episode.
+  const newestSeen = useRef(-1);
   // Events this page caused itself by applying a remote change (not to be sent).
   const expected = useRef<Record<VideoEvent, number>>({ play: 0, pause: 0, seek: 0 });
   // The first room state, applied once the video can play.
   const pending = useRef<{ state: PartyRoom; receivedAt: number } | null>(null);
+  // The newest room state and when it arrived, to queue again when the video
+  // is reloaded (switching to the converted copy starts it at 0:00).
+  const latest = useRef<{ state: PartyRoom; receivedAt: number } | null>(null);
+  // This page's last play/pause/seek while any of its controls is still
+  // unanswered: which episode, where, and whether it was then playing.
+  const unanswered = useRef<Unanswered | null>(null);
+  const awaitingAnswers = useRef(0);
   const [room, setRoom] = useState<PartyRoom | null>(null);
   const [connection, setConnection] = useState<"connecting" | "connected" | "closed">("connecting");
   const [notice, setNotice] = useState<string | null>(null);
@@ -161,6 +186,8 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
     let closedByUs = false;
     const ws = new WebSocket(partySocketUrl(code, memberId, clientId.current));
     socket.current = ws;
+    awaitingAnswers.current = 0;
+    unanswered.current = null;
     ws.onopen = () => setConnection("connected");
     ws.onclose = (event) => {
       // A connection this page closed itself (leaving, or React's development
@@ -181,9 +208,24 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
         setNotice("The party sent something unreadable. If playback stops following, leave and join again.");
         return;
       }
-      if (message.room) setRoom(message.room);
+      if (message.room) {
+        if (typeof message.room.state_version === "number" && message.room.state_version < newestSeen.current) {
+          // Out of date: keep the notice (who joined or left), ignore the room.
+          delete message.room;
+          if (message.type !== "member_joined" && message.type !== "member_left") return;
+        } else {
+          newestSeen.current = Math.max(newestSeen.current, message.room.state_version ?? -1);
+          latest.current = { state: message.room, receivedAt };
+          setRoom(message.room);
+        }
+      }
+      if (message.type === "member_joined") setNotice(`${message.member.display_name} joined`);
+      else if (message.type === "member_left") setNotice(`${message.member.display_name} left`);
+      // Any accepted message that moves the room to another episode (a join or
+      // leave notice can be the first to carry it) is queued for that video's
+      // canplay, replacing an older episode's queued state (CodeRabbit).
       const switching = message.room && message.room.media?.id !== loadedMedia.current;
-      if (message.type === "snapshot" || (switching && (message.type === "state" || message.type === "ack" || message.type === "sync"))) {
+      if (message.type === "snapshot" || switching) {
         if (message.type === "snapshot") me.current = message.you.id;
         if (switching && message.type !== "snapshot") holdEvents.current = true;
         pending.current = { state: message.room, receivedAt };
@@ -193,14 +235,38 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
       if (message.type === "state" || message.type === "sync") {
         // Our own change coming back is never re-applied.
         if (message.source_member_id === me.current && message.client_id === clientId.current) return;
+        if (message.type === "state") {
+          // Someone else's newer change: the server may drop the answers to
+          // ours it overtook, so ours no longer stand in for the room.
+          awaitingAnswers.current = 0;
+          unanswered.current = null;
+        }
+        if (pending.current && latest.current && pending.current.state.media.id === latest.current.state.media.id) {
+          // The video is reloading: this newer state replaces the queued one
+          // and is applied at canplay, not lost to the new source (CodeRabbit).
+          pending.current = withUnanswered(latest.current, unanswered.current);
+          return;
+        }
         apply(message.room, receivedAt);
       } else if (message.type === "ack" && message.room) {
         version.current = Math.max(version.current, message.room.state_version);
-      } else if (message.type === "member_joined") {
-        setNotice(`${message.member.display_name} joined`);
-      } else if (message.type === "member_left") {
-        setNotice(`${message.member.display_name} left`);
+        // Only the last answer clears it: an earlier pause's answer must not
+        // drop a later play still on its way (CodeRabbit).
+        awaitingAnswers.current = Math.max(0, awaitingAnswers.current - 1);
+        if (awaitingAnswers.current === 0) unanswered.current = null;
+        // A reload waiting for the room's state gets the answered one, with
+        // any of our later controls still unanswered on top (an earlier
+        // play's answer must not undo a later pause; CodeRabbit).
+        if (pending.current && latest.current && pending.current.state.media.id === latest.current.state.media.id) {
+          pending.current = withUnanswered(latest.current, unanswered.current);
+        }
       } else if (message.type === "error") {
+        awaitingAnswers.current = Math.max(0, awaitingAnswers.current - 1);
+        if (awaitingAnswers.current === 0) unanswered.current = null;
+        // A refused control must not stay in a reload's queued state.
+        if (pending.current && latest.current && pending.current.state.media.id === latest.current.state.media.id) {
+          pending.current = withUnanswered(latest.current, unanswered.current);
+        }
         setNotice(message.detail);
       }
     };
@@ -250,6 +316,7 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
   useEffect(() => {
     cuesRef.current = cues;
   }, [cues]);
+  useFullscreenCaptions(videoRef, cues);
 
   useEffect(() => {
     if (mediaId === null) return;
@@ -266,6 +333,9 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
       setCues([]);
       return;
     }
+    // Cleared first, so a failed load never leaves the previous language's
+    // captions showing (also in the full-screen caption track).
+    setCues([]);
     const controller = new AbortController();
     loadSubtitleCues(subtitleUrl(mediaId, subtitle), controller.signal)
       .then((nextCues) => {
@@ -285,8 +355,33 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
       return;
     }
     if (socket.current?.readyState === WebSocket.OPEN) {
-      socket.current.send(JSON.stringify({ type, position_seconds: video.currentTime, client_id: clientId.current }));
+      // Bound to the episode it's for: refused if the party has moved on (CodeRabbit).
+      socket.current.send(
+        JSON.stringify({ type, position_seconds: video.currentTime, client_id: clientId.current, media_id: loadedMedia.current }),
+      );
+      if (loadedMedia.current !== null) {
+        awaitingAnswers.current += 1;
+        unanswered.current = {
+          mediaId: loadedMedia.current,
+          position: video.currentTime,
+          // What the viewer sees after this control (a jump keeps it as it is).
+          playing: type === "seek" ? !video.paused : type === "play",
+          at: performance.now(),
+        };
+      }
     }
+  };
+
+  // Switching between the original file and the converted copy reloads the
+  // video at 0:00: queue the room's state for the new copy and hold this
+  // page's events until it's applied, so an early play can't rewind the
+  // party (CodeRabbit).
+  const switchMode = (id: number, next: "direct" | "hls") => {
+    if (latest.current && latest.current.state.media.id === id) {
+      pending.current = withUnanswered(latest.current, unanswered.current);
+      holdEvents.current = true;
+    }
+    setPickedMode({ id, mode: next });
   };
 
   const onCanPlay = () => {
@@ -324,7 +419,7 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
         <div className="flex gap-2">
           <button
             type="button"
-            onClick={() => mediaId !== null && setPickedMode({ id: mediaId, mode: mode === "direct" ? "hls" : "direct" })}
+            onClick={() => mediaId !== null && switchMode(mediaId, mode === "direct" ? "hls" : "direct")}
             className="rounded-full bg-white/10 px-3 py-1.5 text-sm text-white"
           >
             {mode === "direct" ? "Use converted copy" : "Use original file"}
@@ -343,6 +438,17 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
           playsInline
           className="aspect-video w-full bg-black"
           onCanPlay={onCanPlay}
+          onError={(e) => {
+            // The browser can't open the original file (say, an MKV with codecs it
+            // knows): switch to the converted copy by itself, unless Direct was
+            // picked by hand (CodeRabbit). Errors from emptying the player are ignored.
+            const code = e.currentTarget.error?.code;
+            const pickedByHand = pickedMode?.id === mediaId && pickedMode?.mode === "direct";
+            if (mode === "direct" && mediaId !== null && !pickedByHand && (code === 3 || code === 4) && e.currentTarget.getAttribute("src") !== null) {
+              switchMode(mediaId, "hls");
+              setNotice("This browser couldn't play the original file, so the converted copy is used.");
+            }
+          }}
           onPlay={() => send("play")}
           onPause={() => send("pause")}
           onSeeked={() => send("seek")}

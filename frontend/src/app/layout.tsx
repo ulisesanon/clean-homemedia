@@ -1,14 +1,18 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
-import { Syne } from "next/font/google";
+import localFont from "next/font/local";
 import { DaySky } from "@/components/DaySky";
 import { phaseBootScript } from "@/lib/day-sky";
 import "./globals.css";
 
-const syne = Syne({
-  subsets: ["latin"],
+// Syne (SIL Open Font License, fonts/Syne-OFL.txt), kept in the repository:
+// fetching it from Google Fonts at build time stopped the frontend from
+// starting whenever that site couldn't be reached (CodeRabbit).
+const syne = localFont({
+  src: "./fonts/Syne-latin-variable.woff2",
   variable: "--font-display",
-  weight: ["500", "600", "700", "800"],
+  weight: "400 800",
+  display: "swap",
 });
 
 // The outer frame shared by every page: sets the browser tab title and the

@@ -11,10 +11,12 @@ import { type LibraryHit, type OnlineResult, requestTitle, search, type SearchRe
 
 type Props = { onOpenLibraryHit: (hit: LibraryHit) => void; autoFocus?: boolean };
 
-// A request that already went out (or is waiting to) should not be sent again.
+// A request that already went out should not be sent again. A "pending" one
+// (saved while Radarr/Sonarr wasn't connected) keeps its button: sending it
+// again is the only way it goes out (CodeRabbit).
 function alreadyRequested(result: OnlineResult): boolean {
   const status = result.request?.status;
-  return status === "sent" || status === "pending" || status === "available";
+  return status === "sent" || status === "available";
 }
 
 export function SearchBar({ onOpenLibraryHit, autoFocus = false }: Props) {
@@ -109,7 +111,7 @@ export function SearchBar({ onOpenLibraryHit, autoFocus = false }: Props) {
               {results.library.length === 0 && <p className="px-2 pb-2 text-sm text-white/60">Nothing matching in your library.</p>}
               {results.library.map((hit) => (
                 <button
-                  key={hit.kind === "movie" ? `m${hit.media_id}` : `s${hit.show_title}`}
+                  key={hit.kind === "movie" ? `m${hit.media_id}` : `s${hit.show_key ?? hit.show_title}`}
                   type="button"
                   onClick={() => {
                     onOpenLibraryHit(hit);
@@ -163,7 +165,7 @@ export function SearchBar({ onOpenLibraryHit, autoFocus = false }: Props) {
                           title={result.request?.detail ?? undefined}
                           className="flex shrink-0 items-center gap-1 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-black disabled:opacity-50"
                         >
-                          <Plus size={14} /> {result.request?.status === "failed" ? "Try again" : "Request title"}
+                          <Plus size={14} /> {result.request?.status === "failed" ? "Try again" : result.request?.status === "pending" ? "Send request" : "Request title"}
                         </button>
                       )}
                     </div>

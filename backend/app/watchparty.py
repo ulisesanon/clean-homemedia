@@ -60,7 +60,7 @@ from typing import Any
 
 import anyio
 from fastapi import WebSocket
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, false, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.websockets import WebSocketDisconnect
@@ -107,6 +107,7 @@ RATE_WINDOW_SECONDS = 5
 
 # WebSocket close codes (4000-4999 are free for applications to use).
 CLOSE_ROOM_NOT_FOUND = 4404
+EPISODE_CHANGED = "The party has moved on to another episode."
 
 
 class WatchPartyError(Exception):
@@ -221,6 +222,9 @@ def room_state(db: Session, room: WatchPartyRoom, connected: set[int]) -> dict:
             "id": room.media_id,
             "title": media.title if media else None,
             "duration_seconds": duration,
+            # Lets the hub hold the room back from a viewer whose kids' lock
+            # doesn't allow this video (see Connection.may_see).
+            "certification": media.certification if media else None,
         },
         "host_label": room.host_label,
         "is_playing": room.is_playing,
@@ -319,30 +323,81 @@ def get_room_state(db: Session, code: str | None, connected: set[int]) -> dict:
     return room_state(db, room, connected)
 
 
-def _following_episode(db: Session, current: MediaItem) -> MediaItem | None:
-    """The next episode of this show, in season and episode order."""
+def _following_episode(db: Session, current: MediaItem, allowed: list[str] | None = None) -> MediaItem | None:
+    """The next episode of this show, in season and episode order.
+
+    The show is grouped the way the page groups it (showGroupKey in
+    lib/library.ts), from the episodes the page has: missing files and (for a
+    kids' profile, `allowed`) episodes above its level are left out, so the
+    episode the page offers is the one accepted here (CodeRabbit). The
+    playing episode itself always counts, as the place to count on from."""
     if current.media_type != "episode" or not current.show_title:
         return None
-    if current.tmdb_id and current.tmdb_type == "tv":
-        rows = db.scalars(
+
+    def visible(row: MediaItem) -> bool:
+        if row.id == current.id:
+            return True
+        if row.missing_since is not None:
+            return False
+        return allowed is None or (row.certification or "").upper() in allowed
+
+    # Gather every episode that could share the show: its name, its TMDB id,
+    # the other names that TMDB show goes by, and the TMDB show its name maps
+    # to; repeated until nothing new turns up (a few rounds at most).
+    names = {_normalized_title(current.show_title)}
+    tmdb_ids = {current.tmdb_id} if current.tmdb_type == "tv" and current.tmdb_id else set()
+    rows: dict[int, MediaItem] = {}
+    for _round in range(5):
+        found = db.scalars(
             select(MediaItem).where(
                 MediaItem.media_type == "episode",
-                MediaItem.tmdb_id == current.tmdb_id,
-                MediaItem.tmdb_type == "tv",
+                or_(
+                    _normalized_column(MediaItem.show_title).in_(names),
+                    and_(MediaItem.tmdb_type == "tv", MediaItem.tmdb_id.in_(tmdb_ids)) if tmdb_ids else false(),
+                ),
             )
         ).all()
-    else:
-        rows = db.scalars(
-            select(MediaItem).where(
-                MediaItem.media_type == "episode",
-                MediaItem.show_title.ilike(current.show_title),
-            )
-        ).all()
-    ordered = sorted(rows, key=lambda row: (row.season_number or 0, row.episode_number or 0, row.id))
+        rows = {row.id: row for row in found if visible(row)}
+        matched = [row for row in rows.values() if row.tmdb_type == "tv" and row.tmdb_id]
+        new_names = names | {_normalized_title(row.show_title) for row in matched}
+        new_ids = tmdb_ids | set(_show_aliases(rows.values()).values()) | {row.tmdb_id for row in matched}
+        if new_names == names and new_ids == tmdb_ids:
+            break
+        names, tmdb_ids = new_names, new_ids
+    aliases = _show_aliases(rows.values())
+    key = _show_key(current, aliases)
+    same_show = [row for row in rows.values() if _show_key(row, aliases) == key]
+    ordered = sorted(same_show, key=lambda row: (row.season_number or 0, row.episode_number or 0, row.id))
     for index, row in enumerate(ordered):
         if row.id == current.id and index + 1 < len(ordered):
             return ordered[index + 1]
     return None
+
+
+def _normalized_title(title: str | None) -> str:
+    return " ".join((title or "").lower().split())
+
+
+def _normalized_column(column):
+    """_normalized_title, in SQL."""
+    return func.btrim(func.regexp_replace(func.lower(column), r"\s+", " ", "g"))
+
+
+def _show_aliases(episodes) -> dict[str, int]:
+    """Show names that belong to exactly one TMDB show (same rule as the page)."""
+    seen: dict[str, set[int]] = {}
+    for row in episodes:
+        if row.tmdb_type == "tv" and row.tmdb_id:
+            seen.setdefault(_normalized_title(row.show_title), set()).add(row.tmdb_id)
+    return {name: next(iter(ids)) for name, ids in seen.items() if len(ids) == 1}
+
+
+def _show_key(row: MediaItem, aliases: dict[str, int]) -> str:
+    """Same as showGroupKey in frontend/src/lib/library.ts."""
+    if row.tmdb_type == "tv" and row.tmdb_id:
+        return f"tmdb:{row.tmdb_id}"
+    name = _normalized_title(row.show_title)
+    return f"tmdb:{aliases[name]}" if name in aliases else f"name:{name}"
 
 
 def _check_everyone_may_view(db: Session, room: WatchPartyRoom, connected: set[int], item: MediaItem) -> None:
@@ -377,8 +432,16 @@ def apply_event(
     member_id: int | None,
     connected: set[int],
     media_id: int | None = None,
+    allowed: list[str] | None = None,
 ) -> tuple[dict, bool]:
     """Apply a playback event. Returns (room state, whether the state changed).
+
+    media_id: for "media", the next episode to switch to. For the other
+    events, the episode the control was meant for (optional): if the room has
+    moved on to another episode meanwhile, it's refused (409) instead of
+    moving the new episode (CodeRabbit). allowed: the sender's kids' lock
+    (allowed certifications, None = everything), checked against the room's
+    video as it is now, under the room's lock.
 
     play:      starts playing (from position_seconds, or from where it is).
     pause:     pauses (at position_seconds, or where it is).
@@ -394,6 +457,15 @@ def apply_event(
         raise WatchPartyError(422, "A seek needs position_seconds.")
     room = _find_room(db, code, lock=event_type != "heartbeat")
     now = utcnow()
+    if allowed is not None:
+        playing = db.get(MediaItem, room.media_id)
+        if playing is None or (playing.certification or "").upper() not in allowed:
+            db.rollback()
+            raise WatchPartyError(404, ROOM_NOT_FOUND)
+    # Heartbeats always get a sync, whatever episode they name.
+    if event_type not in ("media", "heartbeat") and media_id is not None and media_id != room.media_id:
+        db.rollback()
+        raise WatchPartyError(409, EPISODE_CHANGED)
     if member_id is not None:
         _touch(db, room.id, member_id, now)
     if event_type == "heartbeat":
@@ -402,7 +474,7 @@ def apply_event(
 
     if event_type == "media":
         current = db.get(MediaItem, room.media_id)
-        nxt = _following_episode(db, current) if current is not None else None
+        nxt = _following_episode(db, current, allowed) if current is not None else None
         if nxt is None or nxt.id != media_id:
             raise WatchPartyError(422, "That isn't the next episode of this show.")
         _check_everyone_may_view(db, room, connected, nxt)
@@ -500,6 +572,12 @@ def _in_session(work, *args):
         return work(db, *args)
 
 
+def _current_allowed(db: Session, user_id: int) -> list[str] | None:
+    """This account's kids' lock as it is now (nothing allowed if it's gone)."""
+    user = db.get(User, user_id)
+    return [] if user is None else auth.allowed_certifications(auth.snapshot(user))
+
+
 async def run_db(work, *args):
     """Run database work in a worker thread, so the server keeps answering meanwhile."""
     return await anyio.to_thread.run_sync(_in_session, work, *args)
@@ -518,11 +596,31 @@ class Connection:
     member_id: int
     display_name: str
     client_id: str | None = None
+    # This viewer's kids' lock: allowed certifications, None = everything.
+    allowed: list[str] | None = None
+    # Whose connection this is, to read their kids' lock again (it can change
+    # while they're connected).
+    user_id: int | None = None
     last_seen_written: float = field(default_factory=time.monotonic)
     recent_messages: deque = field(default_factory=deque)
     # Only one message is written to a connection at a time (a broadcast and
     # a direct reply could otherwise overlap).
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # The newest room state_version sent to this viewer (snapshot included).
+    delivered_version: int = -1
+
+    def may_see(self, message: dict) -> bool:
+        """Whether this viewer may receive a message about the room's video.
+
+        Every message carrying the room is checked for each viewer, so a kid
+        is never sent the title of an episode above their level, even if the
+        party switched to it at the moment they joined (CodeRabbit)."""
+        if self.allowed is None:
+            return True
+        media = (message.get("room") or {}).get("media") or {}
+        if not media:
+            return True
+        return (media.get("certification") or "").upper() in self.allowed
 
 
 class RoomHub:
@@ -575,12 +673,38 @@ class RoomHub:
         return len(self._rooms.get(code, ()))
 
     async def send(self, code: str, connection: Connection, message: dict) -> bool:
-        """Send to one connection. If it fails or takes too long, drop the connection."""
+        """Send to one connection. If it fails or takes too long, drop the connection.
+
+        A room state older than one this viewer already has is dropped (it was
+        overtaken while waiting to be sent). A viewer whose kids' lock doesn't
+        allow the room's video as it is now gets the same "no such party"
+        answer as at the door, and is let go; an obsolete state never does
+        that (CodeRabbit)."""
+        version = (message.get("room") or {}).get("state_version")
+        forbidden = False
         try:
             with anyio.fail_after(SEND_TIMEOUT_SECONDS):
                 async with connection.send_lock:
-                    await connection.websocket.send_json(message)
-            return True
+                    if isinstance(version, int):
+                        if version < connection.delivered_version:
+                            return True
+                        forbidden = not connection.may_see(message)
+                        if forbidden and connection.user_id is not None:
+                            # The episode was approved with every viewer's
+                            # current level: read this viewer's again before
+                            # letting them go, in case it was raised since
+                            # they connected (CodeRabbit).
+                            connection.allowed = await run_db(_current_allowed, connection.user_id)
+                            forbidden = not connection.may_see(message)
+                        if not forbidden:
+                            connection.delivered_version = version
+                    if not forbidden:
+                        await connection.websocket.send_json(message)
+                        return True
+                    self.leave(code, connection)
+                    await connection.websocket.send_json({"type": "error", "detail": ROOM_NOT_FOUND})
+                    await connection.websocket.close(code=CLOSE_ROOM_NOT_FOUND, reason=ROOM_NOT_FOUND)
+                    return False
         except Exception:  # gone, broken, or too slow: all handled the same way
             if self.leave(code, connection):
                 logger.info("Watch party %s: dropped an unresponsive connection", code)
@@ -641,7 +765,9 @@ def _read_event(text: str) -> tuple[str, float | None, bool | None, str | None, 
     media_id = data.get("media_id")
     if event_type == "media" and (type(media_id) is not int or media_id < 1):
         raise WatchPartyError(422, "Choosing the next episode needs its id.")
-    return event_type, position, is_playing, client_id, media_id if event_type == "media" else None
+    if media_id is not None and (type(media_id) is not int or media_id < 1):
+        raise WatchPartyError(422, "media_id must be a video id.")
+    return event_type, position, is_playing, client_id, media_id
 
 
 async def handle_websocket(
@@ -651,6 +777,7 @@ async def handle_websocket(
     member_id: int | None,
     client_id: str | None,
     user_id: int | None = None,
+    allowed: list[str] | None = None,
 ) -> None:
     """Look after one viewer's live connection, from joining until leaving.
 
@@ -664,7 +791,8 @@ async def handle_websocket(
 
     Messages a client sends: {"type": "play" | "pause" | "seek" | "heartbeat" | "media",
     "position_seconds": 12.5, "is_playing": true (optional), "client_id": "..." (optional),
-    "media_id": 42 (only for "media": the next episode of the show)}
+    "media_id": 42 (for "media": the next episode of the show; for the others,
+    optional: the episode the control is for, refused if the party has moved on)}
     """
     code = normalize_code(room_code)
     await websocket.accept()
@@ -677,7 +805,9 @@ async def handle_websocket(
         except WatchPartyError as error:
             refused = error
         else:
-            connection = Connection(websocket, member["id"], member["display_name"], (client_id or "")[:64] or None)
+            connection = Connection(
+                websocket, member["id"], member["display_name"], (client_id or "")[:64] or None, allowed, user_id
+            )
             hub.join(code, connection)
     if refused is not None:
         # Accept-then-close, so the client gets a readable reason and a clear
@@ -696,6 +826,14 @@ async def handle_websocket(
         # means no change can be missed in between.
         async with connection.send_lock:
             state = await run_db(get_room_state, code, hub.connected_member_ids(code))
+            if not connection.may_see({"room": state}):
+                # The party switched to an episode above this viewer's level
+                # between the door check and now.
+                with contextlib.suppress(Exception):
+                    await websocket.send_json({"type": "error", "detail": ROOM_NOT_FOUND})
+                    await websocket.close(code=CLOSE_ROOM_NOT_FOUND, reason=ROOM_NOT_FOUND)
+                return
+            connection.delivered_version = state["state_version"]
             try:
                 with anyio.fail_after(SEND_TIMEOUT_SECONDS):
                     await websocket.send_json({"type": "snapshot", "you": member, "room": state})
@@ -748,6 +886,12 @@ async def _conversation(code: str, connection: Connection) -> None:
             if not _within_rate_limit(connection):
                 raise WatchPartyError(429, "Too many messages; slow down (send seeks when dragging stops).")
             event_type, position, is_playing, client_id, media_id = _read_event(text)
+            if connection.user_id is not None:
+                # The kids' lock as it is now, not as it was when they joined:
+                # an adult may have lowered it since (CodeRabbit). Heartbeats
+                # come here too, so deliveries use a level at most one
+                # heartbeat old.
+                connection.allowed = await run_db(_current_allowed, connection.user_id)
             state, changed = await run_db(
                 apply_event,
                 code,
@@ -757,6 +901,7 @@ async def _conversation(code: str, connection: Connection) -> None:
                 None,
                 hub.connected_member_ids(code),
                 media_id,
+                connection.allowed,
             )
         except WatchPartyError as error:
             if error.status_code == 404:  # the room was deleted while they were in it

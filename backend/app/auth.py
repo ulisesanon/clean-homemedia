@@ -229,6 +229,11 @@ def username_from_display(db: Session, display_name: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def admin_without_pin(db: Session) -> bool:
+    """Whether an administrator has no PIN (see set_admin_pin_with_setup_code)."""
+    return db.scalar(select(User.id).where(User.is_admin.is_(True), User.uses_pin.is_(False)).limit(1)) is not None
+
+
 def has_users(db: Session) -> bool:
     return db.scalar(select(func.count()).select_from(User)) > 0
 
@@ -450,9 +455,40 @@ def _locked_user(db: Session, user_id: int) -> User | None:
     )
 
 
+# Every change to who is administrator (and every check that an administrator
+# approved something) takes this one lock, so they happen one at a time and
+# each sees the roles as the one before left them (CodeRabbit: a transfer
+# admitted before another one committed could undo it; a profile made a kid
+# during a transfer could end up a kid administrator).
+_ADMIN_ROLES_LOCK = 0x686D61646D696E  # "hmadmin"
+
+
+def _lock_admin_roles(db: Session) -> None:
+    db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _ADMIN_ROLES_LOCK})
+
+
+def _current_admin(db: Session, actor: CurrentUser) -> User:
+    """The actor's row, read again under the roles lock: refused if they are no
+    longer the administrator (their request may have waited for a transfer)."""
+    _lock_admin_roles(db)
+    row = _locked_user(db, actor.id)
+    if row is None or not row.is_admin:
+        db.rollback()
+        raise AuthError(403, "Only the administrator can do that.")
+    return row
+
+
 def update_user(db: Session, actor: CurrentUser, user_id: int, changes: dict) -> CurrentUser:
     pin = changes.get("pin") or changes.get("password")
     changes_secret = bool(pin or changes.get("clear_pin") or changes.get("is_kid"))
+    if user_id != actor.id:
+        # Editing someone else is an administrator's job: take the roles lock
+        # and check the actor is still admin, so an edit that waited behind a
+        # handoff can't apply with rights the actor has just lost (CodeRabbit).
+        # Making someone a kid also takes turns with transfers this way.
+        _current_admin(db, actor)
+    elif changes.get("is_kid"):
+        _lock_admin_roles(db)
     # A PIN change locks the row: it then waits for (and cleans up after)
     # someone changing their own PIN at the same moment (CodeRabbit).
     user = _locked_user(db, user_id) if changes_secret else db.get(User, user_id)
@@ -480,8 +516,10 @@ def update_user(db: Session, actor: CurrentUser, user_id: int, changes: dict) ->
             409,
             "Administrator rights are transferred in People (Make administrator / Revoke administrator).",
         )
+    if user.is_kid and user.is_admin:
+        db.rollback()
+        raise AuthError(409, "Transfer administrator rights to someone else before making this a kids' profile.")
     if user.is_kid:
-        user.is_admin = False
         # Turned into a kid: kids' profiles are open, so drop the adult PIN.
         # (Only then: a kid account from before PINs keeps its old password
         # until an adult clears it, so editing its name doesn't open it.)
@@ -490,7 +528,8 @@ def update_user(db: Session, actor: CurrentUser, user_id: int, changes: dict) ->
             _forget_sign_ins(db, user.id)
     else:
         user.max_rating_level = 4
-    _ensure_single_admin(db, prefer_id=actor.id)
+    # No admin clean-up here: an ordinary edit must never choose who loses
+    # administrator rights (CodeRabbit). See _ensure_an_admin.
     db.commit()
     return _snapshot(user)
 
@@ -499,21 +538,29 @@ def transfer_admin(db: Session, actor: CurrentUser, new_admin_id: int) -> Curren
     """Make someone the only administrator. The previous admin loses admin rights."""
     if not actor.is_admin:
         raise AuthError(403, "Only the administrator can approve admin access.")
-    target = db.get(User, new_admin_id)
+    # Roles and the target are read again under the lock, so a transfer that
+    # waited for another one sees that its actor is no longer admin, and a
+    # target made a kid meanwhile is seen as a kid.
+    _current_admin(db, actor)
+    target = _locked_user(db, new_admin_id)
     if target is None:
+        db.rollback()
         raise AuthError(404, "No such account.")
     if target.is_kid:
+        db.rollback()
         raise AuthError(409, "A kids' profile can't be the administrator.")
     if not target.uses_pin:
+        db.rollback()
         raise AuthError(409, f"Give {target.display_name} a PIN first: " + ADMIN_NEEDS_PIN.lower())
     if target.id == actor.id:
+        db.rollback()
         return _snapshot(target)
-    for admin in db.scalars(select(User).where(User.is_admin.is_(True))):
+    # Every other administrator steps down (also any left over from versions
+    # that allowed several): this is the one place that decides that.
+    for admin in db.scalars(select(User).where(User.is_admin.is_(True)).with_for_update(key_share=True)):
         admin.is_admin = False
     target.is_admin = True
-    target.is_kid = False
     target.max_rating_level = 4
-    _ensure_single_admin(db, prefer_id=target.id)
     db.commit()
     return _snapshot(target)
 
@@ -524,11 +571,13 @@ def revoke_admin(db: Session, actor: CurrentUser, user_id: int) -> CurrentUser:
         raise AuthError(403, "Only the administrator can revoke admin access.")
     if user_id == actor.id:
         raise AuthError(409, "You can't revoke your own administrator rights. Transfer them to someone else first.")
-    target = db.get(User, user_id)
+    _current_admin(db, actor)
+    target = _locked_user(db, user_id)
     if target is None:
+        db.rollback()
         raise AuthError(404, "No such account.")
     target.is_admin = False
-    _ensure_single_admin(db, prefer_id=actor.id)
+    _ensure_an_admin(db)
     db.commit()
     return _snapshot(target)
 
@@ -543,23 +592,18 @@ def delete_user(db: Session, actor: CurrentUser, user_id: int) -> None:
         raise AuthError(409, "Transfer administrator rights to someone else before removing this profile.")
     db.delete(user)
     db.flush()
-    _ensure_single_admin(db, prefer_id=actor.id)
+    _ensure_an_admin(db)
     db.commit()
 
 
-def _ensure_single_admin(db: Session, prefer_id: int | None = None) -> None:
-    """At least one administrator, and never more than one."""
+def _ensure_an_admin(db: Session) -> None:
+    """There is always an administrator. Extra administrators left over from
+    versions that allowed several are left alone here: only the admin decides,
+    by revoking them or transferring (transfer_admin makes one the only admin)."""
     db.flush()
-    admins = list(db.scalars(select(User).where(User.is_admin.is_(True)).order_by(User.id)))
-    if not admins:
+    if db.scalar(select(func.count()).select_from(User).where(User.is_admin.is_(True))) == 0:
+        db.rollback()
         raise AuthError(409, "There must always be one administrator.")
-    if len(admins) == 1:
-        return
-    keep = prefer_id if prefer_id and any(a.id == prefer_id for a in admins) else admins[0].id
-    for admin in admins:
-        if admin.id != keep:
-            admin.is_admin = False
-    db.flush()
 
 
 # ---------------------------------------------------------------------------
@@ -569,8 +613,8 @@ def _ensure_single_admin(db: Session, prefer_id: int | None = None) -> None:
 _failures: dict[tuple[str, str], list[float]] = {}
 _failures_lock = threading.Lock()
 
-# token_hash -> (kid_user_id, admin_user_id, expires_at UTC datetime)
-_admin_unlocks: dict[str, tuple[int, int, datetime]] = {}
+# token_hash -> (kid_user_id, admin_user_id, fingerprint of the admin's PIN, expires_at UTC)
+_admin_unlocks: dict[str, tuple[int, int, str, datetime]] = {}
 _admin_unlocks_lock = threading.Lock()
 
 
@@ -795,13 +839,22 @@ def logout(db: Session, token: str | None) -> None:
 
 
 def _admin_or_none(db: Session, admin_profile_id: int) -> User | None:
-    admin = db.get(User, admin_profile_id)
+    """The administrator's row, freshly read (not a cached copy)."""
+    admin = db.scalar(select(User).where(User.id == admin_profile_id).execution_options(populate_existing=True))
     return admin if admin is not None and admin.is_admin else None
 
 
+def _pin_fingerprint(user: User) -> str:
+    """Changes whenever the account's PIN does (the hash is re-salted each time)."""
+    return _token_hash(user.password_hash)
+
+
 def _confirm_admin(db: Session, admin_profile_id: int, secret: str | None, device_tokens: list[str] | None) -> User:
-    """The administrator, after checking their PIN (on their one shared count)."""
+    """The administrator, after checking their PIN (on their one shared count).
+    An administrator left without a PIN approves nothing (see ADMIN_NEEDS_PIN)."""
     admin = _admin_or_none(db, admin_profile_id)
+    if admin is not None and not admin.uses_pin:
+        raise AuthError(409, ADMIN_NEEDS_PIN + " Set one with the setup code from the server's log.")
     try:
         _check_secret(db, admin, admin_profile_id, secret, device_tokens)
     except AuthError as error:
@@ -815,34 +868,45 @@ def _confirm_admin(db: Session, admin_profile_id: int, secret: str | None, devic
 def create_admin_unlock(
     db: Session, kid: CurrentUser, admin_profile_id: int, pin: str | None, device_tokens: list[str] | None = None
 ) -> str:
-    """Unlock Admin search on a kids' profile. Admin PIN only if that admin uses one."""
+    """Unlock Admin search on a kids' profile, after the administrator's PIN."""
     if not kid.is_kid:
         raise AuthError(409, "Admin search unlock is only for kids' profiles.")
     admin = _confirm_admin(db, admin_profile_id, pin, device_tokens)
+    # Taken from the row whose PIN was just checked, before the rollback
+    # (which would make the next read fetch it again, maybe with a new PIN).
+    admin_id, fingerprint = admin.id, _pin_fingerprint(admin)
+    db.rollback()
     token = secrets.token_urlsafe(32)
     expires = datetime.now(UTC) + ADMIN_UNLOCK_LIFETIME
     with _admin_unlocks_lock:
-        _admin_unlocks[_token_hash(token)] = (kid.id, admin.id, expires)
+        _admin_unlocks[_token_hash(token)] = (kid.id, admin_id, fingerprint, expires)
         # Drop expired entries so the dict can't grow without bound.
         now = datetime.now(UTC)
-        for stale in [h for h, (_, _, exp) in _admin_unlocks.items() if exp < now]:
+        for stale in [h for h, (*_, exp) in _admin_unlocks.items() if exp < now]:
             del _admin_unlocks[stale]
     return token
 
 
-def admin_unlock_active(token: str | None, kid: CurrentUser) -> bool:
+def admin_unlock_active(db: Session, token: str | None, kid: CurrentUser) -> bool:
+    """Whether this kid's Admin search unlock still holds. It ends early when
+    the administrator who gave it stops being admin or changes their PIN
+    (CodeRabbit: it used to run on for up to 30 minutes after a handoff)."""
     if not kid.is_kid or not token or len(token) > 100:
         return False
     digest = _token_hash(token)
     with _admin_unlocks_lock:
         row = _admin_unlocks.get(digest)
-        if row is None:
-            return False
-        kid_id, _admin_id, expires = row
-        if kid_id != kid.id or expires < datetime.now(UTC):
+    if row is None:
+        return False
+    kid_id, admin_id, fingerprint, expires = row
+    valid = kid_id == kid.id and expires >= datetime.now(UTC)
+    if valid:
+        admin = _admin_or_none(db, admin_id)
+        valid = admin is not None and admin.uses_pin and _pin_fingerprint(admin) == fingerprint
+    if not valid:
+        with _admin_unlocks_lock:
             _admin_unlocks.pop(digest, None)
-            return False
-        return True
+    return valid
 
 
 def clear_admin_unlock(token: str | None) -> None:
@@ -862,12 +926,23 @@ def reset_pin_with_admin(
     clear_pin: bool = False,
     device_tokens: list[str] | None = None,
 ) -> CurrentUser:
-    """Set or clear a profile PIN after an administrator confirms (PIN if they use one)."""
-    if not clear_pin and (new_pin or "").strip():
+    """Set or clear (clear_pin=True, never by leaving the PIN out) a profile's
+    PIN after the administrator confirms with their PIN."""
+    if not clear_pin:
+        if not (new_pin or "").strip():
+            raise AuthError(422, "Enter the new PIN, or choose Remove PIN.")
         check_new_pin(new_pin or "")
-    _confirm_admin(db, admin_profile_id, admin_pin, device_tokens)
+    # The approval is checked and the change saved under the roles lock, so a
+    # reset approved by an admin who is handing over can't land afterwards.
+    _lock_admin_roles(db)
+    try:
+        _confirm_admin(db, admin_profile_id, admin_pin, device_tokens)
+    except AuthError:
+        db.rollback()
+        raise
     target = _locked_user(db, profile_id)
     if target is None:
+        db.rollback()
         raise AuthError(404, "No such profile.")
     if target.is_kid and not clear_pin and (new_pin or "").strip():
         raise AuthError(409, "Kids' profiles don't use a PIN.")

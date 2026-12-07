@@ -37,6 +37,9 @@ class RoomStateIn(BaseModel):
     event_type: Literal["play", "pause", "seek", "heartbeat"] | None = None
     member_id: int | None = Field(default=None, ge=1, le=MAX_ROW_ID, description="Your member id, if you have one")
     client_id: str | None = Field(default=None, max_length=64, description="Echoed back to spot your own change")
+    media_id: int | None = Field(
+        default=None, ge=1, le=MAX_ROW_ID, description="The episode this is for; refused (409) if the party moved on"
+    )
 
     def resolved_event(self) -> str:
         if self.event_type is not None:
@@ -64,6 +67,8 @@ async def get_watch_party(room_code: str, user: User) -> dict:
     """A room's playback state, its video, and who's in it (404 for an unknown code)."""
     code = watchparty.normalize_code(room_code)
     state = await watchparty.run_db(watchparty.get_room_state, code, watchparty.hub.connected_member_ids(code))
+    # Checked against the state being returned, so it can't describe an
+    # episode that this person may not see.
     await anyio.to_thread.run_sync(check_viewable, user, state["media"]["id"])
     return state
 
@@ -90,6 +95,10 @@ async def update_watch_party(room_code: str, body: RoomStateIn, user: User) -> d
         body.is_playing,
         member_id,
         watchparty.hub.connected_member_ids(code),
+        body.media_id,
+        # The kids' lock is checked again inside the change, under the room's
+        # lock: the episode may switch after the check above (CodeRabbit).
+        auth.allowed_certifications(user),
     )
     if changed:
         message = {
@@ -128,7 +137,13 @@ async def watch_party_socket(
         await websocket.close(code=watchparty.CLOSE_ROOM_NOT_FOUND, reason=watchparty.ROOM_NOT_FOUND)
         return
     await watchparty.handle_websocket(
-        websocket, room_code, display_name or user.display_name, member_id, client_id, user.id
+        websocket,
+        room_code,
+        display_name or user.display_name,
+        member_id,
+        client_id,
+        user.id,
+        auth.allowed_certifications(user),
     )
 
 

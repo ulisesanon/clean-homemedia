@@ -341,3 +341,17 @@ def test_relay_endpoint_refuses_unknown_and_other_channels_tokens(admin):
     assert admin.get(f"/api/livetv/stream/2/relay/{token}").status_code == 404
     admin.post("/api/auth/logout", headers={"Origin": FRONTEND_ORIGIN})
     assert admin.get(f"/api/livetv/stream/1/relay/{token}").status_code == 401
+
+
+def test_a_silent_playlist_server_counts_against_the_playlist_deadline(provider, monkeypatch):
+    """A server that connects but never sends headers: 504 within the
+    playlist's limit, not after the stream's 60 s read limit (CodeRabbit)."""
+
+    async def never_answers(*_args, **_kwargs):
+        await anyio.sleep(30)
+
+    monkeypatch.setattr(livetv, "PLAYLIST_DEADLINE_SECONDS", 0.2)
+    monkeypatch.setattr(livetv, "_send_relayed", never_answers)
+    with pytest.raises(livetv.LiveTvError) as error:
+        _open(PROVIDER + "index.m3u8")
+    assert error.value.status_code == 504

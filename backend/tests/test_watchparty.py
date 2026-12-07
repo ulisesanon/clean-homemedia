@@ -9,7 +9,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from app import watchparty
 from app.db import SessionLocal
-from app.models import WatchPartyRoom
+from app.models import MediaItem, WatchPartyRoom
 from tests.conftest import FRONTEND_ORIGIN, add_video, sign_in
 
 pytestmark = pytest.mark.usefixtures("empty_db")
@@ -148,6 +148,38 @@ def test_kids_cant_see_a_party_for_a_video_above_their_level(admin):
     answer = admin.post(f"/api/watchparty/rooms/{code}/state", json={"event_type": "play"}, headers=HEADERS)
     assert answer.status_code == 404
     with _socket(admin, code) as ws:
+        assert ws.receive_json() == {"type": "error", "detail": watchparty.ROOM_NOT_FOUND}
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+    assert closed.value.code == watchparty.CLOSE_ROOM_NOT_FOUND
+
+
+def test_a_heartbeat_naming_an_old_episode_still_gets_a_sync(admin):
+    first = _show_episode(1)
+    code = _new_room(admin, first)["room"]["room_code"]
+    with SessionLocal() as db:
+        state, changed = watchparty.apply_event(db, code, "heartbeat", None, None, None, set(), first + 999)
+    assert not changed and state["media"]["id"] == first
+
+
+def test_a_kid_whose_level_is_lowered_loses_the_controls(admin):
+    """Controls use the kid's level as it is now, not as it was at joining."""
+    from app.models import User
+
+    code = _new_room(admin, add_video("Family film", certification="PG"))["room"]["room_code"]
+    kid = admin.post(
+        "/api/users",
+        json={"username": "kid", "display_name": "kid", "is_kid": True, "max_rating_level": 2},
+        headers=HEADERS,
+    ).json()
+    admin.post("/api/auth/logout", headers=HEADERS)
+    assert sign_in(admin, kid["id"]).status_code == 200
+    with _socket(admin, code) as ws:
+        assert ws.receive_json()["type"] == "snapshot"
+        with SessionLocal() as db:
+            db.execute(User.__table__.update().where(User.id == kid["id"]).values(max_rating_level=1))
+            db.commit()
+        ws.send_json({"type": "seek", "position_seconds": 5})
         assert ws.receive_json() == {"type": "error", "detail": watchparty.ROOM_NOT_FOUND}
         with pytest.raises(WebSocketDisconnect) as closed:
             ws.receive_json()
@@ -423,4 +455,197 @@ def test_next_episode_must_suit_everyone_watching(admin):
     # Once the kid has left, the adults may go on.
     with SessionLocal() as db:
         state, changed = watchparty.apply_event(db, code, "media", None, None, None, {host["member"]["id"]}, second)
+    assert changed and state["media"]["id"] == second
+
+
+def _show_episode(number: int, **fields) -> int:
+    return add_video(
+        f"Show S01E0{number}",
+        media_type="episode",
+        show_title=fields.pop("show_title", "Show"),
+        season_number=1,
+        episode_number=number,
+        certification="TV-Y",
+        **fields,
+    )
+
+
+def test_next_episode_skips_missing_files(admin):
+    """The page hides a missing E2 and offers E3; the server must accept it."""
+    from datetime import UTC, datetime
+
+    first = _show_episode(1)
+    _show_episode(2, missing_since=datetime.now(UTC))
+    third = _show_episode(3)
+    code = _new_room(admin, first)["room"]["room_code"]
+    with SessionLocal() as db:
+        state, changed = watchparty.apply_event(db, code, "media", None, None, None, set(), third)
+    assert changed and state["media"]["id"] == third
+
+
+def test_next_episode_groups_the_show_like_the_page(admin):
+    """Unmatched episodes join the TMDB show with the same name (one-to-one),
+    as showGroupKey does, so E2 (matched) follows E1 (not matched yet)."""
+    first = _show_episode(1, show_title="The  Show")
+    second = _show_episode(2, show_title="the show", tmdb_id=77, tmdb_type="tv")
+    other = add_video(
+        "Other S01E03",
+        media_type="episode",
+        show_title="Other",
+        season_number=1,
+        episode_number=3,
+        certification="TV-Y",
+    )
+    code = _new_room(admin, first)["room"]["room_code"]
+    with SessionLocal() as db, pytest.raises(watchparty.WatchPartyError):
+        watchparty.apply_event(db, code, "media", None, None, None, set(), other)
+    with SessionLocal() as db:
+        state, changed = watchparty.apply_event(db, code, "media", None, None, None, set(), second)
+    assert changed and state["media"]["id"] == second
+
+
+def test_controls_for_an_old_episode_are_refused(admin):
+    first = _show_episode(1)
+    second = _show_episode(2)
+    code = _new_room(admin, first)["room"]["room_code"]
+    assert _post_state(admin, code, event_type="pause", media_id=first)["changed"] is True
+    with SessionLocal() as db:
+        watchparty.apply_event(db, code, "media", None, None, None, set(), second)
+    late = admin.post(
+        f"/api/watchparty/rooms/{code}/state",
+        json={"event_type": "seek", "position_seconds": 50, "media_id": first},
+        headers=HEADERS,
+    )
+    assert late.status_code == 409
+    with SessionLocal() as db:
+        room = db.scalar(select(WatchPartyRoom).where(WatchPartyRoom.room_code == code))
+        assert room.position_seconds == 0.0  # the new episode didn't move
+    assert _post_state(admin, code, event_type="seek", position_seconds=50, media_id=second)["changed"] is True
+
+
+def test_a_kid_is_never_sent_an_episode_above_their_level(admin):
+    """Each message carrying the room is checked per viewer."""
+    connection = watchparty.Connection(websocket=None, member_id=1, display_name="Kid", allowed=["TV-Y", "G"])
+    assert connection.may_see({"room": {"media": {"certification": "TV-Y"}}})
+    assert not connection.may_see({"room": {"media": {"certification": "TV-MA"}}})
+    assert not connection.may_see({"room": {"media": {"certification": None}}})
+    assert connection.may_see({"type": "error", "detail": "x"})
+    adult = watchparty.Connection(websocket=None, member_id=2, display_name="Adult")
+    assert adult.may_see({"room": {"media": {"certification": "TV-MA"}}})
+
+
+def test_a_kid_cannot_control_a_party_that_moved_above_their_level(admin):
+    first = _show_episode(1)
+    with SessionLocal() as db:
+        code = watchparty.create_room(db, first, None, "Host", None)[0]["room_code"]
+        db.execute(
+            WatchPartyRoom.__table__.update()
+            .where(WatchPartyRoom.room_code == code)
+            .values(media_id=add_video("Grown-up", certification="R"))
+        )
+        db.commit()
+    with SessionLocal() as db, pytest.raises(watchparty.WatchPartyError) as refused:
+        watchparty.apply_event(db, code, "pause", None, None, None, set(), None, ["TV-Y"])
+    assert refused.value.status_code == 404
+
+
+class _RecordingSocket:
+    def __init__(self):
+        self.sent: list[dict] = []
+        self.closed: int | None = None
+
+    async def send_json(self, message):
+        self.sent.append(message)
+
+    async def close(self, code=1000, reason=""):
+        self.closed = code
+
+
+def test_an_overtaken_room_state_is_dropped_not_held_against_a_kid():
+    """A late state for an episode above the kid's level, older than what the
+    kid already has, is dropped instead of closing the kid's connection."""
+    socket = _RecordingSocket()
+    kid = watchparty.Connection(websocket=socket, member_id=9, display_name="Kid", allowed=["TV-Y"])
+    hub = watchparty.RoomHub()
+    hub.join("ROOM", kid)
+    kid.delivered_version = 2  # the snapshot of the allowed episode
+
+    def state(version, certification):
+        return {"type": "state", "room": {"state_version": version, "media": {"certification": certification}}}
+
+    assert anyio.run(hub.send, "ROOM", kid, state(1, "TV-MA")) is True
+    assert socket.sent == [] and socket.closed is None
+    assert anyio.run(hub.send, "ROOM", kid, state(3, "TV-Y")) is True
+    assert len(socket.sent) == 1
+    assert anyio.run(hub.send, "ROOM", kid, state(4, "TV-MA")) is False
+    assert socket.closed == watchparty.CLOSE_ROOM_NOT_FOUND
+    assert socket.sent[-1]["type"] == "error"
+
+
+def test_a_kid_whose_level_was_raised_is_not_let_go(admin):
+    """The level read at connection time is out of date once an adult raises
+    it: the hub reads it again before closing the kid's connection."""
+    kid_user = admin.post(
+        "/api/users",
+        json={"username": "kid", "display_name": "kid", "is_kid": True, "max_rating_level": 1},
+        headers=HEADERS,
+    ).json()
+    assert admin.patch(f"/api/users/{kid_user['id']}", json={"max_rating_level": 2}, headers=HEADERS).status_code == 200
+    socket = _RecordingSocket()
+    kid = watchparty.Connection(
+        websocket=socket, member_id=9, display_name="Kid", allowed=["TV-Y"], user_id=kid_user["id"]
+    )
+    hub = watchparty.RoomHub()
+    hub.join("ROOM", kid)
+    message = {"type": "state", "room": {"state_version": 1, "media": {"certification": "PG"}}}
+    assert anyio.run(hub.send, "ROOM", kid, message) is True
+    assert socket.closed is None and socket.sent == [message]
+    assert "PG" in kid.allowed
+
+
+def test_next_episode_counts_on_from_a_missing_current_episode(admin):
+    from datetime import UTC, datetime
+
+    first = _show_episode(1)
+    second = _show_episode(2)
+    code = _new_room(admin, first)["room"]["room_code"]
+    with SessionLocal() as db:
+        db.execute(MediaItem.__table__.update().where(MediaItem.id == first).values(missing_since=datetime.now(UTC)))
+        db.commit()
+    with SessionLocal() as db:
+        state, changed = watchparty.apply_event(db, code, "media", None, None, None, set(), second)
+    assert changed and state["media"]["id"] == second
+
+
+def test_next_episode_follows_the_current_episodes_alias(admin):
+    """E1 "Alpha" (unmatched) belongs to TMDB show 77 through E4 "Alpha";
+    E2 "Beta" is also 77, so the page offers E2 after E1."""
+    first = _show_episode(1, show_title="Alpha")
+    second = _show_episode(2, show_title="Beta", tmdb_id=77, tmdb_type="tv")
+    _show_episode(3, show_title="Alpha")
+    _show_episode(4, show_title="Alpha", tmdb_id=77, tmdb_type="tv")
+    code = _new_room(admin, first)["room"]["room_code"]
+    with SessionLocal() as db:
+        state, changed = watchparty.apply_event(db, code, "media", None, None, None, set(), second)
+    assert changed and state["media"]["id"] == second
+
+
+def test_next_episode_uses_the_episodes_a_kid_can_see(admin):
+    """A restricted episode matched to another show doesn't make the name
+    ambiguous for a kid, whose page never sees it."""
+    first = _show_episode(1, show_title="Show")
+    second = _show_episode(2, show_title="Show", tmdb_id=77, tmdb_type="tv")
+    add_video(
+        "Show S09E01",
+        media_type="episode",
+        show_title="Show",
+        season_number=9,
+        episode_number=1,
+        certification="TV-MA",
+        tmdb_id=88,
+        tmdb_type="tv",
+    )
+    code = _new_room(admin, first)["room"]["room_code"]
+    with SessionLocal() as db:
+        state, changed = watchparty.apply_event(db, code, "media", None, None, None, set(), second, ["TV-Y"])
     assert changed and state["media"]["id"] == second
