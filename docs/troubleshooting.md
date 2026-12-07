@@ -58,7 +58,28 @@ Use this guide when something fails to build, start, or connect on macOS (M5 Mac
 
 ### Database Won't Start: "unused mount/volume" (PostgreSQL 19)
 - PostgreSQL 18 and newer refuse a volume mounted at `/var/lib/postgresql/data`; the Compose file now mounts `/var/lib/postgresql`, and a new install just works.
-- **A database made before the change (PostgreSQL 17)** isn't upgraded automatically: the new version starts with an empty database next to the old files, which stay in the volume untouched. To bring your accounts and watch history over, restore last night's backup into the new database (see "Restore a backup" in [backups.md](backups.md)); backups are plain `pg_dump` files, so they load into the newer version.
+- **A database made before the change (PostgreSQL 17)** isn't upgraded automatically, and the new version **refuses to start** on it (the log says there "appears to be PostgreSQL data in /var/lib/postgresql"). Your old data is still there. To move it to the new version (tested with a 17 database restored into 19):
+  1. **Get a backup made by the old version.** The newest file in `backups/` from before the update is one. Copy it somewhere outside that folder (the folder only keeps 14 nights). No backup? Start the old version on its own for a moment and save one:
+
+     ```bash
+     docker volume ls --filter label=com.docker.compose.volume=pgdata   # your volume's name, e.g. clean-homemedia_pgdata
+     docker run -d --name old-db -v clean-homemedia_pgdata:/var/lib/postgresql/data postgres:17-alpine
+     sleep 10
+     docker exec old-db pg_dump -U mediauser -d mediaserver -Fc > before-upgrade.dump
+     docker rm -f old-db
+     ```
+
+     (If you changed `POSTGRES_USER` or `POSTGRES_DB` in `.env`, use those names instead of `mediauser` and `mediaserver`.)
+  2. **Move the old files aside** inside the same volume, so the new version sees an empty folder. Nothing is deleted:
+
+     ```bash
+     docker compose down
+     docker run --rm -v clean-homemedia_pgdata:/v alpine sh -c 'mkdir /v/old-postgres-17 && find /v -mindepth 1 -maxdepth 1 ! -name old-postgres-17 -exec mv {} /v/old-postgres-17/ \;'
+     ```
+
+  3. **Start the server** (`docker compose up -d`). The new version makes a fresh, empty database.
+  4. **Restore the backup into it**, following "Restore a backup" in [backups.md](backups.md) with the file from step 1. Backups are plain `pg_dump` files, so they load into the newer version.
+  5. Once everyone's accounts and watch history are back, the old files can go: `docker run --rm -v clean-homemedia_pgdata:/v alpine rm -rf /v/old-postgres-17`. Keep them until then.
 
 ### Port Already in Use (`5432`, `8000`, `3000`)
 - **Issue:** If something on your Mac already uses one of these ports (for example a PostgreSQL installed with Homebrew on `5432`), Docker fails with `port is already allocated` / `address already in use`.
