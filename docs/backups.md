@@ -155,16 +155,25 @@ If the computer died and you're starting again:
      password and updates the rest).
    - **Windows:** run `install-windows.ps1` once. Then in the Ubuntu window,
      in `~/clean-homemedia`, empty the brand-new database with
-     `docker compose down -v` (nothing is in it yet), copy your saved `.env`
-     over the new one, and run `install-windows.ps1` again.
+     `docker compose down -v` (nothing is in it yet) and copy your saved
+     `.env` over the new one. Then run `install-windows.ps1` again the same
+     way as the first time (right-click → **Run with PowerShell**).
+
+   If the saved `.env` has a `BACKUP_HOST_PATH` or `BACKUP_COPY_HOST_PATH`
+   line from the old computer, check those folders exist on the new one
+   (or delete the lines) before running the installer.
 
    The installer starts the server, so the (empty) database exists. Don't
    create the first account.
 2. Copy the newest good backup from your second-copy drive into the new
    `backups` folder. (If the database won't start, see
    ["Database won't start"](troubleshooting.md#database-wont-start-unused-mountvolume-postgresql-19).)
-3. Follow "Restore a backup" above. Your accounts come back with it, so sign
-   in with your old password.
+   **Copy** it, don't move it: keep the original on the second-copy drive
+   until the restore has worked.
+3. Follow "Restore a backup" above, **skipping its step 2** (there's nothing
+   to save in the empty database, and that extra backup could make the
+   nightly clean-up delete an older file). Your accounts come back with it,
+   so sign in with your old password.
 4. Check `MEDIA_HOST_PATH` points at your videos (the installer asks); the library check matches files by
    their path inside the media folder, so keeping the same folder layout
    keeps everyone's watch progress attached to the right videos.

@@ -185,7 +185,9 @@ SONARR_API_KEY=paste-sonarr-key
 
 and run `docker compose up -d`. New files on a Linux disk appear within
 seconds by themselves. For the "On Import" webhook (useful for network
-drives), the password is already in `.env` (`grep LIBRARY_WEBHOOK_TOKEN .env`);
+drives), the password is already in `.env` (`grep LIBRARY_WEBHOOK_TOKEN .env`; if you wrote `.env` by hand, add
+`LIBRARY_WEBHOOK_TOKEN=` with a long random password and run
+`docker compose up -d`);
 set it up as in [install-windows.md](install-windows.md#requests-with-radarr-and-sonarr-optional).
 On Linux, Radarr's and Sonarr's own containers need
 `--add-host=host.docker.internal:host-gateway` (or `extra_hosts` in their
@@ -229,7 +231,7 @@ stay.
 | "Fedora's own Docker (moby-engine) is installed" | `sudo dnf remove moby-engine`, then `./install.sh` again (your images are kept) |
 | `nvidia-smi` fails after the restart (Fedora) | Usually Secure Boot: the key wasn't enrolled. `sudo mokutil --import /etc/pki/akmods/certs/public_key.der`, restart, choose **Enroll MOK** on the blue screen |
 | "Video conversion: none" with an NVIDIA card | Check the two `nvidia-smi` commands above work, then `./install.sh` again |
-| Too many folders to watch (very big library) | Add `LIBRARY_WATCH=false` to `.env`; the library then re-checks on a timer only |
+| Too many folders to watch (very big library) | Add `LIBRARY_WATCH=false` to `.env` and run `docker compose up -d`; the library then re-checks on a timer only |
 | Backups fail with "permission denied" | `sudo chown 1000:1000 backups` |
 
 More in [troubleshooting.md](troubleshooting.md).

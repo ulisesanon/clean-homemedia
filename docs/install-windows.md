@@ -161,9 +161,13 @@ qualities, and keeping converted copies longer.
 **Sonarr**, which download them. Run them in Docker Desktop too (see their
 documentation; the linuxserver.io images are common), then:
 
-1. In each app, set the **root folder** to a folder inside your videos
-   folder, for example movies in `D:\Media\Movies` and shows in
-   `D:\Media\Shows`.
+1. Give each app your videos folders, and use the paths **inside its
+   container** as root folders. For example, start Radarr with
+   `-v /mnt/d/Media/Movies:/movies` and choose `/movies` as its root folder;
+   Sonarr with `-v /mnt/d/Media/Shows:/tv` and `/tv`. The Windows folders
+   (`D:\Media\Movies`, `D:\Media\Shows`) must be inside the videos folder
+   the media server reads. (Their downloads folder needs a mount too; see
+   each app's documentation.)
 2. Add each app's **address and API key** (Settings → General in the app) to
    `.env`. In the Ubuntu window, `cd ~/clean-homemedia` and `nano .env`, then
    add:
@@ -183,7 +187,9 @@ request is marked "available".
 
 **Instant pickup (recommended on Windows drives):** the installer already
 put a webhook password in `.env`; see it with
-`grep LIBRARY_WEBHOOK_TOKEN .env`. In Sonarr and Radarr: Settings → Connect
+`grep LIBRARY_WEBHOOK_TOKEN .env`. (Wrote `.env` by hand? Add a line
+`LIBRARY_WEBHOOK_TOKEN=` followed by a long random password, then run
+`docker compose up -d`.) In Sonarr and Radarr: Settings → Connect
 → + → **Webhook**, URL `http://host.docker.internal:8000/api/hooks/library`,
 method POST, triggers **On Import** and **On Upgrade**, and put that
 password in the **Password** field (any username). The library then checks

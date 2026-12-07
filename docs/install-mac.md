@@ -71,8 +71,11 @@ server.
 
 It asks:
 
-- **Where your videos are**: type the folder's path, or drag the folder from
-  Finder into the Terminal window and press Return. To just try it out, use
+- **Where your videos are**: type the folder's full path, for example
+  `/Volumes/Media` (spaces are fine as they are: `/Volumes/My Media`).
+  Dragging the folder from Finder into Terminal adds `\` before spaces,
+  which the installer doesn't accept; remove them, or start it as
+  `./install.sh --media "/Volumes/My Media"`. To just try it out, use
   the `test-media` folder in the project (put a short `.mp4` or `.mkv` in it
   first; `test-media/README.md` has a command that makes a 2-second test
   clip).

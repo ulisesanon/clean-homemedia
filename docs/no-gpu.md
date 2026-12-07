@@ -17,7 +17,7 @@ keep playback smooth anyway.
   `"transcode_hw_accel"` (what's used now) and
   `"transcode_hw_accel_requested"` (what was asked for). If the card was
   asked for but failed, the first says `none`, and
-  `docker compose logs backend | grep -i hardware` says why. The server then
+  `docker compose logs backend | grep -i "graphics card"` says why. The server then
   tries the card again after 10 minutes.
 
 ## What costs what
@@ -65,30 +65,50 @@ is the easiest way:
 2. Choose the preset **General → Fast 1080p30**. It makes an MP4 with H.264
    video and AAC sound (the frame rate stays as it is). Tick **Web
    Optimized**.
-3. Keep the same file name, so only the ending changes
-   (`Movie (2020).mkv` becomes `Movie (2020).mp4`).
+3. Save it **outside the videos folder** (for example in a `converted`
+   folder on the desktop), with the same file name, so only the ending
+   changes (`Movie (2020).mkv` becomes `Movie (2020).mp4`).
 4. Start it, and let it run overnight.
+
+**HDR videos** (usually 4K HDR): check the result on a normal TV or screen
+before replacing the original. If the colours look grey or washed out, keep
+the original and let the server convert it while you watch instead.
 
 Or, if you have **FFmpeg** (`brew install ffmpeg` on a Mac,
 `sudo apt install ffmpeg` on Ubuntu, `winget install ffmpeg` on Windows):
 
 ```bash
-# H.264 already, but in MKV or with surround sound: quick, the picture is kept as it is.
-ffmpeg -i "Movie (2020).mkv" -map 0:v:0 -map 0:a:0 -c:v copy -c:a aac -ac 2 -b:a 192k -movflags +faststart "Movie (2020).mp4"
+# 8-bit H.264 already, but in MKV or with surround sound: quick, the picture is kept as it is.
+ffmpeg -i "Movie (2020).mkv" -map 0:V:0 -map 0:a:0 -c:v copy -c:a aac -ac 2 -b:a 192k -movflags +faststart "converted/Movie (2020).mp4"
 
 # Anything else (HEVC, 10-bit, 4K...): a full conversion to 1080p H.264. Slow, but only once.
-ffmpeg -i "Movie (2020).mkv" -map 0:v:0 -map 0:a:0 -vf "scale=-2:'min(1080,ih)'" -c:v libx264 -preset slow -crf 20 -pix_fmt yuv420p -c:a aac -ac 2 -b:a 192k -movflags +faststart "Movie (2020).mp4"
+# Not for HDR videos (see the HDR note above).
+ffmpeg -i "Movie (2020).mkv" -map 0:V:0 -map 0:a:0 -vf "scale=-2:'min(1080,ih)'" -c:v libx264 -preset slow -crf 20 -pix_fmt yuv420p -c:a aac -ac 2 -b:a 192k -movflags +faststart "converted/Movie (2020).mp4"
 
 # Keep the first subtitles as a file next to the video (text subtitles only).
-ffmpeg -i "Movie (2020).mkv" -map 0:s:0 "Movie (2020).en.srt"
+# Use the track's real language in the name: .en.srt for English, .es.srt for Spanish...
+ffmpeg -i "Movie (2020).mkv" -map 0:s:0 "converted/Movie (2020).en.srt"
 ```
 
-**Then replace the original.** Move the old file out of the videos folder
-(keep it somewhere else until you're happy with the new one). The server
-moves everyone's watch progress to the new file when it's clearly the same
-video: the same show, season and episode (`Show - S01E02`), or the same
-film title **and year** (`Movie (2020)`). While both files are in the
-videos folder, they're two separate entries and nothing moves.
+Which kind is your file? `ffprobe "Movie (2020).mkv"` (it comes with FFmpeg)
+lists its tracks: `h264` with `yuv420p` is 8-bit H.264; `yuv420p10le` means
+10-bit, which needs the full conversion. The commands keep **only the first
+sound track** (`0:a:0`) and no subtitles inside the file: if a film has
+several languages you want to keep, keep the original instead (the server
+lets you pick any of its languages), or ask for a command for that file.
+
+**Then replace the original, in this order:**
+
+1. Move the old file **out** of the videos folder (keep it somewhere else
+   until you're happy with the new one).
+2. Then move the new file (and any `.srt`) **in**, where the old one was.
+
+The server moves everyone's watch progress to the new file when it's
+clearly the same video: the same show, season and episode
+(`Show - S01E02`), or the same film title **and year** (`Movie (2020)`).
+Convert outside the videos folder and keep this order: if the server sees
+the new file while the old one is still there, it becomes a separate entry,
+and the progress stays with the old one (which is removed 30 days later).
 
 Picture-based subtitles (Blu-ray PGS, DVD) can't be shown in a browser and
 can't be turned into `.srt` this way.
@@ -118,7 +138,8 @@ Then `docker compose up -d`.
 On a laptop or tablet at home, **Direct stream** sends the original file and
 never converts anything. The player picks it whenever the browser can play
 the file; if a file doesn't play, it switches to the converted version by
-itself.
+itself (unless you picked Direct stream by hand: then choose **HLS
+(converted)** yourself).
 
 ### 6. Add a graphics card later
 
