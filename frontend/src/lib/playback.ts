@@ -9,6 +9,37 @@
 import type Hls from "hls.js";
 import { ApiError, apiUrl, type HlsInfo, type MediaItem, prepareHls, type Quality } from "@/lib/api";
 
+// Codecs a browser can actually decode. DTS and Dolby (ac3) are what Blu-rays
+// use; the picture still plays, but the sound stays silent. Those files are
+// sent through the converted player instead.
+const VIDEO_MIME: Record<string, string> = {
+  h264: 'video/mp4; codecs="avc1.42E01E"',
+  hevc: 'video/mp4; codecs="hvc1.1.6.L93.B0"',
+  vp8: 'video/webm; codecs="vp8"',
+  vp9: 'video/webm; codecs="vp9"',
+  av1: 'video/mp4; codecs="av01.0.05M.08"',
+};
+const AUDIO_MIME: Record<string, string> = {
+  aac: 'audio/mp4; codecs="mp4a.40.2"',
+  mp3: "audio/mpeg",
+  opus: 'audio/ogg; codecs="opus"',
+  vorbis: 'audio/ogg; codecs="vorbis"',
+  flac: "audio/flac",
+  ac3: 'audio/mp4; codecs="ac-3"',
+  eac3: 'audio/mp4; codecs="ec-3"',
+};
+
+export function browserCanPlayDirect(videoCodec: string | null, audioCodec: string | null): boolean {
+  if (typeof document === "undefined") return false;
+  const probe = document.createElement("video");
+  const videoType = VIDEO_MIME[(videoCodec ?? "").toLowerCase()];
+  if (!videoType || probe.canPlayType(videoType) === "") return false;
+  if (!audioCodec) return true;
+  const audioType = AUDIO_MIME[audioCodec.toLowerCase()];
+  if (!audioType) return false;
+  return probe.canPlayType(audioType) !== "";
+}
+
 type Callbacks = {
   onStatus: (text: string) => void;
   onBusy: (busy: boolean) => void;
@@ -103,6 +134,53 @@ export async function attachHls(
     return { hls: null, info };
   }
   throw new Error("This browser can't play HLS.");
+}
+
+export type CaptionCue = { start: number; end: number; text: string };
+
+// "00:01:02.340" or "01:02.340" -> seconds. FFmpeg writes a comma sometimes.
+function cueSeconds(stamp: string): number {
+  const parts = stamp.trim().replace(",", ".").split(":");
+  const seconds = Number(parts.pop());
+  const minutes = parts.length ? Number(parts.pop()) : 0;
+  const hours = parts.length ? Number(parts.pop()) : 0;
+  return hours * 3600 + minutes * 60 + seconds;
+}
+
+// The converted video is not a normal file, so the browser's built-in caption
+// track never appears on top of it. These cues are drawn by the page instead.
+export function parseVtt(source: string): CaptionCue[] {
+  const cues: CaptionCue[] = [];
+  const lines = source.replace(/^\uFEFF/, "").split(/\r?\n/);
+  const timing = /^((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{1,3})\s+-->\s+((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{1,3})/;
+  for (let i = 0; i < lines.length; i++) {
+    const match = timing.exec(lines[i].trim());
+    if (!match) continue;
+    const text: string[] = [];
+    while (++i < lines.length && lines[i].trim() !== "") {
+      text.push(lines[i].trim().replace(/<[^>]+>/g, ""));
+    }
+    const start = cueSeconds(match[1]);
+    const end = cueSeconds(match[2]);
+    if (text.length && end > start) cues.push({ start, end, text: text.join("\n") });
+  }
+  return cues;
+}
+
+export function captionAt(cues: CaptionCue[], seconds: number): string {
+  return cues
+    .filter((cue) => seconds >= cue.start && seconds < cue.end)
+    .map((cue) => cue.text)
+    .join("\n");
+}
+
+export async function loadSubtitleCues(url: string, signal: AbortSignal): Promise<CaptionCue[]> {
+  const res = await fetch(url, { credentials: "include", signal });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { detail?: unknown } | null;
+    throw new Error(typeof body?.detail === "string" ? body.detail : `HTTP ${res.status}`);
+  }
+  return parseVtt(await res.text());
 }
 
 // Can this browser play the file as it is ("Direct stream")? Asked of the

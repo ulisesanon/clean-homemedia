@@ -1,8 +1,8 @@
 "use client";
 
 // A living-room guide: a preview window for the program you highlight, then
-// channel rows laid out on a clock. Picking a program shows it in the
-// preview; "Play channel" (or the channel's name) starts watching.
+// channel rows laid out on a clock. Picking a channel or program starts the
+// live feed right away (preview updates too).
 
 import { Play, Tv } from "lucide-react";
 import { useState } from "react";
@@ -35,7 +35,7 @@ export function TvGuide({ rows, marks, playingId, onPlay }: Props) {
   return (
     <div className="space-y-6">
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.5fr)_minmax(16rem,0.7fr)]">
-        <div className="overflow-hidden rounded-3xl bg-black shadow-2xl shadow-black/40 ring-1 ring-line">
+        <div className="stage overflow-hidden rounded-3xl bg-black shadow-2xl shadow-black/40 ring-1 ring-line">
           {picture ? (
             // A plain <img>: sample pictures are local; logos come from your provider.
             // eslint-disable-next-line @next/next/no-img-element
@@ -63,10 +63,15 @@ export function TvGuide({ rows, marks, playingId, onPlay }: Props) {
             {selected.block.startLabel} · {Math.ceil(selected.block.minutes)} min
           </p>
           {selected.block.blurb && <p className="text-sm text-pretty text-white/60">{selected.block.blurb}</p>}
-          {onPlay && (
+          {onPlay && selected.row.id !== playingId && (
             <ActionButton data-testid="play-channel" onClick={() => onPlay(selected.row.id)}>
               <Play size={16} aria-hidden /> Play channel
             </ActionButton>
+          )}
+          {onPlay && selected.row.id === playingId && (
+            <p className="text-sm font-medium text-white/70" data-testid="playing-channel">
+              Playing now
+            </p>
           )}
         </div>
       </div>
@@ -115,7 +120,10 @@ export function TvGuide({ rows, marks, playingId, onPlay }: Props) {
                     channelName={row.name}
                     selected={block.id === selected.block.id}
                     playing={row.id === playingId}
-                    onSelect={() => setSelectedId(block.id)}
+                    onSelect={() => {
+                      setSelectedId(block.id);
+                      onPlay?.(row.id);
+                    }}
                   />
                 ))}
               </div>

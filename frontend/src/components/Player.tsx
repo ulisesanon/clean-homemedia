@@ -40,8 +40,8 @@ import {
   type Progress,
   type Quality,
 } from "@/lib/api";
-import { displayTitle, introChapter, languageName } from "@/lib/library";
-import { attachHls, autoQuality, canPlayDirect, subtitleBlobUrl, tooBigForHere } from "@/lib/playback";
+import { displayTitle, introChapter, languageName, preferredSubtitle } from "@/lib/library";
+import { attachHls, autoQuality, canPlayDirect, type CaptionCue, captionAt, loadSubtitleCues, tooBigForHere } from "@/lib/playback";
 import { usePanelFocus } from "@/lib/usePanelFocus";
 import { cn, formatDuration } from "@/lib/utils";
 import { DOCKED_FRAME, DockedBar } from "@/components/DockedBar";
@@ -72,7 +72,8 @@ const QUALITY_LABELS: Record<Quality, string> = {
 };
 
 // Choices made for one video (they reset when another video is picked).
-type Choices = { mediaId: number; audio: number; subtitle: string };
+// subtitle null = not picked yet: the preferred track once the track list is in.
+type Choices = { mediaId: number; audio: number; subtitle: string | null };
 
 // Save at most this often while playing.
 const SAVE_EVERY_MS = 10_000;
@@ -141,11 +142,12 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
   const [qualityPick, setQuality] = useState<Quality | null>(null);
   const autoPicked = automatic.quality;
   const quality: Quality = qualityPick ?? autoPicked;
-  const [choices, setChoices] = useState<Choices>({ mediaId, audio: 0, subtitle: "off" });
+  const [choices, setChoices] = useState<Choices>({ mediaId, audio: 0, subtitle: null });
   const audio = choices.mediaId === mediaId ? choices.audio : 0;
-  const subtitle = choices.mediaId === mediaId ? choices.subtitle : "off";
-  const [subtitleSrc, setSubtitleSrc] = useState<string | null>(null);
+  const [cues, setCues] = useState<CaptionCue[]>([]);
+  const [caption, setCaption] = useState("");
   const [subtitleError, setSubtitleError] = useState<string | null>(null);
+  const cuesRef = useRef<CaptionCue[]>([]);
   const [inIntro, setInIntro] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
   // This video's chapters and audio/subtitle tracks, fetched when it opens
@@ -153,6 +155,9 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
   const [trackLists, setTrackLists] = useState<MediaTracks | null>(null);
   const tracks = trackLists?.media_id === mediaId ? trackLists : null;
   const intro = introChapter(tracks?.chapters ?? []);
+  const picked = choices.mediaId === mediaId ? choices.subtitle : null;
+  // Until the track list arrives, no subtitles; then the preferred one.
+  const subtitle = picked ?? (tracks ? preferredSubtitle(tracks.subtitle_tracks) : "off");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -386,28 +391,29 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     };
   }, [mediaId]);
 
-  // Subtitles: fetch the chosen track (WebVTT) and give it to the <track>.
+  // Subtitles are drawn by the page. A caption track inside the video stays
+  // invisible once the browser is playing the converted copy.
+  useEffect(() => {
+    cuesRef.current = cues;
+  }, [cues]);
+
   useEffect(() => {
     setSubtitleError(null);
+    setCaption("");
+    cuesRef.current = [];
     if (subtitle === "off") {
-      setSubtitleSrc(null);
+      setCues([]);
       return;
     }
     const controller = new AbortController();
-    let made: string | null = null;
-    subtitleBlobUrl(subtitleUrl(mediaId, subtitle), controller.signal)
-      .then((url) => {
-        made = url;
-        setSubtitleSrc(url);
+    loadSubtitleCues(subtitleUrl(mediaId, subtitle), controller.signal)
+      .then((next) => {
+        if (!controller.signal.aborted) setCues(next);
       })
       .catch((err: unknown) => {
         if (!controller.signal.aborted) setSubtitleError(`Couldn't load subtitles: ${err instanceof Error ? err.message : err}`);
       });
-    return () => {
-      controller.abort();
-      if (made) URL.revokeObjectURL(made);
-      setSubtitleSrc(null);
-    };
+    return () => controller.abort();
   }, [mediaId, subtitle]);
 
   // Next episode countdown: counts down once a second, then plays it.
@@ -448,7 +454,20 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     setModeChoice({ mediaId, mode: "hls", auto: true });
   };
 
-  // Metadata is in: jump to the saved spot (once per load).
+  // Start the video. A click already happened (a title, or Next episode), but
+  // the file isn't ready until a moment later, so the browser is asked then.
+  // If it refuses to start with sound, say so instead of sitting on a still frame.
+  const startPlayback = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.muted = false;
+    video.volume = 1;
+    video.play().catch(() => {
+      setStatus((current) => (current.includes("Press play") ? current : `${current} Press play ▶ to start.`));
+    });
+  };
+
+  // Metadata is in: jump to the saved spot (once per load), then start.
   const handleLoadedMetadata = () => {
     const video = videoRef.current;
     if (!video || loaded.current || resumePending.current) return;
@@ -482,6 +501,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
       return;
     }
     loaded.current = true;
+    startPlayback();
   };
 
   // Stop waiting for the saved place: play from here and save again as usual.
@@ -496,6 +516,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     resumePending.current = false;
     loaded.current = true;
     setStatus(message);
+    startPlayback();
   };
 
   // While waiting: once the saved place is converted, jump there. Runs every
@@ -521,6 +542,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     if (!resumePending.current) return;
     resumePending.current = false;
     loaded.current = true;
+    startPlayback();
   };
 
   // While playing, save every 10 seconds (and notice when the intro is on).
@@ -528,6 +550,8 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     const video = videoRef.current;
     if (!video) return;
     if (!video.paused && Date.now() - lastSaveAt.current >= SAVE_EVERY_MS) saveNow();
+    const line = captionAt(cuesRef.current, video.currentTime);
+    setCaption((current) => (current === line ? current : line));
     const showSkip = Boolean(intro?.end && video.currentTime >= intro.start && video.currentTime < intro.end - 1);
     if (showSkip !== inIntro) setInIntro(showSkip);
   };
@@ -603,7 +627,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
         </div>
       )}
 
-      <div className={cn("relative overflow-hidden bg-black", docked ? "rounded-xl" : "rounded-3xl shadow-2xl shadow-black/60 ring-1 ring-white/10")}>
+      <div className={cn("stage relative overflow-hidden bg-black", docked ? "rounded-xl" : "rounded-3xl shadow-2xl shadow-black/60 ring-1 ring-white/10")}>
         <video
           ref={videoRef}
           data-testid="player"
@@ -627,34 +651,45 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
               else setError(MEDIA_ERRORS[code] ?? "The video couldn't be played.");
             }
           }}
-        >
-          {subtitleSrc && (
-            <track
-              key={subtitleSrc}
-              kind="subtitles"
-              src={subtitleSrc}
-              default
-              label={subtitles.find((t) => t.id === subtitle)?.title ?? languageName(subtitles.find((t) => t.id === subtitle)?.language ?? null)}
-              onLoad={(e) => {
-                e.currentTarget.track.mode = "showing";
-              }}
-            />
-          )}
-        </video>
+        />
+        {caption && (
+          <p
+            data-testid="captions"
+            className="pointer-events-none absolute inset-x-6 bottom-14 text-center text-lg leading-snug font-semibold whitespace-pre-line text-white"
+            style={{ textShadow: "0 1px 2px #000, 0 0 8px #000" }}
+          >
+            {caption}
+          </p>
+        )}
         {!docked && inIntro && intro?.end != null && (
           <button
             type="button"
-            onClick={() => seekTo(intro.end ?? 0)}
+            onClick={() => {
+              const at = intro.end ?? 0;
+              seekTo(at);
+              setInIntro(false);
+            }}
             data-testid="skip-intro"
-            className="absolute right-6 bottom-20 flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-black shadow-xl hover:scale-105"
+            className="pointer-events-auto absolute right-5 bottom-24 z-20 flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-black shadow-xl hover:scale-105"
           >
             <SkipForward size={16} /> Skip intro
           </button>
         )}
+        {!docked && nextItem && onPlayNext && countdown === null && !inIntro && (
+          <button
+            type="button"
+            onClick={onPlayNext}
+            data-testid="next-episode"
+            className="pointer-events-auto absolute right-5 bottom-24 z-20 flex max-w-[min(100%-3rem,20rem)] items-center gap-2 rounded-full bg-black/70 px-5 py-2.5 text-sm font-semibold text-white shadow-xl ring-1 ring-white/25 backdrop-blur hover:bg-black/85"
+          >
+            <SkipForward size={16} aria-hidden />
+            <span className="truncate">Next: {displayTitle(nextItem)}</span>
+          </button>
+        )}
         {!docked && countdown !== null && nextItem && (
           <div
-            data-testid="next-episode"
-            className="absolute inset-x-6 bottom-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-black/80 p-4 ring-1 ring-white/20 backdrop-blur"
+            data-testid="next-episode-countdown"
+            className="pointer-events-auto absolute inset-x-5 bottom-24 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-black/80 p-4 ring-1 ring-white/20 backdrop-blur"
           >
             <span className="text-sm text-white/80">
               Next: <b className="text-white">{displayTitle(nextItem)}</b> in {countdown}s
@@ -672,7 +707,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
         {busy && (
           <div role="status" className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/70 text-white/80 backdrop-blur-sm">
             <Loader2 className="animate-spin" size={32} />
-            <span className="text-sm">Preparing the video…</span>
+            <span className="text-sm">Preparing playback…</span>
           </div>
         )}
       </div>
@@ -700,7 +735,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
           {saveNote && <p className="text-xs text-amber-300">{saveNote}</p>}
           {subtitleError && <p className="text-xs text-amber-300">{subtitleError}</p>}
 
-          {/* Subtitles, audio, quality, chapters, next episode */}
+          {/* Subtitles, audio, quality, chapters */}
           <div className="flex flex-wrap items-center gap-3 text-sm">
             <label className="flex items-center gap-2 text-white/60">
               Subtitles
@@ -760,15 +795,6 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
                   </span>
                 )}
               </label>
-            )}
-            {nextItem && onPlayNext && (
-              <button
-                type="button"
-                onClick={onPlayNext}
-                className="ml-auto flex items-center gap-2 rounded-full bg-surface px-4 py-1.5 text-white ring-1 ring-white/10 hover:bg-surface-strong"
-              >
-                <SkipForward size={14} /> Next episode
-              </button>
             )}
           </div>
           {chapters.length > 1 && (

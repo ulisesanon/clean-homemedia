@@ -1,11 +1,12 @@
 "use client";
 
-// For administrators: add people, set up kids' profiles, reset passwords, remove accounts.
+// For the single administrator: add people, optional PINs, kids' profiles,
+// transfer or revoke admin, remove accounts.
 
-import { Trash2, UserPlus } from "lucide-react";
+import { PinPad } from "@/components/PinPad";
+import { addUser, changeUser, listUsers, makeAdmin, removeUser, revokeAdmin, type User } from "@/lib/api";
+import { KeyRound, Shield, ShieldOff, Trash2, UserPlus, X } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
-import { addUser, changeUser, listUsers, removeUser, type User } from "@/lib/api";
-import { PasswordForm } from "./PasswordForm";
 
 export const KID_LEVELS: Record<number, string> = {
   1: "Little kids (G, TV-Y, TV-G)",
@@ -14,11 +15,19 @@ export const KID_LEVELS: Record<number, string> = {
   4: "Everything",
 };
 
-export function PeopleView({ me }: { me: User }) {
+export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => void }) {
   const [users, setUsers] = useState<User[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [resetting, setResetting] = useState<number | null>(null); // whose password form is open
-  const [form, setForm] = useState({ username: "", display_name: "", password: "", is_admin: false, is_kid: false, max_rating_level: 2 });
+  const [resetting, setResetting] = useState<User | null>(null);
+  const [newPin, setNewPin] = useState("");
+  const [resetBusy, setResetBusy] = useState(false);
+  const [form, setForm] = useState({
+    display_name: "",
+    pin: "",
+    use_pin: false,
+    is_kid: false,
+    max_rating_level: 2,
+  });
 
   const load = useCallback(async () => {
     try {
@@ -30,6 +39,38 @@ export function PeopleView({ me }: { me: User }) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (!resetting) return;
+    if (newPin.length !== 4 && newPin.length !== 6) return;
+    const delay = newPin.length === 4 ? 700 : 0;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        setResetBusy(true);
+        setError(null);
+        try {
+          await changeUser(resetting.id, { pin: newPin });
+          if (!cancelled) {
+            setResetting(null);
+            setNewPin("");
+            await load();
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setError(err instanceof Error ? err.message : String(err));
+            setNewPin("");
+          }
+        } finally {
+          if (!cancelled) setResetBusy(false);
+        }
+      })();
+    }, delay);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [newPin, resetting, load]);
 
   async function run(action: () => Promise<unknown>) {
     setError(null);
@@ -43,22 +84,85 @@ export function PeopleView({ me }: { me: User }) {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    await run(() => addUser({ ...form, display_name: form.display_name || form.username }));
-    setForm({ ...form, username: "", display_name: "", password: "" });
+    if (!form.is_kid && form.use_pin && form.pin.length !== 4 && form.pin.length !== 6) {
+      setError("PIN must be 4 or 6 digits, or turn Require PIN off.");
+      return;
+    }
+    await run(() =>
+      addUser({
+        display_name: form.display_name,
+        pin: form.is_kid || !form.use_pin ? null : form.pin,
+        is_admin: false,
+        is_kid: form.is_kid,
+        max_rating_level: form.max_rating_level,
+      }),
+    );
+    setForm({ ...form, display_name: "", pin: "", use_pin: false, is_kid: false });
   }
 
   const field = "rounded-xl bg-white/5 px-3 py-2 text-white ring-1 ring-white/10";
   return (
     <section aria-label="People" className="space-y-5">
-      <h2 className="text-2xl font-bold tracking-tight text-white">People</h2>
+      <div>
+        <h2 className="text-2xl font-bold tracking-tight text-white">People</h2>
+        <p className="mt-1 text-sm text-white/60">Only one administrator is allowed. You approve admin access by transferring it.</p>
+      </div>
       {error && <p role="alert" className="text-rose-300">{error}</p>}
+
+      {resetting && (
+        <div className="space-y-4 rounded-2xl bg-surface p-5 ring-1 ring-white/10" data-testid="reset-pin-panel">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h3 className="font-semibold text-white">PIN for {resetting.display_name}</h3>
+              <p className="text-sm text-white/60">Enter a new 4- or 6-digit PIN, or remove it.</p>
+            </div>
+            <button
+              type="button"
+              aria-label="Cancel"
+              className="rounded-full bg-white/10 p-2 text-white"
+              onClick={() => {
+                setResetting(null);
+                setNewPin("");
+              }}
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <PinPad value={newPin} onChange={setNewPin} disabled={resetBusy} label={`New PIN for ${resetting.display_name}`} />
+          {!resetting.is_admin && (
+          <button
+            type="button"
+            disabled={resetBusy}
+            className="text-sm text-white/55 hover:text-white disabled:opacity-40"
+            onClick={() =>
+              void run(async () => {
+                await changeUser(resetting.id, { clear_pin: true });
+                setResetting(null);
+                setNewPin("");
+              })
+            }
+          >
+            Remove PIN (tap to enter)
+          </button>
+          )}
+          {resetBusy && <p className="text-sm text-white/60">Saving…</p>}
+        </div>
+      )}
+
       <ul className="space-y-2">
         {users.map((u) => (
           <li key={u.id} data-testid="user-row" className="flex flex-wrap items-center gap-3 rounded-2xl bg-surface p-3 ring-1 ring-white/10">
+            <span
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-lg font-bold text-white"
+              style={{ backgroundColor: u.avatar_color ?? "#4C6EF5" }}
+            >
+              {(u.display_name.trim()[0] || "?").toUpperCase()}
+            </span>
             <span className="min-w-40 flex-1">
               <span className="block font-semibold text-white">{u.display_name}</span>
               <span className="block text-xs text-white/60">
-                @{u.username} · {u.is_admin ? "Administrator" : u.is_kid ? "Kid" : "Adult"}
+                {u.is_admin ? "Administrator" : u.is_kid ? "Kid" : "Adult"}
+                {u.password_login ? " · old password" : u.uses_pin ? " · PIN on" : " · no PIN"}
               </span>
             </span>
             {u.is_kid && (
@@ -75,22 +179,81 @@ export function PeopleView({ me }: { me: User }) {
                 ))}
               </select>
             )}
-            {u.id !== me.id && (
-              // Your own password is changed from the profile menu, which asks for the current one.
+            {u.is_kid && u.uses_pin && (
+              // A kid account from before PINs still has its old password until it's removed.
               <button
                 type="button"
-                aria-expanded={resetting === u.id}
-                className="rounded-full bg-white/10 px-3 py-1.5 text-sm text-white"
-                onClick={() => setResetting(resetting === u.id ? null : u.id)}
+                data-testid="remove-kid-password"
+                className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-sm text-white"
+                onClick={() => void run(() => changeUser(u.id, { clear_pin: true }))}
               >
-                Reset password
+                <KeyRound size={14} aria-hidden="true" /> Remove password (tap to enter)
+              </button>
+            )}
+            {!u.is_kid && u.id !== me.id && (
+              // Your own PIN is changed from the profile menu, which asks for the current one.
+              <button
+                type="button"
+                data-testid="reset-pin"
+                className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-sm text-white"
+                onClick={() => {
+                  setError(null);
+                  setNewPin("");
+                  setResetting(u);
+                }}
+              >
+                <KeyRound size={14} aria-hidden="true" /> {u.uses_pin ? "Reset PIN" : "Add PIN"}
+              </button>
+            )}
+            {!u.is_kid && !u.is_admin && !u.uses_pin && (
+              // The administrator's profile always has a PIN.
+              <span className="text-xs text-white/60">Add a PIN to make them administrator</span>
+            )}
+            {!u.is_kid && !u.is_admin && u.uses_pin && (
+              <button
+                type="button"
+                data-testid="make-admin"
+                className="flex items-center gap-1.5 rounded-full bg-amber-400 px-3 py-1.5 text-sm font-semibold text-black"
+                onClick={() => {
+                  if (
+                    !window.confirm(
+                      `Make ${u.display_name} the only administrator? You will lose admin access and need to sign in as them for People and Admin search.`,
+                    )
+                  ) {
+                    return;
+                  }
+                  void (async () => {
+                    setError(null);
+                    try {
+                      await makeAdmin(u.id);
+                      onLostAdmin?.();
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : String(err));
+                    }
+                  })();
+                }}
+              >
+                <Shield size={14} /> Make administrator
+              </button>
+            )}
+            {u.is_admin && u.id !== me.id && (
+              <button
+                type="button"
+                data-testid="revoke-admin"
+                className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-sm text-white"
+                onClick={() => {
+                  if (!window.confirm(`Revoke administrator access from ${u.display_name}? You stay the only admin.`)) return;
+                  void run(() => revokeAdmin(u.id));
+                }}
+              >
+                <ShieldOff size={14} /> Revoke admin
               </button>
             )}
             {u.id !== me.id && (
               <button
                 type="button"
                 aria-label={`Remove ${u.display_name}`}
-                className="rounded-full bg-rose-500/20 p-2 text-rose-200"
+                className="rounded-full bg-rose-600 p-2 text-white"
                 onClick={() => {
                   if (window.confirm(`Remove ${u.display_name}? Their watch progress is deleted too.`)) void run(() => removeUser(u.id));
                 }}
@@ -98,42 +261,61 @@ export function PeopleView({ me }: { me: User }) {
                 <Trash2 size={16} />
               </button>
             )}
-            {resetting === u.id && (
-              <div className="basis-full">
-                <div className="max-w-sm">
-                  <PasswordForm
-                    title={`New password for ${u.display_name}`}
-                    askCurrent={false}
-                    submitLabel="Set password"
-                    note="They'll be signed out everywhere."
-                    onSubmit={async (_current, next) => {
-                      await changeUser(u.id, { password: next });
-                      setResetting(null);
-                    }}
-                    onCancel={() => setResetting(null)}
-                  />
-                </div>
-              </div>
-            )}
           </li>
         ))}
       </ul>
 
       <form onSubmit={submit} className="grid gap-3 rounded-2xl bg-surface p-4 ring-1 ring-white/10 sm:grid-cols-2" aria-label="Add a person">
         <h3 className="font-semibold text-white sm:col-span-2">Add a person</h3>
-        <input className={field} aria-label="Username" placeholder="Username" required value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
-        <input className={field} aria-label="Name shown to others" placeholder="Name shown to others" value={form.display_name} onChange={(e) => setForm({ ...form, display_name: e.target.value })} />
-        <input className={field} type="password" aria-label="Password (8+ characters)" placeholder="Password (8+ characters)" required minLength={8} autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
-        <div className="flex flex-wrap items-center gap-4 text-sm text-white/70">
+        <input
+          className={field}
+          aria-label="Name shown on the profile"
+          placeholder="Name shown on the profile"
+          required
+          value={form.display_name}
+          onChange={(e) => setForm({ ...form, display_name: e.target.value })}
+        />
+        <div className="flex flex-wrap items-center gap-4 text-sm text-white/70 sm:col-span-2">
           <label className="flex items-center gap-2">
-            <input type="checkbox" checked={form.is_kid} onChange={(e) => setForm({ ...form, is_kid: e.target.checked, is_admin: false })} /> Kid&apos;s profile
+            <input
+              type="checkbox"
+              checked={form.is_kid}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  is_kid: e.target.checked,
+                  use_pin: e.target.checked ? false : form.use_pin,
+                  pin: e.target.checked ? "" : form.pin,
+                })
+              }
+            />{" "}
+            Kid&apos;s profile
           </label>
-          {!form.is_kid && (
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={form.is_admin} onChange={(e) => setForm({ ...form, is_admin: e.target.checked })} /> Administrator
-            </label>
-          )}
         </div>
+        {!form.is_kid && (
+          <label className="flex items-center gap-2 text-sm text-white/70">
+            <input
+              type="checkbox"
+              checked={form.use_pin}
+              onChange={(e) => setForm({ ...form, use_pin: e.target.checked, pin: e.target.checked ? form.pin : "" })}
+            />
+            Require a PIN
+          </label>
+        )}
+        {!form.is_kid && form.use_pin && (
+          <input
+            className={field}
+            inputMode="numeric"
+            pattern="\d{4}|\d{6}"
+            aria-label="PIN (4 or 6 digits)"
+            placeholder="PIN (4 or 6 digits)"
+            required
+            autoComplete="new-password"
+            value={form.pin}
+            onChange={(e) => setForm({ ...form, pin: e.target.value.replace(/\D/g, "").slice(0, 6) })}
+          />
+        )}
+        {form.is_kid && <p className="text-xs text-white/60 sm:col-span-2">Kids&apos; profiles don&apos;t use a PIN.</p>}
         {form.is_kid && (
           <select className={field} aria-label="Allowed ratings" value={form.max_rating_level} onChange={(e) => setForm({ ...form, max_rating_level: Number(e.target.value) })}>
             {[1, 2, 3].map((level) => (
@@ -144,7 +326,7 @@ export function PeopleView({ me }: { me: User }) {
           </select>
         )}
         <p className="text-xs text-white/60 sm:col-span-2">
-          Kids only see titles with a known age rating at or below their level (ratings come from TMDB), can&apos;t use Live TV and can&apos;t request titles.
+          New profiles are never administrators. To give someone admin access, use Make administrator (you will stop being admin).
         </p>
         <button type="submit" className="flex items-center justify-center gap-2 rounded-full bg-white py-2 font-semibold text-black sm:col-span-2">
           <UserPlus size={16} /> Add

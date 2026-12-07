@@ -53,7 +53,7 @@ export function PosterCard({ title, subtitle, posterPath, imageSrc, progress = 0
       )}
     >
       <div
-        className={cn("relative w-full", wide ? "aspect-video" : "aspect-[2/3]")}
+        className={cn("stage relative w-full", wide ? "aspect-video" : "aspect-[2/3]")}
         style={{ background: `linear-gradient(135deg, hsl(${h} 70% 32%), hsl(${(h + 40) % 360} 65% 14%))` }}
       >
         {image ? (

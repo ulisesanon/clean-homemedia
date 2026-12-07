@@ -6,7 +6,7 @@ import shutil
 import pytest
 
 from app import auth
-from tests.conftest import FRONTEND_ORIGIN, add_video
+from tests.conftest import FRONTEND_ORIGIN, add_video, sign_in
 
 pytestmark = pytest.mark.usefixtures("empty_db")
 
@@ -21,11 +21,11 @@ def test_everything_else_needs_sign_in(client):
     assert client.get("/api/media?version=2").status_code == 401
     assert client.get("/api/progress/1").status_code == 401
     assert client.get("/api/stream/1/direct").status_code == 401
-    assert client.get("/api/auth/status").json() == {"user": None, "needs_setup": True}
+    assert client.get("/api/auth/status").json() == {"user": None, "needs_setup": True, "admin_search_unlocked": False}
 
 
 def test_first_account_needs_the_setup_code(client):
-    body = {"username": "ulises", "password": "correct horse battery", "setup_code": "WRONGCODE"}
+    body = {"username": "ulises", "pin": "2468", "setup_code": "WRONGCODE"}
     answer = client.post("/api/auth/setup", json=body, headers={"Origin": FRONTEND_ORIGIN})
     assert answer.status_code == 403
     assert client.get("/api/auth/status").json()["needs_setup"] is True
@@ -41,7 +41,7 @@ def test_first_account_signs_in_and_is_the_only_one(admin):
     # The cookie must be out of reach of page scripts.
     answer = admin.post(
         "/api/auth/setup",
-        json={"username": "other", "password": "correct horse battery", "setup_code": auth.SETUP_CODE},
+        json={"username": "other", "pin": "2468", "setup_code": auth.SETUP_CODE},
         headers={"Origin": FRONTEND_ORIGIN},
     )
     assert answer.status_code == 409
@@ -50,7 +50,7 @@ def test_first_account_signs_in_and_is_the_only_one(admin):
 def test_sign_in_cookie_is_http_only(client):
     answer = client.post(
         "/api/auth/setup",
-        json={"username": "ulises", "password": "correct horse battery", "setup_code": auth.SETUP_CODE},
+        json={"username": "ulises", "pin": "2468", "setup_code": auth.SETUP_CODE},
         headers={"Origin": FRONTEND_ORIGIN},
     )
     set_cookie = answer.headers["set-cookie"].lower()
@@ -145,14 +145,12 @@ def test_kids_only_see_titles_rated_for_them(admin):
     unrated = add_video("Unknown rating", certification=None)
     answer = admin.post(
         "/api/users",
-        json={"username": "kid", "password": "kid password 1", "is_kid": True, "max_rating_level": 2},
+        json={"username": "kid", "display_name": "kid", "is_kid": True, "max_rating_level": 2},
         headers={"Origin": FRONTEND_ORIGIN},
     )
     assert answer.status_code == 201, answer.text
     admin.post("/api/auth/logout", headers={"Origin": FRONTEND_ORIGIN})
-    answer = admin.post(
-        "/api/auth/login", json={"username": "kid", "password": "kid password 1"}, headers={"Origin": FRONTEND_ORIGIN}
-    )
+    answer = sign_in(admin, answer.json()["id"])
     assert answer.status_code == 200, answer.text
 
     titles = {item["title"] for item in admin.get("/api/media?version=2").json()}
@@ -175,7 +173,7 @@ def test_watch_party_members_belong_to_the_person_who_made_them(admin):
     host_member = answer.json()["member"]["id"]
     added = admin.post(
         "/api/users",
-        json={"username": "guest", "password": "another good password"},
+        json={"username": "guest", "display_name": "guest"},
         headers={"Origin": FRONTEND_ORIGIN},
     )
     assert added.status_code == 201, added.text

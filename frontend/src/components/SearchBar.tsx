@@ -5,18 +5,17 @@
 // hands them to Radarr (movies) or Sonarr (shows) to download.
 
 import { SafeImage } from "@/components/SafeImage";
-import { CheckCircle2, Clock, Loader2, Plus, Search, X } from "lucide-react";
+import { CheckCircle2, Loader2, Plus, Search, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { type LibraryHit, type OnlineResult, requestTitle, search, type SearchResults, tmdbImage } from "@/lib/api";
 
-const STATUS_LABEL: Record<string, string> = {
-  sent: "Requested",
-  pending: "Requested (waiting for a download app)",
-  failed: "Request failed",
-  available: "Available",
-};
-
 type Props = { onOpenLibraryHit: (hit: LibraryHit) => void; autoFocus?: boolean };
+
+// A request that already went out (or is waiting to) should not be sent again.
+function alreadyRequested(result: OnlineResult): boolean {
+  const status = result.request?.status;
+  return status === "sent" || status === "pending" || status === "available";
+}
 
 export function SearchBar({ onOpenLibraryHit, autoFocus = false }: Props) {
   const [query, setQuery] = useState("");
@@ -145,10 +144,16 @@ export function SearchBar({ onOpenLibraryHit, autoFocus = false }: Props) {
                         <span className="flex items-center gap-1 text-xs text-emerald-300">
                           <CheckCircle2 size={14} /> In library
                         </span>
-                      ) : result.request && result.request.status !== "failed" && result.request.status !== "pending" ? (
-                        <span className="flex items-center gap-1 text-xs text-white/60" title={result.request.detail ?? ""}>
-                          <Clock size={14} /> {STATUS_LABEL[result.request.status]}
-                        </span>
+                      ) : alreadyRequested(result) ? (
+                        <button
+                          type="button"
+                          disabled
+                          data-testid="requested-button"
+                          title={result.request?.detail ?? "Already requested"}
+                          className="flex shrink-0 cursor-not-allowed items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 text-xs font-semibold text-white/40"
+                        >
+                          Requested
+                        </button>
                       ) : (
                         <button
                           type="button"
@@ -158,12 +163,7 @@ export function SearchBar({ onOpenLibraryHit, autoFocus = false }: Props) {
                           title={result.request?.detail ?? undefined}
                           className="flex shrink-0 items-center gap-1 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-black disabled:opacity-50"
                         >
-                          <Plus size={14} />{" "}
-                          {result.request?.status === "failed"
-                            ? "Try again"
-                            : result.request?.status === "pending"
-                              ? "Send request"
-                              : "Request title"}
+                          <Plus size={14} /> {result.request?.status === "failed" ? "Try again" : "Request title"}
                         </button>
                       )}
                     </div>

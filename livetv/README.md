@@ -43,6 +43,13 @@ docker compose up -d backend
 
 Restart the backend (`docker compose up -d backend`), open the web page and go to **Live TV**: the channels and guide load by themselves a moment after the backend starts, and refresh every hour; to change that, set `GUIDE_REFRESH_SECONDS` in `.env` (in seconds; the minimum is 60).
 
+## Base64-wrapped playlists
+
+If your playlist file is one block of Base64 text (instead of plain `#EXTM3U`
+lines), the backend unwraps it automatically on refresh — as long as decoding
+produces a normal M3U. That is only Base64 decoding, not unlocking a password
+or encrypted file.
+
 ## Trying it without a provider
 
 The samples show what the files look like:

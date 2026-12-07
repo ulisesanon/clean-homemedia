@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from app import livetv
-from tests.conftest import FRONTEND_ORIGIN
+from tests.conftest import FRONTEND_ORIGIN, sign_in
 
 pytestmark = pytest.mark.usefixtures("empty_db")
 
@@ -100,15 +100,10 @@ def test_a_file_without_channels_changes_nothing(admin):
 
 
 def test_only_administrators_change_the_playlist(admin):
-    answer = admin.post("/api/users", json={"username": "guest", "password": "guest password 1"}, headers=ORIGIN)
+    answer = admin.post("/api/users", json={"username": "guest", "display_name": "guest"}, headers=ORIGIN)
     assert answer.status_code == 201, answer.text
     admin.post("/api/auth/logout", headers=ORIGIN)
-    assert (
-        admin.post(
-            "/api/auth/login", json={"username": "guest", "password": "guest password 1"}, headers=ORIGIN
-        ).status_code
-        == 200
-    )
+    assert sign_in(admin, answer.json()["id"]).status_code == 200
 
     assert upload(admin, PLAYLIST).status_code == 403
     assert (

@@ -164,8 +164,8 @@ def _year(date: str | None) -> int | None:
     return int(date[:4]) if date and date[:4].isdigit() else None
 
 
-def search(db: Session, user: CurrentUser, query: str) -> dict:
-    """Library matches, plus TMDB titles (with library/request status) for adults."""
+def search(db: Session, user: CurrentUser, query: str, *, admin_unlocked: bool = False) -> dict:
+    """Library matches, plus TMDB titles (adults, or kids with Admin search unlocked)."""
     text = query.strip()
     pattern = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     matches = select(MediaItem).where(
@@ -177,18 +177,31 @@ def search(db: Session, user: CurrentUser, query: str) -> dict:
         ~exists().where(and_(HiddenItem.media_id == MediaItem.id, HiddenItem.user_id == user.id)),
         MediaItem.missing_since.is_(None),
     )
-    allowed = auth.allowed_certifications(user)
+    # Kids without Admin search stay on their rating filter. With unlock, search
+    # may look across the whole library (and TMDB) so a parent can find titles.
+    allowed = None if admin_unlocked else auth.allowed_certifications(user)
     if allowed is not None:
         matches = matches.where(MediaItem.certification.in_(allowed))
     library_results = []
     seen_shows = set()
     for item in db.scalars(matches.order_by(func.lower(MediaItem.title)).limit(200)):
         if item.media_type == "episode" and item.show_title:
-            if item.show_title in seen_shows:
+            # "Mad Men" and "mad men" are one show. A TMDB id joins them even
+            # when the folder names don't match exactly.
+            identity = (
+                ("tmdb", item.tmdb_id)
+                if item.tmdb_id and item.tmdb_type == "tv"
+                else ("name", item.show_title.casefold())
+            )
+            if identity in seen_shows:
                 continue
-            seen_shows.add(item.show_title)
+            seen_shows.add(identity)
             library_results.append(
-                {"kind": "show", "show_title": item.show_title, "title": item.metadata_title or item.show_title}
+                {
+                    "kind": "show",
+                    "show_title": item.metadata_title or item.show_title,
+                    "title": item.metadata_title or item.show_title,
+                }
             )
         else:
             library_results.append({"kind": "movie", "media_id": item.id, "title": item.metadata_title or item.title})
@@ -197,7 +210,8 @@ def search(db: Session, user: CurrentUser, query: str) -> dict:
 
     online = []
     online_error = None
-    if metadata.configured() and not user.is_kid:
+    can_request = (not user.is_kid) or admin_unlocked
+    if metadata.configured() and can_request:
         try:
             with metadata.Tmdb() as tmdb:
                 online = tmdb.search_multi(text)[:SEARCH_LIMIT]
@@ -207,7 +221,7 @@ def search(db: Session, user: CurrentUser, query: str) -> dict:
         "library": library_results,
         "online": _online_entries(db, online),
         "online_error": online_error,
-        "can_request": not user.is_kid,
+        "can_request": can_request,
         **downloaders_status(),
     }
 
@@ -296,10 +310,12 @@ def list_requests(db: Session) -> list[dict]:
     return [_request_dict(r) for r in rows]
 
 
-def request_title(db: Session, user: CurrentUser, tmdb_id: int, media_type: str) -> dict:
+def request_title(
+    db: Session, user: CurrentUser, tmdb_id: int, media_type: str, *, admin_unlocked: bool = False
+) -> dict:
     """Ask for a movie or show. Asking again retries a failed or pending request."""
-    if user.is_kid:
-        raise RequestError(403, "Kids' profiles can't request titles.")
+    if user.is_kid and not admin_unlocked:
+        raise RequestError(403, "Kids' profiles can't request titles without Admin search.")
     if not metadata.configured():
         raise RequestError(409, "Requests need TMDB to identify titles: set TMDB_API_KEY in .env.")
     existing = db.scalar(

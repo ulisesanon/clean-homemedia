@@ -12,14 +12,15 @@ import { cn, formatDuration } from "@/lib/utils";
 
 type Props = {
   show: Show;
+  initialSeason?: number | null;
   onOpenEpisode: (episode: MediaItem) => void;
   onPlay: (episode: MediaItem) => void;
   onClose: () => void;
 };
 
-export function ShowDetail({ show, onOpenEpisode, onPlay, onClose }: Props) {
+export function ShowDetail({ show, initialSeason, onOpenEpisode, onPlay, onClose }: Props) {
   const panel = usePanelFocus<HTMLElement>({ focusKey: show.key, onClose });
-  const [seasonNumber, setSeasonNumber] = useState(show.seasons[0]?.number ?? 0);
+  const [seasonNumber, setSeasonNumber] = useState(initialSeason ?? show.seasons[0]?.number ?? 0);
   const season = show.seasons.find((s) => s.number === seasonNumber) ?? show.seasons[0];
   const upNext = show.episodes.find((e) => !e.completed) ?? show.episodes[0];
   const poster = tmdbImage(show.poster_path, "w342");

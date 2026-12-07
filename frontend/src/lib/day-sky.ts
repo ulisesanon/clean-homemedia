@@ -1,65 +1,40 @@
-// One smooth gradient for the page, blended from the local time.
-// Night stays blue-black, midday is a clearer blue, dawn and sunset warm up.
-// Every color stays dark enough for the white titles.
+// The living-room light follows the local clock.
+// Day is bright, dusk covers dawn and evening, and night is the dark room.
+// The same cutoffs are in phaseBootScript so the first paint matches.
 
-type RGB = { r: number; g: number; b: number };
+export type DayPhase = "day" | "dusk" | "night";
 
-export type Sky = {
-  top: string;
-  mid: string;
-  bottom: string;
-  angle: number;
-};
+const DAWN = 5.5;
+const DAY = 7.5;
+const EVENING = 17;
+const NIGHT = 20.5;
 
-type Stop = {
-  hour: number;
-  top: RGB;
-  mid: RGB;
-  bottom: RGB;
-  angle: number;
-};
-
-const color = (r: number, g: number, b: number): RGB => ({ r, g, b });
-
-const stops: Stop[] = [
-  { hour: 0, top: color(8, 10, 16), mid: color(12, 16, 24), bottom: color(16, 22, 32), angle: 180 },
-  { hour: 5.5, top: color(22, 20, 36), mid: color(62, 36, 40), bottom: color(112, 58, 36), angle: 155 },
-  { hour: 8.5, top: color(16, 28, 42), mid: color(22, 48, 66), bottom: color(28, 72, 92), angle: 168 },
-  { hour: 12.5, top: color(14, 36, 56), mid: color(20, 58, 82), bottom: color(28, 78, 104), angle: 180 },
-  { hour: 16, top: color(22, 32, 36), mid: color(48, 44, 32), bottom: color(86, 62, 36), angle: 192 },
-  { hour: 18.75, top: color(32, 20, 28), mid: color(92, 42, 32), bottom: color(140, 68, 36), angle: 205 },
-  { hour: 21, top: color(14, 14, 26), mid: color(22, 20, 38), bottom: color(32, 26, 52), angle: 188 },
-  { hour: 24, top: color(8, 10, 16), mid: color(12, 16, 24), bottom: color(16, 22, 32), angle: 180 },
-];
-
-function mix(a: RGB, b: RGB, t: number): RGB {
-  return {
-    r: a.r + (b.r - a.r) * t,
-    g: a.g + (b.g - a.g) * t,
-    b: a.b + (b.b - a.b) * t,
-  };
+export function hourOfDay(date: Date): number {
+  return date.getHours() + date.getMinutes() / 60 + date.getSeconds() / 3600;
 }
 
-function css(c: RGB): string {
-  return `rgb(${Math.round(c.r)} ${Math.round(c.g)} ${Math.round(c.b)})`;
+export function phaseAt(date: Date): DayPhase {
+  const hour = hourOfDay(date);
+  if (hour >= DAY && hour < EVENING) return "day";
+  if ((hour >= DAWN && hour < DAY) || (hour >= EVENING && hour < NIGHT)) return "dusk";
+  return "night";
 }
 
-export function skyAt(date: Date): Sky {
-  const hour = date.getHours() + date.getMinutes() / 60 + date.getSeconds() / 3600;
-  let index = 0;
-  for (let i = 0; i < stops.length - 1; i += 1) {
-    if (hour >= stops[i].hour) index = i;
-  }
-  const from = stops[index];
-  const to = stops[index + 1] ?? stops[0];
-  const span = to.hour - from.hour || 1;
-  const raw = Math.min(1, Math.max(0, (hour - from.hour) / span));
-  const t = raw * raw * (3 - 2 * raw);
-
-  return {
-    top: css(mix(from.top, to.top, t)),
-    mid: css(mix(from.mid, to.mid, t)),
-    bottom: css(mix(from.bottom, to.bottom, t)),
-    angle: from.angle + (to.angle - from.angle) * t,
-  };
+export function phaseColorScheme(phase: DayPhase): "light" | "dark" {
+  return phase === "day" ? "light" : "dark";
 }
+
+/** Where the soft highlight sits: 0 left → 1 right, tracking the sun across the day. */
+export function skyHighlight(date: Date): { x: number; y: number } {
+  const hour = hourOfDay(date);
+  // Map 5.5 → 20.5 onto a daytime arc; outside that, park the glow low/dim.
+  const start = DAWN;
+  const end = NIGHT;
+  const t = Math.min(1, Math.max(0, (hour - start) / (end - start)));
+  const x = 0.12 + t * 0.76;
+  const y = 0.18 + Math.sin(Math.PI * t) * 0.22;
+  return { x, y };
+}
+
+// Runs before the page paints so a daytime visit does not flash the night theme.
+export const phaseBootScript = `(function(){try{var d=new Date();var h=d.getHours()+d.getMinutes()/60;var p=(h>=${DAY}&&h<${EVENING})?"day":((h>=${DAWN}&&h<${DAY})||(h>=${EVENING}&&h<${NIGHT}))?"dusk":"night";var root=document.documentElement;root.dataset.dayphase=p;root.style.colorScheme=p==="day"?"light":"dark";}catch(e){}})();`;

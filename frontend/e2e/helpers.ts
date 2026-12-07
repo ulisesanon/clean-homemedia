@@ -5,7 +5,7 @@ import { type APIRequestContext, expect, type Locator, type Page, type Request, 
 export const FRONTEND = "http://localhost:3000";
 export const API = "http://localhost:8000";
 export const USERNAME = "tester";
-export const PASSWORD = "browser-tests-only";
+export const PIN = "2468";
 
 export type MediaItem = { id: number; title: string; duration_seconds: number | null };
 export type SavedProgress = { position_seconds: number; completed: boolean };
@@ -109,9 +109,11 @@ export const seekTo = (video: Locator, seconds: number) =>
     seconds,
   );
 
-/** Start playing and wait until it really plays. */
+/** Start playing and wait until it really plays. The player starts a video
+ * by itself once it's loaded, so it may already be playing. */
 export const play = (video: Locator) =>
   video.evaluate(async (v: HTMLVideoElement) => {
+    if (!v.paused && v.readyState > 2) return;
     const playing = new Promise((resolve) => v.addEventListener("playing", resolve, { once: true }));
     await v.play();
     await playing;

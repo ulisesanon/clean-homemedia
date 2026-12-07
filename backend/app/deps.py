@@ -20,7 +20,18 @@ from app.models import MediaItem
 
 # Paths anyone may use without signing in.
 # The library webhook checks its own token (Sonarr/Radarr can't sign in).
-PUBLIC_PATHS = {"/health", "/api/auth/status", "/api/auth/login", "/api/auth/setup", "/api/hooks/library"}
+PUBLIC_PATHS = {
+    "/health",
+    "/api/auth/status",
+    "/api/auth/login",
+    "/api/auth/setup",
+    "/api/auth/profiles",
+    "/api/auth/reset-pin",
+    "/api/auth/admin-pin",  # needs the setup code from the backend's log
+    "/api/hooks/library",
+}
+# POST /api/auth/profiles (add a household profile from Who's watching) is the
+# same path as GET and is public too — create_household_profile never makes admins.
 
 # Catalog numbers (videos, channels, people) are limited to what the database
 # can store, so a made-up huge number gets a clear "invalid" answer.

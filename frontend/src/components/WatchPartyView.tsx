@@ -16,11 +16,11 @@
 // and the position is only corrected when it's more than 1.5 seconds off.
 
 import type Hls from "hls.js";
-import { Copy, LogIn, Play, Users } from "lucide-react";
+import { Copy, LogIn, Play, SkipForward, Users } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { directStreamUrl, getParty, type MediaItem, type PartyRoom, partySocketUrl } from "@/lib/api";
-import { displayTitle } from "@/lib/library";
-import { attachHls } from "@/lib/playback";
+import { directStreamUrl, getParty, getTracks, type MediaItem, type MediaTracks, type PartyRoom, partySocketUrl, subtitleUrl } from "@/lib/api";
+import { displayTitle, languageName, nextEpisode, preferredSubtitle } from "@/lib/library";
+import { attachHls, browserCanPlayDirect, type CaptionCue, captionAt, loadSubtitleCues } from "@/lib/playback";
 import { cn } from "@/lib/utils";
 
 const DRIFT_SECONDS = 1.5;
@@ -107,9 +107,25 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
   const [connection, setConnection] = useState<"connecting" | "connected" | "closed">("connecting");
   const [notice, setNotice] = useState<string | null>(null);
   const [needsClick, setNeedsClick] = useState(false);
-  const [mode, setMode] = useState<"direct" | "hls">("direct");
   const mediaId = room?.media.id ?? null;
   const item = library.find((i) => i.id === mediaId) ?? null;
+  const directOk = item ? browserCanPlayDirect(item.video_codec, item.audio_codec) : false;
+  const [pickedMode, setPickedMode] = useState<{ id: number; mode: "direct" | "hls" } | null>(null);
+  const mode: "direct" | "hls" = mediaId !== null && pickedMode?.id === mediaId ? pickedMode.mode : directOk ? "direct" : "hls";
+  // Subtitle tracks come per video (the library list leaves them out).
+  const [trackLists, setTrackLists] = useState<MediaTracks | null>(null);
+  const roomTracks = trackLists?.media_id === mediaId ? trackLists.subtitle_tracks : null;
+  const tracks = (roomTracks ?? []).filter((track) => track.supported);
+  const [pickedSubtitle, setPickedSubtitle] = useState<{ id: number; track: string } | null>(null);
+  const subtitle =
+    mediaId !== null && pickedSubtitle?.id === mediaId ? pickedSubtitle.track : roomTracks ? preferredSubtitle(roomTracks) : "off";
+  const [cues, setCues] = useState<CaptionCue[]>([]);
+  const [caption, setCaption] = useState("");
+  const cuesRef = useRef<CaptionCue[]>([]);
+  const loadedMedia = useRef<number | null>(null);
+  // While the room changes episode, the old video's pause/seek must not be sent.
+  const holdEvents = useRef(false);
+  const next = item ? nextEpisode(item, library) : null;
 
   // Make the local video match the room (only if it's noticeably off).
   const apply = useCallback((state: PartyRoom, receivedAt: number) => {
@@ -166,10 +182,15 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
         return;
       }
       if (message.room) setRoom(message.room);
-      if (message.type === "snapshot") {
-        me.current = message.you.id;
+      const switching = message.room && message.room.media?.id !== loadedMedia.current;
+      if (message.type === "snapshot" || (switching && (message.type === "state" || message.type === "ack" || message.type === "sync"))) {
+        if (message.type === "snapshot") me.current = message.you.id;
+        if (switching && message.type !== "snapshot") holdEvents.current = true;
         pending.current = { state: message.room, receivedAt };
-      } else if (message.type === "state" || message.type === "sync") {
+        if (message.room?.state_version != null) version.current = Math.max(version.current, message.room.state_version);
+        return;
+      }
+      if (message.type === "state" || message.type === "sync") {
         // Our own change coming back is never re-applied.
         if (message.source_member_id === me.current && message.client_id === clientId.current) return;
         apply(message.room, receivedAt);
@@ -197,6 +218,7 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
   useEffect(() => {
     const video = videoRef.current;
     if (!video || mediaId === null) return;
+    loadedMedia.current = mediaId;
     let cancelled = false;
     let hls: Hls | null = null;
     if (mode === "direct") {
@@ -225,9 +247,39 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
     };
   }, [mediaId, mode]);
 
+  useEffect(() => {
+    cuesRef.current = cues;
+  }, [cues]);
+
+  useEffect(() => {
+    if (mediaId === null) return;
+    const controller = new AbortController();
+    // Without the list there are just no subtitles to pick; playback is unaffected.
+    getTracks(mediaId, controller.signal).then(setTrackLists, () => undefined);
+    return () => controller.abort();
+  }, [mediaId]);
+
+  useEffect(() => {
+    setCaption("");
+    cuesRef.current = [];
+    if (subtitle === "off" || mediaId === null) {
+      setCues([]);
+      return;
+    }
+    const controller = new AbortController();
+    loadSubtitleCues(subtitleUrl(mediaId, subtitle), controller.signal)
+      .then((nextCues) => {
+        if (!controller.signal.aborted) setCues(nextCues);
+      })
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted) setNotice(err instanceof Error ? err.message : String(err));
+      });
+    return () => controller.abort();
+  }, [mediaId, subtitle]);
+
   const send = (type: VideoEvent) => {
     const video = videoRef.current;
-    if (!video) return;
+    if (!video || holdEvents.current) return;
     if (expected.current[type] > performance.now()) {
       expected.current[type] = 0; // caused by applying a remote change: swallow it, once
       return;
@@ -238,11 +290,16 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
   };
 
   const onCanPlay = () => {
-    if (pending.current) {
-      const { state, receivedAt } = pending.current;
-      pending.current = null;
-      apply(state, receivedAt);
-    }
+    if (!pending.current || pending.current.state.media.id !== loadedMedia.current) return;
+    const { state, receivedAt } = pending.current;
+    pending.current = null;
+    holdEvents.current = false;
+    apply(state, receivedAt);
+  };
+
+  const playNext = () => {
+    if (!next || socket.current?.readyState !== WebSocket.OPEN) return;
+    socket.current.send(JSON.stringify({ type: "media", media_id: next.id, client_id: clientId.current }));
   };
 
   return (
@@ -265,7 +322,11 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
           <h3 className="text-xl font-semibold text-white">{item ? displayTitle(item) : (room?.media.title ?? "Loading…")}</h3>
         </div>
         <div className="flex gap-2">
-          <button type="button" onClick={() => setMode(mode === "direct" ? "hls" : "direct")} className="rounded-full bg-white/10 px-3 py-1.5 text-sm text-white">
+          <button
+            type="button"
+            onClick={() => mediaId !== null && setPickedMode({ id: mediaId, mode: mode === "direct" ? "hls" : "direct" })}
+            className="rounded-full bg-white/10 px-3 py-1.5 text-sm text-white"
+          >
             {mode === "direct" ? "Use converted copy" : "Use original file"}
           </button>
           <button type="button" onClick={onLeave} className="rounded-full bg-white/10 px-3 py-1.5 text-sm text-white">
@@ -274,7 +335,7 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
         </div>
       </div>
 
-      <div className="relative overflow-hidden rounded-3xl bg-black ring-1 ring-white/10">
+      <div className="stage relative overflow-hidden rounded-3xl bg-black ring-1 ring-white/10">
         <video
           ref={videoRef}
           data-testid="party-player"
@@ -285,7 +346,22 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
           onPlay={() => send("play")}
           onPause={() => send("pause")}
           onSeeked={() => send("seek")}
+          onTimeUpdate={() => {
+            const video = videoRef.current;
+            if (!video) return;
+            const line = captionAt(cuesRef.current, video.currentTime);
+            setCaption((current) => (current === line ? current : line));
+          }}
         />
+        {caption && (
+          <p
+            data-testid="captions"
+            className="pointer-events-none absolute inset-x-6 bottom-14 text-center text-lg leading-snug font-semibold whitespace-pre-line text-white"
+            style={{ textShadow: "0 1px 2px #000, 0 0 8px #000" }}
+          >
+            {caption}
+          </p>
+        )}
         {needsClick && (
           <button
             type="button"
@@ -296,6 +372,36 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
             className="absolute inset-0 flex items-center justify-center gap-2 bg-black/60 text-lg font-semibold text-white"
           >
             <Play size={24} /> Join playback
+          </button>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        <label className="flex items-center gap-2 text-white/60">
+          Subtitles
+          <select
+            data-testid="party-subtitle-select"
+            value={subtitle}
+            onChange={(event) => mediaId !== null && setPickedSubtitle({ id: mediaId, track: event.target.value })}
+            className="rounded-full bg-surface px-3 py-1.5 text-white ring-1 ring-white/10"
+          >
+            <option value="off">Off</option>
+            {tracks.map((track) => (
+              <option key={track.id} value={track.id}>
+                {languageName(track.language)}
+                {track.title && track.title !== track.language ? ` (${track.title})` : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        {next && (
+          <button
+            type="button"
+            data-testid="party-next-episode"
+            onClick={playNext}
+            className="ml-auto flex items-center gap-2 rounded-full bg-surface px-4 py-1.5 text-white ring-1 ring-white/10 hover:bg-surface-strong"
+          >
+            <SkipForward size={14} /> Next episode
           </button>
         )}
       </div>

@@ -10,7 +10,7 @@ import { Maximize2, X } from "lucide-react";
 // The player's frame while docked: fixed bottom-right, never wider than the
 // screen (16px gutter each side on a phone).
 export const DOCKED_FRAME =
-  "fixed right-4 bottom-4 z-40 w-[min(22rem,calc(100vw-2rem))] space-y-2 rounded-2xl bg-field/95 p-2 shadow-2xl shadow-black/60 ring-1 ring-line backdrop-blur-xl";
+  "stage fixed right-4 bottom-4 z-40 w-[min(22rem,calc(100vw-2rem))] space-y-2 rounded-2xl bg-field/95 p-2 shadow-2xl shadow-black/60 ring-1 ring-line backdrop-blur-xl";
 
 type Props = {
   label: string; // "Now playing" or "Live TV"

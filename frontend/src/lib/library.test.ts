@@ -97,7 +97,7 @@ describe("groupShows", () => {
     const shows = groupShows(items);
     expect(shows.map((s) => s.name)).toEqual(["A Show (TMDB)", "B Show"]);
     const aShow = shows[0];
-    expect(aShow.key).toBe("A Show");
+    expect(aShow.key).toBe("name:a show");
     expect(aShow.episodes.map((e) => [e.season_number, e.episode_number])).toEqual([
       [1, 1],
       [1, 2],
@@ -144,7 +144,7 @@ describe("sorting and filtering", () => {
     const old = item({ added_at: "2025-01-01T00:00:00Z" });
     const newer = item({ added_at: "2026-01-01T00:00:00Z" });
     const newest = item({ added_at: "2026-06-01T00:00:00Z" });
-    expect(recentlyAdded([old, newest, newer], 2).map((i) => i.id)).toEqual([newest.id, newer.id]);
+    expect(recentlyAdded([old, newest, newer], 2).map((i) => i.item.id)).toEqual([newest.id, newer.id]);
   });
   it("sortItems sorts by each key with the title as tie-breaker", () => {
     const list = [
@@ -276,5 +276,15 @@ describe("introChapter", () => {
     expect(introChapter(chapters)?.title).toBe("Recap");
     expect(introChapter([{ title: "Part 1", start: 0, end: null }])).toBeNull();
     expect(introChapter([])).toBeNull();
+  });
+
+  it("treats a short opening timestamp chapter as the intro", () => {
+    const chapters = [
+      { title: "00:00:00.000", start: 0, end: 38.5 },
+      { title: "00:00:38.500", start: 38.5, end: 1200 },
+    ];
+    expect(introChapter(chapters)?.end).toBe(38.5);
+    expect(introChapter([{ title: "00:00:00.000", start: 0, end: 5 }])).toBeNull();
+    expect(introChapter([{ title: "00:00:00.000", start: 0, end: 400 }])).toBeNull();
   });
 });

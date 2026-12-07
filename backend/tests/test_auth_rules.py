@@ -14,10 +14,12 @@ def test_usernames_are_lower_cased_and_checked():
         assert error.value.status_code == 422
 
 
-def test_passwords_must_be_long_enough():
-    with pytest.raises(AuthError):
-        auth.check_new_password("short")
-    auth.check_new_password("long enough password")
+def test_pins_are_four_or_six_digits():
+    for bad in ("123", "12345", "1234567", "12a4", ""):
+        with pytest.raises(AuthError):
+            auth.check_new_pin(bad)
+    assert auth.check_new_pin(" 1234 ") == "1234"
+    assert auth.check_new_pin("123456") == "123456"
 
 
 def test_password_hashes_verify_and_never_store_the_password():

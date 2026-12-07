@@ -323,9 +323,15 @@ class User(Base):
     # Stored in lower case, so "Ana" and "ana" are the same account.
     username: Mapped[str] = mapped_column(String(50), unique=True, index=True)
     display_name: Mapped[str] = mapped_column(String(50))
-    # Never the password itself: a scrypt "hash" that can check a password
-    # but can't be turned back into it.
+    # Never the PIN itself: a scrypt "hash" that can check a PIN but can't
+    # be turned back into it. (Column name kept from the old password era.)
     password_hash: Mapped[str] = mapped_column(String(255))
+    # Whether the tile asks for a secret (a PIN, or the old password below).
+    # False = an open profile that unlocks on a tap.
+    uses_pin: Mapped[bool] = mapped_column(default=True)
+    # True for accounts from before PINs: password_hash still holds their old
+    # password, which keeps working (and is asked for) until a PIN is set.
+    password_login: Mapped[bool] = mapped_column(default=False)
     is_admin: Mapped[bool] = mapped_column(default=False)
     # Kids' lock: a kid only sees titles rated at or below max_rating_level
     # (1 = little kids, 2 = PG, 3 = PG-13 / TV-14, 4 = everything). Titles

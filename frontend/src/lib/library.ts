@@ -29,7 +29,7 @@ export const isWatched = (item: MediaItem) => item.times_finished > 0 || item.co
 
 export type Season = { number: number; episodes: MediaItem[] };
 export type Show = {
-  key: string; // the show name from the files (what groups the episodes)
+  key: string; // one series, even if folder names differ only by capitals
   name: string;
   episodes: MediaItem[]; // in order
   seasons: Season[];
@@ -44,13 +44,33 @@ export type Show = {
 const byEpisode = (a: MediaItem, b: MediaItem) =>
   (a.season_number ?? 0) - (b.season_number ?? 0) || (a.episode_number ?? 0) - (b.episode_number ?? 0);
 
+// Same series even when folder names differ only by capitals ("Mad Men" and
+// "mad men"). A TMDB match wins, so seasons found separately still join.
+export function showGroupKey(item: MediaItem): string | null {
+  if (item.media_type !== "episode") return null;
+  if (item.tmdb_type === "tv" && item.tmdb_id != null) return `tmdb:${item.tmdb_id}`;
+  if (!item.show_title) return null;
+  return `name:${item.show_title.trim().replace(/\s+/g, " ").toLowerCase()}`;
+}
+
+export function findShow(shows: Show[], hint: string): Show | undefined {
+  const folded = hint.trim().toLowerCase();
+  return shows.find(
+    (show) =>
+      show.key === hint ||
+      show.name.trim().toLowerCase() === folded ||
+      show.episodes.some((episode) => (episode.show_title ?? "").trim().toLowerCase() === folded),
+  );
+}
+
 export function groupShows(items: MediaItem[]): Show[] {
   const shows = new Map<string, MediaItem[]>();
   for (const item of items) {
-    if (item.media_type !== "episode" || !item.show_title) continue;
-    const list = shows.get(item.show_title) ?? [];
+    const key = showGroupKey(item);
+    if (!key) continue;
+    const list = shows.get(key) ?? [];
     list.push(item);
-    shows.set(item.show_title, list);
+    shows.set(key, list);
   }
   return [...shows.entries()]
     .map(([key, episodes]) => {
@@ -81,8 +101,9 @@ export function groupShows(items: MediaItem[]): Show[] {
 
 // The episode after this one in its show (next in the season, or the first of the next season).
 export function nextEpisode(item: MediaItem, items: MediaItem[]): MediaItem | null {
-  if (item.media_type !== "episode" || !item.show_title) return null;
-  const episodes = items.filter((i) => i.show_title === item.show_title).sort(byEpisode);
+  const key = showGroupKey(item);
+  if (!key) return null;
+  const episodes = items.filter((i) => showGroupKey(i) === key).sort(byEpisode);
   const index = episodes.findIndex((e) => e.id === item.id);
   return index >= 0 ? (episodes[index + 1] ?? null) : null;
 }
@@ -94,7 +115,8 @@ export function continueWatching(items: MediaItem[]): MediaItem[] {
   for (const item of items) {
     const when = item.progress_updated_at ?? "";
     if (isStarted(item)) {
-      const key = item.show_title ? `show:${item.show_title}` : `movie:${item.id}`;
+      const grouped = showGroupKey(item);
+      const key = grouped ? `show:${grouped}` : `movie:${item.id}`;
       const current = picks.get(key);
       if (!current || when > current.when) picks.set(key, { item, when });
     }
@@ -113,8 +135,128 @@ export function continueWatching(items: MediaItem[]): MediaItem[] {
   return [...picks.values()].sort((a, b) => b.when.localeCompare(a.when)).map((p) => p.item);
 }
 
-export function recentlyAdded(items: MediaItem[], limit = 20): MediaItem[] {
-  return [...items].sort((a, b) => (b.added_at ?? "").localeCompare(a.added_at ?? "")).slice(0, limit);
+export type RecentEntry = {
+  key: string;
+  title: string;
+  subtitle?: string;
+  posterPath: string | null;
+  added: string;
+  // "show" opens the series on that season. "item" opens one movie or episode.
+  open: "show" | "item";
+  item: MediaItem;
+  showKey: string | null;
+  season: number | null;
+};
+
+const addedAt = (item: MediaItem) => item.added_at ?? "";
+
+function newest(list: MediaItem[]): MediaItem {
+  return list.reduce((a, b) => (addedAt(a) >= addedAt(b) ? a : b));
+}
+
+function withPoster(list: MediaItem[]): MediaItem {
+  return list.find((item) => item.poster_path) ?? newest(list);
+}
+
+// Full title only. "Spider-Man: No Way Home" and "Spider-Man: Brand New Day"
+// stay separate. Two files of one movie share a TMDB id, or the same title.
+function movieGroupKey(item: MediaItem): string {
+  if (item.tmdb_id != null) return `tmdb:${item.tmdb_id}`;
+  return `title:${(item.metadata_title ?? item.title).trim().replace(/\s+/g, " ").toLowerCase()}`;
+}
+
+function seasonCode(season: number | null): string | undefined {
+  if (season == null) return undefined;
+  return `S${String(season).padStart(2, "0")}`;
+}
+
+// "Recently Added": one card per movie. Several episodes of one show become
+// one card per season (S01, S02). A single new episode stays on its own.
+export function recentlyAdded(items: MediaItem[], limit = 20): RecentEntry[] {
+  const entries: RecentEntry[] = [];
+
+  const movies = new Map<string, MediaItem[]>();
+  for (const item of items) {
+    if (item.media_type !== "movie") continue;
+    const key = movieGroupKey(item);
+    movies.set(key, [...(movies.get(key) ?? []), item]);
+  }
+  for (const [key, list] of movies) {
+    const item = withPoster(list);
+    entries.push({
+      key: `movie:${key}`,
+      title: item.metadata_title ?? item.title,
+      subtitle: item.year?.toString(),
+      posterPath: item.poster_path,
+      added: addedAt(newest(list)),
+      open: "item",
+      item,
+      showKey: null,
+      season: null,
+    });
+  }
+
+  const shows = new Map<string, MediaItem[]>();
+  for (const item of items) {
+    const key = showGroupKey(item);
+    if (!key) continue;
+    shows.set(key, [...(shows.get(key) ?? []), item]);
+  }
+  for (const [showKey, episodes] of shows) {
+    if (episodes.length < 2) {
+      const item = episodes[0];
+      entries.push({
+        key: `ep:${item.id}`,
+        title: showName(item),
+        subtitle: displayTitle(item),
+        posterPath: item.poster_path,
+        added: addedAt(item),
+        open: "item",
+        item,
+        showKey: null,
+        season: null,
+      });
+      continue;
+    }
+    const seasons = new Map<string, MediaItem[]>();
+    for (const episode of episodes) {
+      const seasonKey = episode.season_number == null ? "none" : String(episode.season_number);
+      seasons.set(seasonKey, [...(seasons.get(seasonKey) ?? []), episode]);
+    }
+    for (const [seasonKey, list] of seasons) {
+      const item = withPoster(list);
+      const season = seasonKey === "none" ? null : Number(seasonKey);
+      entries.push({
+        key: `show:${showKey}:s${seasonKey}`,
+        title: showName(item),
+        subtitle: seasonCode(season),
+        posterPath: item.poster_path,
+        added: addedAt(newest(list)),
+        open: "show",
+        item,
+        showKey,
+        season,
+      });
+    }
+  }
+
+  for (const item of items) {
+    if (item.media_type === "episode" && !item.show_title) {
+      entries.push({
+        key: `ep:${item.id}`,
+        title: displayTitle(item),
+        subtitle: item.year?.toString(),
+        posterPath: item.poster_path,
+        added: addedAt(item),
+        open: "item",
+        item,
+        showKey: null,
+        season: null,
+      });
+    }
+  }
+
+  return entries.sort((a, b) => b.added.localeCompare(a.added) || a.title.localeCompare(b.title)).slice(0, limit);
 }
 
 export type SortKey = "title" | "year" | "added" | "rating";
@@ -147,13 +289,14 @@ export function allGenres(items: MediaItem[]): string[] {
 export function similarTo(item: MediaItem, items: MediaItem[], limit = 12): MediaItem[] {
   const genres = new Set(item.genres ?? []);
   const cast = new Set(item.cast_names ?? []);
-  const seenShows = new Set<string>([item.show_title ?? ""]);
+  const seenShows = new Set<string>([showGroupKey(item) ?? ""]);
   const scored: { item: MediaItem; score: number }[] = [];
   for (const other of items) {
     if (other.id === item.id) continue;
-    if (other.show_title) {
-      if (seenShows.has(other.show_title)) continue;
-      seenShows.add(other.show_title);
+    const otherShow = showGroupKey(other);
+    if (otherShow) {
+      if (seenShows.has(otherShow)) continue;
+      seenShows.add(otherShow);
     }
     const sharedGenres = (other.genres ?? []).filter((g) => genres.has(g)).length;
     const sharedCast = (other.cast_names ?? []).filter((c) => cast.has(c)).length;
@@ -239,6 +382,11 @@ export function becauseYouWatched(items: MediaItem[]): { source: MediaItem; pick
   return null;
 }
 
+// The caption track the file itself marks as the one to show.
+export function preferredSubtitle(tracks: { id: string; supported: boolean; default?: boolean }[] | null | undefined): string {
+  return (tracks ?? []).find((track) => track.supported && track.default)?.id ?? "off";
+}
+
 // "eng" -> "English"; unknown codes are shown as they are.
 export function languageName(code: string | null): string {
   if (!code || code === "und") return "Unknown language";
@@ -249,7 +397,20 @@ export function languageName(code: string | null): string {
   }
 }
 
-// The chapter to skip when "Skip intro" is pressed: one named like an intro or opening.
+const INTRO_NAME = /\b(intro|opening|op|title sequence|recap|cold open|theme)\b/i;
+const INTRO_MIN_SECONDS = 12;
+const INTRO_MAX_SECONDS = 180;
+
+// The chapter to skip when "Skip intro" is pressed: a chapter named like an
+// intro/opening, or (when titles are only timestamps) a short first chapter
+// at the start of the file — common on Blu-ray rips.
 export function introChapter(chapters: Chapter[]) {
-  return chapters.find((c) => /\b(intro|opening|op|title sequence|recap)\b/i.test(c.title) && c.end) ?? null;
+  const named = chapters.find((c) => INTRO_NAME.test(c.title) && c.end != null && c.end > c.start);
+  if (named) return named;
+
+  const first = chapters[0];
+  if (!first || first.end == null || first.start > 2) return null;
+  const length = first.end - first.start;
+  if (length < INTRO_MIN_SECONDS || length > INTRO_MAX_SECONDS) return null;
+  return first;
 }

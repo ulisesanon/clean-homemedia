@@ -26,8 +26,11 @@
 // in src/lib/library.ts.
 
 import { Clapperboard, Film, Inbox, Library, MonitorPlay, Tv, UserCog, Users } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AdminHome } from "@/components/AdminHome";
+import { AdminSearch } from "@/components/AdminSearch";
 import { AuthScreen } from "@/components/AuthScreen";
+import { SplashScreen } from "@/components/SplashScreen";
 import { DetailPanel } from "@/components/DetailPanel";
 import { type GridEntry, LibraryGrid } from "@/components/LibraryGrid";
 import { LivePlayer } from "@/components/LivePlayer";
@@ -61,6 +64,7 @@ import {
   type Progress,
   setHidden,
   setWatched,
+  signOut,
   SIGNED_OUT_EVENT,
   type User,
 } from "@/lib/api";
@@ -68,6 +72,7 @@ import {
   becauseYouWatched,
   continueWatching,
   displayTitle,
+  findShow,
   groupShows,
   isWatched,
   nextEpisode,
@@ -75,6 +80,7 @@ import {
   showName,
 } from "@/lib/library";
 import { orbitFrames } from "@/lib/loader-frames";
+import { nextLiveChannel } from "@/lib/live-regions";
 import { type SamplePoster, sampleContinue, sampleMovies, sampleShows } from "@/lib/samples";
 import { plainError } from "@/lib/utils";
 
@@ -87,38 +93,115 @@ const LIVE_TV_POLL_MS = 30_000;
 // Titles and other catalog text are shown as they are.
 const errorText = (err: unknown) => plainError(err) || "Something went wrong.";
 
+const SPLASH_MS = 5200;
+
 export default function Page() {
-  const [auth, setAuth] = useState<{ user: User | null; needsSetup: boolean } | null>(null);
+  const [auth, setAuth] = useState<{ user: User | null; needsSetup: boolean; adminSearchUnlocked: boolean } | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [splashDone, setSplashDone] = useState(false);
 
   useEffect(() => {
+    const started = Date.now();
+    let splashTimer: number | undefined;
+    let cancelled = false;
+    const finishSplash = (immediate = false) => {
+      if (cancelled) return;
+      if (splashTimer !== undefined) window.clearTimeout(splashTimer);
+      const wait = immediate ? 0 : Math.max(0, SPLASH_MS - (Date.now() - started));
+      splashTimer = window.setTimeout(() => {
+        if (!cancelled) setSplashDone(true);
+      }, wait);
+    };
     getAuthStatus()
       .then((status) => {
-        setAuth({ user: status.user, needsSetup: status.needs_setup });
+        setAuth({
+          user: status.user,
+          needsSetup: status.needs_setup,
+          adminSearchUnlocked: status.admin_search_unlocked,
+        });
         setAuthError(null);
+        finishSplash(false);
       })
-      .catch((err: unknown) => setAuthError(errorText(err)));
+      .catch((err: unknown) => {
+        setAuthError(errorText(err));
+        finishSplash(true); // don't make phones sit on the splash after a known failure
+      });
     // The backend said "sign in first" (e.g. signed out elsewhere): back to the sign-in screen.
-    const onSignedOut = () => setAuth((a) => (a ? { ...a, user: null } : a));
+    const onSignedOut = () => setAuth((a) => (a ? { ...a, user: null, adminSearchUnlocked: false } : a));
     window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
-    return () => window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut);
+      if (splashTimer !== undefined) window.clearTimeout(splashTimer);
+    };
   }, []);
 
-  if (authError) {
+  // Kids get a brighter, playful sky so the room looks different from adult profiles.
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.profile = auth?.user?.is_kid ? "kid" : "adult";
+    return () => {
+      delete root.dataset.profile;
+    };
+  }, [auth?.user?.is_kid]);
+
+  if (!splashDone) {
+    return <SplashScreen status={authError ? "Can't reach the server…" : "Opening Fluker…"} />;
+  }
+  // Auth never arrived (network / CORS / backend down): show the error, don't
+  // sit on the splash forever — that looked like "not loading" on phones.
+  if (authError || !auth) {
     return (
-      <main className="flex min-h-screen items-center justify-center p-6 text-center text-rose-300">
-        Can&apos;t reach the backend: {authError}. Is it running? (docker compose ps)
+      <main className="room flex min-h-screen items-center justify-center p-6 text-center text-rose-300">
+        Can&apos;t reach the backend{authError ? `: ${authError}` : ""}. On a phone open this Mac&apos;s
+        Wi‑Fi address on port 3000 (same Wi‑Fi, not a guest network), and keep this Mac awake.
       </main>
     );
   }
-  if (!auth) return <main className="min-h-screen" aria-busy="true" />;
   if (!auth.user) {
-    return <AuthScreen needsSetup={auth.needsSetup} onSignedIn={(user) => setAuth({ user, needsSetup: false })} />;
+    return (
+      <AuthScreen
+        needsSetup={auth.needsSetup}
+        onSignedIn={(user) => setAuth({ user, needsSetup: false, adminSearchUnlocked: false })}
+      />
+    );
   }
-  return <App key={auth.user.id} user={auth.user} onSignedOut={() => setAuth({ user: null, needsSetup: false })} />;
+  // Administrator gets a dashboard (analytics / people / requests), not the
+  // living-room library. Everyday watching stays on family profiles.
+  if (auth.user.is_admin) {
+    return (
+      <AdminHome
+        key={auth.user.id}
+        user={auth.user}
+        onSignedOut={() => setAuth({ user: null, needsSetup: false, adminSearchUnlocked: false })}
+        onLostAdmin={() =>
+          setAuth((a) => (a?.user ? { ...a, user: { ...a.user, is_admin: false } } : a))
+        }
+      />
+    );
+  }
+  return (
+    <App
+      key={auth.user.id}
+      user={auth.user}
+      adminSearchUnlocked={auth.adminSearchUnlocked}
+      onAdminSearchUnlockedChange={(unlocked) => setAuth((a) => (a ? { ...a, adminSearchUnlocked: unlocked } : a))}
+      onSignedOut={() => setAuth({ user: null, needsSetup: false, adminSearchUnlocked: false })}
+    />
+  );
 }
 
-function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
+function App({
+  user,
+  onSignedOut,
+  adminSearchUnlocked,
+  onAdminSearchUnlockedChange,
+}: {
+  user: User;
+  onSignedOut: () => void;
+  adminSearchUnlocked: boolean;
+  onAdminSearchUnlockedChange: (unlocked: boolean) => void;
+}) {
   const [view, setView] = useState<View>("home");
   const [health, setHealth] = useState<Health | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
@@ -128,6 +211,7 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
   const [libraryStatus, setLibraryStatus] = useState<LibraryStatus | null>(null);
   const [detailId, setDetailId] = useState<number | null>(null);
   const [showKey, setShowKey] = useState<string | null>(null);
+  const [showSeason, setShowSeason] = useState<number | null>(null);
   const [playingId, setPlayingId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [sample, setSample] = useState<SamplePoster | null>(null);
@@ -143,6 +227,9 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
   const [liveReload, setLiveReload] = useState(0);
   const [watchingId, setWatchingId] = useState<number | null>(null);
   const watching = live?.channels.find((channel) => channel.id === watchingId) ?? null;
+  // Channels that failed while auto-skipping this run (cleared on a manual pick).
+  const liveFailedRef = useRef<Set<number>>(new Set());
+  const nextWatching = watching && live ? nextLiveChannel(live.channels, watching.id) : null;
 
   const items = useMemo(() => media ?? [], [media]);
   const playing = items.find((i) => i.id === playingId) ?? null;
@@ -221,21 +308,18 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  function play(item: MediaItem) {
+  const play = useCallback((item: MediaItem) => {
     setWatchingId(null);
     setSample(null);
     setPlayingId(item.id);
     setPlayView(view);
     window.scrollTo({ top: 0, behavior: "smooth" });
-  }
+  }, [view]);
 
-  // Stable (useCallback with no inputs), so the poster grids prepared below
-  // don't change just because the page drew again (see LibraryGrid).
   const open = useCallback((item: MediaItem) => {
-    setSample(null);
     setDetailId(item.id);
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  }, []);
+    play(item);
+  }, [play]);
 
   const handleProgressSaved = useCallback((p: Progress) => {
     setMedia(
@@ -284,17 +368,33 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
       const item = items.find((i) => i.id === hit.media_id);
       if (item) open(item);
     } else {
-      setShowKey(hit.show_title);
+      const match = findShow(shows, hit.show_title);
+      setShowSeason(null);
+      setShowKey(match?.key ?? hit.show_title);
       go("shows");
     }
   }
 
-  function watch(channel: LiveChannel) {
+  function watch(channel: LiveChannel, opts?: { keepFailed?: boolean }) {
+    if (!opts?.keepFailed) liveFailedRef.current.clear();
     setPlayingId(null);
     setWatchingId(channel.id);
     setWatchView(view);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    // LivePlayer scrolls itself fully into view once it mounts / retunes.
   }
+
+  const skipLiveChannel = useCallback(
+    (reason: "manual" | "error") => {
+      if (!watching || !live) return;
+      if (reason === "error") liveFailedRef.current.add(watching.id);
+      const avoid = reason === "error" ? liveFailedRef.current : undefined;
+      const next = nextLiveChannel(live.channels, watching.id, avoid);
+      if (next) watch(next, { keepFailed: reason === "error" });
+    },
+    // watch closes over `view`; listing watching/live/view keeps skip correct.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- watch is a plain function on each render
+    [watching, live, view],
+  );
 
   const nav: (NavItem & { view: View })[] = [
     { name: "Library", panelId: "library", icon: Library, view: "home" },
@@ -358,7 +458,10 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
         progress: 0,
         watched: s.episodes.every(isWatched),
         hidden: s.episodes.every((e) => e.hidden),
-        onOpen: () => setShowKey(s.key),
+        onOpen: () => {
+          setShowSeason(null);
+          setShowKey(s.key);
+        },
       })),
     [visible],
   );
@@ -397,27 +500,42 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
         trailing={<TaskbarSearch onOpenLibraryHit={openHit} />}
       />
 
-      <main className={`mx-auto max-w-7xl space-y-10 px-4 pt-24 sm:px-8 ${playerDocked ? "pb-72" : "pb-16"}`}>
+      <main className={`room mx-auto max-w-7xl space-y-10 px-4 pt-24 sm:px-8 ${playerDocked ? "pb-72" : "pb-16"}`}>
         <header className="flex flex-wrap items-center justify-between gap-4">
-          <h1 className="text-3xl font-bold tracking-tight text-white">Media Server</h1>
+          <h1 className="font-[family-name:var(--font-display)] text-3xl font-bold tracking-tight text-white">Fluker</h1>
           {/* For screen readers and checks; the page itself shows no status panels. */}
           <p data-testid="backend-status" className="sr-only">
             {health ? `Backend reachable (${health.status})` : healthError ? `Backend unreachable: ${healthError}` : "Checking the server…"}
           </p>
-          <ProfileMenu user={user} onSignedOut={onSignedOut} />
+          <ProfileMenu
+            user={user}
+            onSignedOut={onSignedOut}
+            adminSearchUnlocked={adminSearchUnlocked}
+            onAdminSearchLocked={() => onAdminSearchUnlockedChange(false)}
+          />
         </header>
 
         {libraryStatus?.scanning && (
-          <p className="flex items-center gap-3 text-sm text-white/60" aria-live="polite" data-testid="library-checking">
+          <div className="flex items-center gap-3 text-sm text-white/60" aria-live="polite" data-testid="library-checking">
             <DotLoader frames={orbitFrames} duration={70} /> Checking for new videos…
-          </p>
+          </div>
         )}
         {mediaError && <p className="text-rose-300">{mediaError}</p>}
+
+        {user.is_kid && (
+          <AdminSearch
+            unlocked={adminSearchUnlocked}
+            onUnlockedChange={onAdminSearchUnlockedChange}
+            onOpenLibraryHit={openHit}
+          />
+        )}
 
         {sample && <SamplePreview sample={sample} onClose={() => setSample(null)} />}
         {watching && (
           <LivePlayer
             channel={watching}
+            nextChannel={nextWatching}
+            onSkipChannel={skipLiveChannel}
             docked={view !== watchView}
             onExpand={() => go(watchView)}
             onClose={() => setWatchingId(null)}
@@ -432,7 +550,9 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
             nextItem={nextEpisode(playing, items)}
             onPlayNext={() => {
               const next = nextEpisode(playing, items);
-              if (next) setPlayingId(next.id);
+              if (!next) return;
+              setDetailId((current) => (current === playing.id ? next.id : current));
+              play(next);
             }}
             onClose={() => setPlayingId(null)}
           />
@@ -473,7 +593,24 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
           )}
           {recent.length > 0 && (
             <MediaRow title="Recently Added" testId="recently-added">
-              {recent.map(card)}
+              {recent.map((entry) => (
+                <RowItem key={entry.key}>
+                  <PosterCard
+                    title={entry.title}
+                    subtitle={entry.subtitle}
+                    posterPath={entry.posterPath}
+                    onClick={() => {
+                      if (entry.open === "show" && entry.showKey) {
+                        setShowSeason(entry.season);
+                        setShowKey(entry.showKey);
+                        go("shows");
+                      } else {
+                        open(entry.item);
+                      }
+                    }}
+                  />
+                </RowItem>
+              ))}
             </MediaRow>
           )}
           {because && (
@@ -508,7 +645,17 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
 
         <TabPanel id="shows" active={view === "shows"}>
           {selectedShow ? (
-            <ShowDetail show={selectedShow} onOpenEpisode={open} onPlay={play} onClose={() => setShowKey(null)} />
+            <ShowDetail
+              key={`${selectedShow.key}:${showSeason ?? "first"}`}
+              show={selectedShow}
+              initialSeason={showSeason}
+              onOpenEpisode={open}
+              onPlay={play}
+              onClose={() => {
+                setShowKey(null);
+                setShowSeason(null);
+              }}
+            />
           ) : (
             <LibraryGrid
               title="Shows"
@@ -548,7 +695,13 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
         )}
         {user.is_admin && (
           <TabPanel id="people" active={view === "people"}>
-            <PeopleView me={user} />
+            <PeopleView
+              me={user}
+              onLostAdmin={async () => {
+                await signOut().catch(() => undefined);
+                onSignedOut();
+              }}
+            />
           </TabPanel>
         )}
 
@@ -565,7 +718,7 @@ function App({ user, onSignedOut }: { user: User; onSignedOut: () => void }) {
 
 function TabPanel({ id, active, children }: { id: string; active: boolean; children: ReactNode }) {
   return (
-    <div id={id} role="tabpanel" aria-labelledby={tabId(id)} hidden={!active} tabIndex={0} className="space-y-10">
+    <div id={id} role="tabpanel" aria-labelledby={tabId(id)} hidden={!active} className="space-y-10">
       {active && children}
     </div>
   );

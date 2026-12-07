@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from app import media_requests, metadata
-from tests.conftest import FRONTEND_ORIGIN, add_video
+from tests.conftest import FRONTEND_ORIGIN, add_video, sign_in
 
 pytestmark = pytest.mark.usefixtures("empty_db")
 
@@ -230,13 +230,13 @@ def test_a_title_already_in_the_library_isnt_requested(admin, servers):
 
 
 def test_kids_cant_request_or_search_online(admin, servers):
-    admin.post(
+    kid = admin.post(
         "/api/users",
-        json={"username": "kid", "password": "kid password 1", "is_kid": True, "max_rating_level": 4},
+        json={"username": "kid", "display_name": "kid", "is_kid": True, "max_rating_level": 4},
         headers=HEADERS,
-    )
+    ).json()
     admin.post("/api/auth/logout", headers=HEADERS)
-    admin.post("/api/auth/login", json={"username": "kid", "password": "kid password 1"}, headers=HEADERS)
+    assert sign_in(admin, kid["id"]).status_code == 200
     assert _request(admin, 603, "movie").status_code == 403
     assert admin.get("/api/requests").status_code == 403
     answer = admin.get("/api/search", params={"q": "matrix"}).json()

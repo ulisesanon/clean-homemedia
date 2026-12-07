@@ -11,7 +11,7 @@ import { SafeImage } from "@/components/SafeImage";
 import { type MediaItem, tmdbImage } from "@/lib/api";
 import { displayTitle, isStarted, isWatched, showName, similarTo } from "@/lib/library";
 import { usePanelFocus } from "@/lib/usePanelFocus";
-import { formatDuration } from "@/lib/utils";
+import { cn, formatDuration } from "@/lib/utils";
 
 type Props = {
   item: MediaItem;
@@ -29,7 +29,7 @@ export function DetailPanel({ item, library, busy, onPlay, onWatched, onHidden, 
   const panel = usePanelFocus<HTMLElement>({ focusKey: item.id, onClose });
   const backdrop = tmdbImage(item.backdrop_path, "w1280");
   const similar = similarTo(item, library);
-  const button = "flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold disabled:opacity-50";
+  const button = "flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold ring-1 ring-white/10 disabled:opacity-50";
   const facts = [
     item.year,
     item.certification,
@@ -45,10 +45,10 @@ export function DetailPanel({ item, library, busy, onPlay, onWatched, onHidden, 
       aria-label={`Details: ${displayTitle(item)}`}
       className="overflow-hidden rounded-3xl bg-surface ring-1 ring-white/10 outline-none"
     >
-      <div className="relative">
+      <div className={cn("relative", backdrop && "stage")}>
         {backdrop && <div className="h-56 w-full bg-black/40 sm:h-72" />}
         <SafeImage src={backdrop} className="absolute inset-0 h-56 w-full object-cover opacity-50 sm:h-72" />
-        <button type="button" onClick={onClose} aria-label="Close details" className="absolute top-4 right-4 rounded-full bg-black/60 p-2 text-white hover:bg-black/80">
+        <button type="button" onClick={onClose} aria-label="Close details" className={cn("absolute top-4 right-4 rounded-full bg-black/60 p-2 text-white hover:bg-black/80", !backdrop && "stage")}>
           <X size={18} />
         </button>
         <div className={backdrop ? "absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent p-6" : "p-6"}>

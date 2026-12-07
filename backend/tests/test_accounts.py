@@ -1,7 +1,6 @@
 """Managing people (routes_account.py, auth.py): who may do what with accounts.
 
-Changing your own password and the wrong-password lockout are left out on
-purpose: they're being reworked separately.
+Changing your own PIN and the wrong-PIN limit are in test_account_security.py.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -12,15 +11,18 @@ from sqlalchemy import select, update
 from app import auth
 from app.db import SessionLocal
 from app.models import User, UserSession
-from tests.conftest import FRONTEND_ORIGIN
+from tests.conftest import ADMIN_PIN, FRONTEND_ORIGIN, add_video, sign_in
 
 pytestmark = pytest.mark.usefixtures("empty_db")
 
 HEADERS = {"Origin": FRONTEND_ORIGIN}
 
 
+USER_PIN = "1111"  # adults' PIN in these tests (kids' profiles have none)
+
+
 def _add_user(client, username: str, **fields) -> dict:
-    body = {"username": username, "password": f"{username} password 1", **fields}
+    body = {"username": username, "display_name": username, "pin": USER_PIN, **fields}
     answer = client.post("/api/users", json=body, headers=HEADERS)
     assert answer.status_code == 201, answer.text
     return answer.json()
@@ -28,9 +30,9 @@ def _add_user(client, username: str, **fields) -> dict:
 
 def _sign_in_as(client, username: str) -> None:
     client.post("/api/auth/logout", headers=HEADERS)
-    answer = client.post(
-        "/api/auth/login", json={"username": username, "password": f"{username} password 1"}, headers=HEADERS
-    )
+    with SessionLocal() as db:
+        profile_id = db.scalar(select(User.id).where(User.username == username))
+    answer = sign_in(client, profile_id, USER_PIN)
     assert answer.status_code == 200, answer.text
 
 
@@ -44,10 +46,16 @@ def test_a_kid_can_never_be_an_administrator(admin):
     assert kid["is_kid"] is True
     assert kid["max_rating_level"] == 2
 
-    grown_up = _add_user(admin, "parent", is_admin=True)
+    # There is only ever one administrator: asking for a second is refused.
+    assert (
+        admin.post("/api/users", json={"display_name": "parent", "is_admin": True}, headers=HEADERS).status_code == 409
+    )
+    grown_up = _add_user(admin, "parent")
+    assert admin.post(f"/api/users/{kid['id']}/make-admin", headers=HEADERS).status_code == 409
     changed = admin.patch(f"/api/users/{grown_up['id']}", json={"is_kid": True}, headers=HEADERS).json()
     assert changed["is_kid"] is True
-    assert changed["is_admin"] is False  # becoming a kid removes administrator rights
+    assert changed["is_admin"] is False
+    assert changed["uses_pin"] is False  # turning into a kid drops the adult PIN
 
 
 def test_adults_always_see_every_rating(admin):
@@ -80,7 +88,7 @@ def test_you_cant_delete_yourself_but_can_delete_others(admin):
 
 def test_usernames_are_unique_ignoring_case(admin):
     _add_user(admin, "sam")
-    answer = admin.post("/api/users", json={"username": "SAM", "password": "another password"}, headers=HEADERS)
+    answer = admin.post("/api/users", json={"username": "SAM", "display_name": "Sam"}, headers=HEADERS)
     assert answer.status_code == 409
 
 
@@ -88,10 +96,7 @@ def test_only_administrators_manage_people(admin):
     other = _add_user(admin, "other")
     _sign_in_as(admin, "other")
     assert admin.get("/api/users").status_code == 403
-    assert (
-        admin.post("/api/users", json={"username": "x2", "password": "long password"}, headers=HEADERS).status_code
-        == 403
-    )
+    assert admin.post("/api/users", json={"username": "x2", "display_name": "x2"}, headers=HEADERS).status_code == 403
     assert admin.patch(f"/api/users/{other['id']}", json={"is_admin": True}, headers=HEADERS).status_code == 403
     assert admin.delete("/api/users/1", headers=HEADERS).status_code == 403
     assert admin.get("/api/auth/status").json()["user"]["is_admin"] is False
@@ -100,14 +105,14 @@ def test_only_administrators_manage_people(admin):
 def test_people_management_refuses_other_websites(admin):
     answer = admin.post(
         "/api/users",
-        json={"username": "sneaky", "password": "long password"},
+        json={"username": "sneaky", "display_name": "sneaky"},
         headers={"Origin": "https://evil.example"},
     )
     assert answer.status_code == 403
     assert [u["username"] for u in admin.get("/api/users").json()] == ["ulises"]
 
 
-def test_a_password_reset_by_an_administrator_signs_that_person_out(admin):
+def test_a_pin_reset_by_an_administrator_signs_that_person_out(admin):
     from fastapi.testclient import TestClient
 
     from app.main import app
@@ -117,7 +122,7 @@ def test_a_password_reset_by_an_administrator_signs_that_person_out(admin):
     _sign_in_as(their_browser, "other")
     assert their_browser.get("/api/auth/status").json()["user"]["username"] == "other"
 
-    answer = admin.patch(f"/api/users/{other['id']}", json={"password": "a brand new password"}, headers=HEADERS)
+    answer = admin.patch(f"/api/users/{other['id']}", json={"pin": "2222"}, headers=HEADERS)
     assert answer.status_code == 200
     assert their_browser.get("/api/auth/status").json()["user"] is None
     assert their_browser.get("/api/media?version=2").status_code == 401
@@ -147,9 +152,7 @@ def test_sign_out_and_expiry_end_a_session(admin):
         db.commit()
     assert admin.get("/api/media?version=2").status_code == 401
 
-    answer = admin.post(
-        "/api/auth/login", json={"username": "ulises", "password": "correct horse battery"}, headers=HEADERS
-    )
+    answer = sign_in(admin, 1, ADMIN_PIN)
     assert answer.status_code == 200
     assert admin.get("/api/media?version=2").status_code == 200
     admin.post("/api/auth/logout", headers=HEADERS)
@@ -162,3 +165,22 @@ def test_overlong_or_unknown_tokens_are_ignored(client):
     assert client.get("/api/media?version=2").status_code == 401
     client.cookies.set(auth.SESSION_COOKIE, "made-up-token")
     assert client.get("/api/auth/status").json()["user"] is None
+
+
+def test_admin_dashboard_counts_watches_and_finishes(admin):
+    from app.models import WatchProgress
+
+    film = add_video("Film")
+    other = _add_user(admin, "other")
+    with SessionLocal() as db:
+        now = datetime.now(UTC)
+        for user_id, completed in ((1, True), (other["id"], False)):
+            db.add(
+                WatchProgress(
+                    user_id=user_id, media_id=film, position_seconds=50.0, completed=completed, updated_at=now
+                )
+            )
+        db.commit()
+    stats = admin.get("/api/admin/analytics").json()
+    assert stats["top_titles"] == [{"media_id": film, "title": "Film", "watches": 2, "completions": 1}]
+    assert stats["requests"] == {"sent": 0, "pending": 0, "failed": 0, "available": 0}

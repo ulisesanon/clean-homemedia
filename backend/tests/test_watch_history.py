@@ -185,7 +185,7 @@ def test_the_first_account_gets_finishes_saved_before_accounts_existed(client):
         db.commit()
     answer = client.post(
         "/api/auth/setup",
-        json={"username": "ulises", "password": "correct horse battery", "setup_code": auth.SETUP_CODE},
+        json={"username": "ulises", "pin": "2468", "setup_code": auth.SETUP_CODE},
         headers={"Origin": FRONTEND_ORIGIN},
     )
     assert answer.status_code == 201, answer.text

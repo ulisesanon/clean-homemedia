@@ -13,9 +13,13 @@
 // answer in time", ...) and shows that. The backend remembers the last
 // failure, so asking doesn't connect to the channel a second time (many
 // providers allow only one connection per account).
+//
+// A "Next channel" overlay (like Next episode) lets you skip ahead. Auto-skip
+// only runs after a real playback failure — not while a channel is still
+// tuning in (slow IPTV feeds often take longer than a short timer).
 
 import type Hls from "hls.js";
-import { AlertTriangle, Info, Radio, X } from "lucide-react";
+import { AlertTriangle, Info, Radio, SkipForward, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { DOCKED_FRAME, DockedBar } from "@/components/DockedBar";
 import { apiUrl, type LiveChannel, liveStreamProblem, liveStreamUrl } from "@/lib/api";
@@ -23,6 +27,10 @@ import { cn } from "@/lib/utils";
 
 type Props = {
   channel: LiveChannel;
+  /** The next channel in the guide (for the skip overlay). */
+  nextChannel?: LiveChannel | null;
+  /** Skip to the next channel (manual button, or after an error countdown). */
+  onSkipChannel?: (reason: "manual" | "error") => void;
   onClose: () => void;
   /** Shrunk to the corner while another tab is open (the channel keeps playing). */
   docked?: boolean;
@@ -30,26 +38,84 @@ type Props = {
   onExpand?: () => void;
 };
 
-export function LivePlayer({ channel, onClose, docked = false, onExpand }: Props) {
+// Seconds before auto-skipping after a hard playback failure.
+const ERROR_SKIP_COUNTDOWN = 5;
+// Only for channels that never get a playlist/frame at all (not slow starters).
+const NO_SIGNAL_TIMEOUT_MS = 45_000;
+
+export function LivePlayer({
+  channel,
+  nextChannel = null,
+  onSkipChannel,
+  onClose,
+  docked = false,
+  onExpand,
+}: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const onSkipRef = useRef(onSkipChannel);
+  const nextRef = useRef(nextChannel);
+  const dockedRef = useRef(docked);
+  onSkipRef.current = onSkipChannel;
+  nextRef.current = nextChannel;
+  dockedRef.current = docked;
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [skipCountdown, setSkipCountdown] = useState<number | null>(null);
   const channelId = channel.id;
   const isHls = channel.is_hls;
+  const canSkip = Boolean(nextChannel && onSkipChannel);
 
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     let hls: Hls | null = null;
     let cancelled = false; // set when another channel is picked meanwhile
+    let hasPlayed = false; // real frames played — don't auto-skip a working channel
+    let usingHls = false; // native <video> errors are ignored; hls.js owns recovery
     setError(null);
+    setSkipCountdown(null);
     setStatus("Tuning in…");
     const url = liveStreamUrl(channelId);
+
+    function stopPlayer() {
+      hls?.destroy();
+      hls = null;
+      if (!video) return;
+      video.removeAttribute("src");
+      video.load();
+    }
+
+    function fail(message: string) {
+      if (cancelled) return;
+      // Once this channel has actually played, leave it alone (manual Next still works).
+      if (hasPlayed) {
+        setError(message);
+        setStatus(null);
+        return;
+      }
+      stopPlayer();
+      setError(message);
+      setStatus(null);
+      // Don't auto-skip while docked — the Stay/Skip UI is hidden then.
+      if (nextRef.current && onSkipRef.current && !dockedRef.current) setSkipCountdown(ERROR_SKIP_COUNTDOWN);
+    }
 
     // Playback failed: show the backend's reason if it has one, else `fallback`.
     async function explain(fallback: string) {
       const problem = await liveStreamProblem(channelId);
-      if (!cancelled) setError(problem ?? fallback);
+      // Re-check after the await: the channel may have started while we asked.
+      if (!cancelled && !hasPlayed) fail(problem ?? fallback);
+      else if (!cancelled && hasPlayed) {
+        // Late "never started" reply — ignore; playback won the race.
+      }
+    }
+
+    function markLive(note = "Live") {
+      if (cancelled) return;
+      hasPlayed = true;
+      setStatus(note);
+      setError(null);
+      setSkipCountdown(null);
     }
 
     async function load(video: HTMLVideoElement) {
@@ -61,9 +127,15 @@ export function LivePlayer({ channel, onClose, docked = false, onExpand }: Props
       const { default: HlsLibrary } = await import("hls.js");
       if (cancelled) return;
       if (HlsLibrary.isSupported()) {
+        usingHls = true;
         const backend = apiUrl();
         const player = new HlsLibrary({
           liveDurationInfinity: true,
+          // Live IPTV drops segments often; keep a bigger cushion so short
+          // stalls don't look like the channel died.
+          maxBufferLength: 30,
+          maxMaxBufferLength: 60,
+          liveSyncDurationCount: 3,
           // The playlist and its pieces come from this server (the backend
           // relays them, so provider addresses and logins never reach the
           // page), which needs the sign-in cookie. Anything else gets none.
@@ -72,8 +144,38 @@ export function LivePlayer({ channel, onClose, docked = false, onExpand }: Props
           },
         });
         hls = player;
+        let lastMediaRecovery = 0;
+        let networkRetries = 0;
+        let mediaRetries = 0;
+        player.on(HlsLibrary.Events.MANIFEST_PARSED, () => {
+          if (!cancelled) setStatus("Tuning in…");
+        });
+        player.on(HlsLibrary.Events.FRAG_BUFFERED, () => {
+          if (!cancelled) networkRetries = 0;
+        });
         player.on(HlsLibrary.Events.ERROR, (_event, data) => {
-          if (!data.fatal) return; // hls.js retries small problems by itself
+          if (!data.fatal || cancelled) return; // hls.js retries small problems by itself
+          // Live feeds hiccup constantly. Recover instead of tearing the
+          // player down (that was stopping channels right after they started).
+          if (data.type === HlsLibrary.ErrorTypes.NETWORK_ERROR && networkRetries < 8) {
+            networkRetries += 1;
+            setStatus("Reconnecting…");
+            window.setTimeout(() => {
+              if (!cancelled && hls === player) player.startLoad();
+            }, 400 * networkRetries);
+            return;
+          }
+          if (
+            data.type === HlsLibrary.ErrorTypes.MEDIA_ERROR &&
+            mediaRetries < 5 &&
+            Date.now() - lastMediaRecovery > 3000
+          ) {
+            mediaRetries += 1;
+            lastMediaRecovery = Date.now();
+            setStatus("Recovering…");
+            player.recoverMediaError();
+            return;
+          }
           player.destroy();
           hls = null; // already cleaned up; the cleanup below must not do it twice
           void explain(`This channel stopped playing (${data.details}). It may have gone offline; try again.`);
@@ -83,40 +185,55 @@ export function LivePlayer({ channel, onClose, docked = false, onExpand }: Props
       } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
         video.src = url; // Safari plays HLS natively
       } else {
-        setError("This browser can't play HLS channels.");
+        fail("This browser can't play HLS channels.");
       }
     }
 
     load(video).catch((err: unknown) => {
-      if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+      if (!cancelled) fail(err instanceof Error ? err.message : String(err));
     });
 
     // The browser's own player failed (continuous streams, or Safari HLS).
+    // While hls.js owns the element, ignore native errors — recovery runs there
+    // (and after destroy, usingHls stays true so we don't mis-report MPEG-TS).
     const handleError = () => {
-      if (cancelled || video.getAttribute("src") === null) return; // emptied during cleanup
+      if (cancelled || usingHls || video.getAttribute("src") === null) return;
       void explain(
         "This channel's video format can't be played in this browser (common for MPEG-TS streams). " +
           "Try a channel with an .m3u8 (HLS) address, or open it in VLC.",
       );
     };
-    const handlePlaying = () => setStatus("Live");
+    const handlePlaying = () => markLive("Live");
     // Start playing as soon as there's enough video. Browsers may block
     // starting with sound until you've clicked play; then say so instead of
     // showing "Tuning in…" for ever.
     const handleCanPlay = () => {
+      setSkipCountdown(null);
       if (!video.paused) return;
       video.play().catch(() => {
-        if (!cancelled) setStatus("Ready: press play ▶ to start (your browser didn't allow it to start by itself).");
+        if (!cancelled) {
+          // Browser needs a tap — not a dead channel; don't auto-skip.
+          hasPlayed = true;
+          setSkipCountdown(null);
+          setStatus("Ready: press play ▶ to start (your browser didn't allow it to start by itself).");
+        }
       });
     };
     video.addEventListener("error", handleError);
     video.addEventListener("playing", handlePlaying);
     video.addEventListener("canplay", handleCanPlay);
 
+    const noSignalTimer = window.setTimeout(() => {
+      if (!cancelled && !hasPlayed) {
+        void explain("This channel never started. Trying the next one…");
+      }
+    }, NO_SIGNAL_TIMEOUT_MS);
+
     // Switching channel or closing: stop the video. The browser then closes
     // its connection, and the backend closes the one to the channel.
     return () => {
       cancelled = true;
+      window.clearTimeout(noSignalTimer);
       video.removeEventListener("error", handleError);
       video.removeEventListener("playing", handlePlaying);
       video.removeEventListener("canplay", handleCanPlay);
@@ -126,33 +243,65 @@ export function LivePlayer({ channel, onClose, docked = false, onExpand }: Props
     };
   }, [channelId, isHls]);
 
+  // Error auto-skip countdown (same idea as Next episode).
+  useEffect(() => {
+    if (skipCountdown === null) return;
+    if (skipCountdown <= 0) {
+      setSkipCountdown(null);
+      onSkipRef.current?.("error");
+      return;
+    }
+    const timer = window.setTimeout(() => setSkipCountdown((c) => (c === null ? null : c - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [skipCountdown]);
+
+  // Bring the whole player on screen when tuning a channel (clears the fixed nav).
+  useEffect(() => {
+    if (docked) return;
+    const node = document.getElementById("live-player");
+    if (!node) return;
+    const frame = window.requestAnimationFrame(() => {
+      node.scrollIntoView({ behavior: "smooth", block: "start", inline: "nearest" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [channelId, docked]);
+
   return (
-    <section id="live-player" className={docked ? DOCKED_FRAME : "space-y-4"} aria-label="Live TV player">
+    <section
+      id="live-player"
+      className={docked ? DOCKED_FRAME : "scroll-mt-28 space-y-4"}
+      aria-label="Live TV player"
+    >
       {docked ? (
         <DockedBar label="Live TV" title={channel.name} onExpand={onExpand} onClose={onClose} />
       ) : (
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="flex items-center gap-2 text-xs font-semibold tracking-widest text-rose-300 uppercase">
-            <Radio size={14} /> Live TV
-          </p>
-          <h2 className="text-3xl font-bold tracking-tight text-white">
-            {channel.channel_number != null && <span className="mr-2 text-white/60">{channel.channel_number}</span>}
-            {channel.name}
-          </h2>
-          {channel.now && <p className="text-sm text-white/60">Now: {channel.now.title}</p>}
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="flex items-center gap-2 text-xs font-semibold tracking-widest text-rose-300 uppercase">
+              <Radio size={14} /> Live TV
+            </p>
+            <h2 className="text-3xl font-bold tracking-tight text-white">
+              {channel.channel_number != null && <span className="mr-2 text-white/60">{channel.channel_number}</span>}
+              {channel.name}
+            </h2>
+            {channel.now && <p className="text-sm text-white/60">Now: {channel.now.title}</p>}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex items-center gap-2 rounded-full bg-surface px-4 py-2 text-sm text-white/80 ring-1 ring-white/10 transition hover:bg-surface-strong focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+          >
+            <X size={16} /> Stop watching
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="flex items-center gap-2 rounded-full bg-surface px-4 py-2 text-sm text-white/80 ring-1 ring-white/10 transition hover:bg-surface-strong focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-        >
-          <X size={16} /> Stop watching
-        </button>
-      </div>
       )}
 
-      <div className={cn("overflow-hidden bg-black", docked ? "rounded-xl" : "rounded-3xl shadow-2xl shadow-black/60 ring-1 ring-white/10")}>
+      <div
+        className={cn(
+          "stage relative overflow-hidden bg-black",
+          docked ? "rounded-xl" : "rounded-3xl shadow-2xl shadow-black/60 ring-1 ring-white/10",
+        )}
+      >
         <video
           ref={videoRef}
           data-testid="live-player"
@@ -160,6 +309,43 @@ export function LivePlayer({ channel, onClose, docked = false, onExpand }: Props
           playsInline
           className="aspect-video w-full bg-black"
         />
+        {!docked && canSkip && skipCountdown === null && (
+          <button
+            type="button"
+            onClick={() => onSkipChannel?.("manual")}
+            data-testid="skip-channel"
+            className="pointer-events-auto absolute right-5 bottom-24 z-20 flex max-w-[min(100%-3rem,20rem)] items-center gap-2 rounded-full bg-black/70 px-5 py-2.5 text-sm font-semibold text-white shadow-xl ring-1 ring-white/25 backdrop-blur hover:bg-black/85"
+          >
+            <SkipForward size={16} aria-hidden />
+            <span className="truncate">Next: {nextChannel!.name}</span>
+          </button>
+        )}
+        {!docked && canSkip && skipCountdown !== null && nextChannel && (
+          <div
+            data-testid="skip-channel-countdown"
+            className="pointer-events-auto absolute inset-x-5 bottom-24 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-black/80 p-4 ring-1 ring-white/20 backdrop-blur"
+          >
+            <span className="text-sm text-white/80">
+              Next: <b className="text-white">{nextChannel.name}</b> in {skipCountdown}s
+            </span>
+            <span className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setSkipCountdown(0)}
+                className="rounded-full bg-white px-4 py-1.5 text-sm font-semibold text-black"
+              >
+                Skip now
+              </button>
+              <button
+                type="button"
+                onClick={() => setSkipCountdown(null)}
+                className="rounded-full bg-white/10 px-4 py-1.5 text-sm text-white"
+              >
+                Stay
+              </button>
+            </span>
+          </div>
+        )}
       </div>
 
       {!docked && status && !error && (

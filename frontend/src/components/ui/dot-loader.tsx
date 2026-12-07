@@ -87,7 +87,7 @@ export function DotLoader({
         <div
           key={i}
           className={cn(
-            "h-1.5 w-1.5 rounded-[2px] bg-white/10 transition-colors duration-150 [&.active]:bg-white",
+            "h-1.5 w-1.5 rounded-[2px] bg-current opacity-25 transition-opacity duration-150 [&.active]:opacity-100",
             dotClassName,
           )}
         />

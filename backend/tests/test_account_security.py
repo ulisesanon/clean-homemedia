@@ -1,12 +1,12 @@
-"""Changing your own password, and the wrong-password limit (auth.py)."""
+"""Changing your own PIN, and the wrong-PIN limit (auth.py)."""
 
 import pytest
 
 from app import auth
-from tests.conftest import FRONTEND_ORIGIN
+from tests.conftest import ADMIN_PIN, FRONTEND_ORIGIN, sign_in
 
 ORIGIN = {"Origin": FRONTEND_ORIGIN}
-PASSWORD = "correct horse battery"
+NEW_PIN = "135790"
 
 
 @pytest.fixture(autouse=True)
@@ -16,90 +16,97 @@ def forget_failures():
     auth._failures.clear()
 
 
-def _login(client, password: str, username: str = "ulises"):
-    return client.post("/api/auth/login", json={"username": username, "password": password}, headers=ORIGIN)
+def _login(client, pin: str, profile_id: int = 1):
+    return sign_in(client, profile_id, pin)
 
 
-def test_own_password_change_needs_the_current_password(admin):
-    no_current = admin.post("/api/auth/password", json={"password": "a brand new pass"}, headers=ORIGIN)
-    assert no_current.status_code == 422
-    wrong = admin.post(
-        "/api/auth/password", json={"current_password": "nope", "password": "a brand new pass"}, headers=ORIGIN
-    )
-    assert wrong.status_code == 403
+def _change(client, current: str | None, new: str = NEW_PIN, **extra):
+    return client.post("/api/auth/password", json={"current_pin": current, "pin": new, **extra}, headers=ORIGIN)
+
+
+def _add(client, name: str, **fields) -> dict:
+    answer = client.post("/api/users", json={"display_name": name, "username": name, **fields}, headers=ORIGIN)
+    assert answer.status_code == 201, answer.text
+    return answer.json()
+
+
+def test_own_pin_change_needs_the_current_pin(admin):
+    assert _change(admin, None).status_code == 403
+    assert _change(admin, "0000").status_code == 403
     assert admin.get("/api/auth/status").json()["user"]["username"] == "ulises"  # still signed in
-    assert _login(admin, PASSWORD).status_code == 200  # old password still works
+    assert _login(admin, ADMIN_PIN).status_code == 200  # old PIN still works
 
-    right = admin.post(
-        "/api/auth/password", json={"current_password": PASSWORD, "password": "a brand new pass"}, headers=ORIGIN
-    )
+    right = _change(admin, ADMIN_PIN)
     assert right.status_code == 200, right.text
-    assert _login(admin, PASSWORD).status_code == 401
-    assert _login(admin, "a brand new pass").status_code == 200
+    assert _login(admin, ADMIN_PIN).status_code == 401
+    assert _login(admin, NEW_PIN).status_code == 200
 
 
-def test_a_password_change_keeps_this_browser_signed_in_and_signs_out_others(admin):
+def test_removing_your_own_pin_needs_it_too(admin):
+    ana = _add(admin, "ana", pin="1111")
+    assert sign_in(admin, ana["id"], "1111").status_code == 200
+    body = {"current_pin": "0000", "clear_pin": True}
+    assert admin.post("/api/auth/password", json=body, headers=ORIGIN).status_code == 403
+    body = {"current_pin": "1111", "clear_pin": True}
+    answer = admin.post("/api/auth/password", json=body, headers=ORIGIN)
+    assert answer.status_code == 200
+    assert answer.json()["uses_pin"] is False
+    assert sign_in(admin, ana["id"]).status_code == 200  # opens with a tap now
+
+
+def test_an_open_profile_sets_its_first_pin_without_one(admin):
+    ana = _add(admin, "ana")  # no PIN: tap to enter
+    assert ana["uses_pin"] is False
+    assert sign_in(admin, ana["id"]).status_code == 200
+    assert _change(admin, None).status_code == 200
+    assert sign_in(admin, ana["id"]).status_code == 401
+    assert sign_in(admin, ana["id"], NEW_PIN).status_code == 200
+
+
+def test_a_pin_change_keeps_this_browser_signed_in_and_signs_out_others(admin):
     from fastapi.testclient import TestClient
 
     from app.main import app
 
     other = TestClient(app, base_url="http://localhost")
-    assert _login(other, PASSWORD).status_code == 200
-    answer = admin.post(
-        "/api/auth/password", json={"current_password": PASSWORD, "password": "a brand new pass"}, headers=ORIGIN
-    )
-    assert answer.status_code == 200
+    assert _login(other, ADMIN_PIN).status_code == 200
+    assert _change(admin, ADMIN_PIN).status_code == 200
     assert admin.get("/api/auth/status").json()["user"]["username"] == "ulises"
     assert other.get("/api/auth/status").json()["user"] is None
 
 
-def test_kids_cannot_change_their_own_password(admin):
-    from fastapi.testclient import TestClient
-
-    from app.main import app
-
-    body = {"username": "kid", "password": "kid password 1", "is_kid": True, "max_rating_level": 2}
-    assert admin.post("/api/users", json=body, headers=ORIGIN).status_code == 201
-    kid = TestClient(app, base_url="http://localhost")
-    assert _login(kid, "kid password 1", "kid").status_code == 200
-    change = {"current_password": "kid password 1", "password": "kid password 2"}
-    assert kid.post("/api/auth/password", json=change, headers=ORIGIN).status_code == 403
-    assert _login(kid, "kid password 1", "kid").status_code == 200  # unchanged
+def test_kids_cannot_change_their_own_pin(admin):
+    kid = _add(admin, "kid", is_kid=True, max_rating_level=2)
+    assert sign_in(admin, kid["id"]).status_code == 200  # kids open with a tap
+    assert _change(admin, None).status_code == 403
+    body = {"current_pin": None, "clear_pin": True}
+    assert admin.post("/api/auth/password", json=body, headers=ORIGIN).status_code == 403
 
 
-def test_a_wrong_current_password_changes_nothing_else(admin):
-    answer = admin.post(
-        "/api/auth/password",
-        json={"display_name": "New name", "current_password": "nope", "password": "a brand new pass"},
-        headers=ORIGIN,
-    )
-    assert answer.status_code == 403
+def test_a_wrong_current_pin_changes_nothing_else(admin):
+    assert _change(admin, "0000", display_name="New name").status_code == 403
     assert admin.get("/api/auth/status").json()["user"]["display_name"] == "ulises"
 
 
-def test_display_name_alone_needs_no_password(admin):
+def test_display_name_alone_needs_no_pin(admin):
     answer = admin.post("/api/auth/password", json={"display_name": "Uli"}, headers=ORIGIN)
     assert answer.status_code == 200
     assert answer.json()["display_name"] == "Uli"
 
 
-def test_guessing_the_current_password_is_limited(admin):
+def test_guessing_the_current_pin_is_limited(admin):
     for _ in range(auth.MAX_FAILED_LOGINS):
-        body = {"current_password": "nope", "password": "a brand new pass"}
-        assert admin.post("/api/auth/password", json=body, headers=ORIGIN).status_code == 403
-    body = {"current_password": PASSWORD, "password": "a brand new pass"}
-    assert admin.post("/api/auth/password", json=body, headers=ORIGIN).status_code == 429
+        assert _change(admin, "0000").status_code == 403
+    assert _change(admin, ADMIN_PIN).status_code == 429
 
 
 def test_admins_cannot_skip_the_check_through_the_people_page(admin):
-    me = admin.get("/api/auth/status").json()["user"]["id"]
-    answer = admin.patch(f"/api/users/{me}", json={"password": "a brand new pass"}, headers=ORIGIN)
+    answer = admin.patch("/api/users/1", json={"pin": NEW_PIN}, headers=ORIGIN)
     assert answer.status_code == 409
-    # Resetting someone else's password still works.
-    other = admin.post("/api/users", json={"username": "ana", "password": "ana password 1"}, headers=ORIGIN).json()
-    assert (
-        admin.patch(f"/api/users/{other['id']}", json={"password": "ana password 2"}, headers=ORIGIN).status_code == 200
-    )
+    assert admin.patch("/api/users/1", json={"clear_pin": True}, headers=ORIGIN).status_code == 409
+    # Resetting someone else's PIN still works.
+    other = _add(admin, "ana", pin="1111")
+    assert admin.patch(f"/api/users/{other['id']}", json={"pin": "2222"}, headers=ORIGIN).status_code == 200
 
 
 def test_a_strangers_guesses_do_not_lock_out_a_known_device(admin):
@@ -111,37 +118,77 @@ def test_a_strangers_guesses_do_not_lock_out_a_known_device(admin):
     assert admin.cookies.get(auth.DEVICE_COOKIE)
     stranger = TestClient(app, base_url="http://localhost")  # same address, no cookies
     for _ in range(auth.MAX_FAILED_LOGINS):
-        assert _login(stranger, "guess").status_code == 401
-    # Strangers are now locked out of this account, even with the right password...
-    assert _login(stranger, PASSWORD).status_code == 429
+        assert _login(stranger, "0000").status_code == 401
+    # Strangers are now locked out of this profile, even with the right PIN...
+    assert _login(stranger, ADMIN_PIN).status_code == 429
     # ...but the owner's browser still signs in.
-    assert _login(admin, PASSWORD).status_code == 200
+    assert _login(admin, ADMIN_PIN).status_code == 200
 
 
 def test_a_known_device_has_its_own_limit(admin):
     for _ in range(auth.MAX_FAILED_LOGINS):
-        assert _login(admin, "typo").status_code == 401
-    assert _login(admin, PASSWORD).status_code == 429
+        assert _login(admin, "0000").status_code == 401
+    assert _login(admin, ADMIN_PIN).status_code == 429
 
 
 def test_a_known_device_cookie_only_counts_for_its_own_account(admin):
-    admin.post("/api/users", json={"username": "ana", "password": "ana password 1"}, headers=ORIGIN)
-    # The browser knows "ulises", not "ana": guesses at "ana" use the account-wide limit.
+    ana = _add(admin, "ana", pin="1111")
+    # The browser knows "ulises", not "ana": guesses at "ana" use the profile-wide limit.
     for _ in range(auth.MAX_FAILED_LOGINS):
-        assert _login(admin, "guess", "ana").status_code == 401
-    assert _login(admin, "ana password 1", "ana").status_code == 429
+        assert sign_in(admin, ana["id"], "0000").status_code == 401
+    assert sign_in(admin, ana["id"], "1111").status_code == 429
+
+
+def test_every_pin_check_shares_one_count_per_profile(client, admin):
+    """Signing in, Admin search unlock and resetting a PIN all check the
+    administrator's PIN: together they allow MAX_FAILED_LOGINS guesses, not
+    that many each."""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    kid = _add(admin, "kid", is_kid=True, max_rating_level=2)
+    stranger = TestClient(app, base_url="http://localhost")
+    assert sign_in(stranger, kid["id"]).status_code == 200
+    third = auth.MAX_FAILED_LOGINS // 3
+    for _ in range(third):
+        assert _login(stranger, "0000").status_code == 401
+    for _ in range(third):
+        body = {"admin_profile_id": 1, "pin": "0000"}
+        assert stranger.post("/api/auth/admin-unlock", json=body, headers=ORIGIN).status_code == 401
+    for _ in range(auth.MAX_FAILED_LOGINS - 2 * third):
+        body = {"profile_id": kid["id"], "admin_profile_id": 1, "admin_pin": "0000", "clear_pin": True}
+        assert stranger.post("/api/auth/reset-pin", json=body, headers=ORIGIN).status_code == 401
+    # The count is full: even the right PIN is refused everywhere now.
+    assert _login(stranger, ADMIN_PIN).status_code == 429
+    body = {"admin_profile_id": 1, "pin": ADMIN_PIN}
+    assert stranger.post("/api/auth/admin-unlock", json=body, headers=ORIGIN).status_code == 429
+
+
+def test_the_count_is_per_profile_not_per_address(admin):
+    """Everyone behind Docker/Tailscale shares one address: one profile's
+    wrong guesses must not lock out another profile."""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    ana = _add(admin, "ana", pin="1111")
+    stranger = TestClient(app, base_url="http://localhost")
+    for _ in range(auth.MAX_FAILED_LOGINS):
+        assert sign_in(stranger, ana["id"], "0000").status_code == 401
+    assert _login(stranger, ADMIN_PIN).status_code == 200
 
 
 def test_one_browser_remembers_several_accounts(admin):
-    admin.post("/api/users", json={"username": "ana", "password": "ana password 1"}, headers=ORIGIN)
-    assert _login(admin, "ana password 1", "ana").status_code == 200
+    ana = _add(admin, "ana", pin="1111")
+    assert sign_in(admin, ana["id"], "1111").status_code == 200
     assert len(admin.cookies.get(auth.DEVICE_COOKIE).split(".")) == 2
     # Signing in again doesn't add a second entry for the same account.
-    assert _login(admin, PASSWORD).status_code == 200
+    assert _login(admin, ADMIN_PIN).status_code == 200
     assert len(admin.cookies.get(auth.DEVICE_COOKIE).split(".")) == 2
 
 
-def test_a_password_change_forgets_other_known_devices(admin):
+def test_a_pin_change_forgets_other_known_devices(admin):
     from fastapi.testclient import TestClient
 
     from app.main import app
@@ -149,79 +196,71 @@ def test_a_password_change_forgets_other_known_devices(admin):
     # Another browser that had signed in before (it holds a copy of the old cookie).
     old_browser = TestClient(app, base_url="http://localhost")
     old_browser.cookies.set(auth.DEVICE_COOKIE, admin.cookies.get(auth.DEVICE_COOKIE), path="/api/auth")
-    admin.post(
-        "/api/auth/password", json={"current_password": PASSWORD, "password": "a brand new pass"}, headers=ORIGIN
-    )
-    # Its cookie no longer counts: the account-wide limit applies to it...
+    assert _change(admin, ADMIN_PIN).status_code == 200
+    # Its cookie no longer counts: the profile-wide limit applies to it...
     for _ in range(auth.MAX_FAILED_LOGINS):
-        assert _login(old_browser, "guess").status_code == 401
-    assert _login(old_browser, "a brand new pass").status_code == 429
-    # ...while the browser that changed the password got a fresh one.
-    assert _login(admin, "a brand new pass").status_code == 200
+        assert _login(old_browser, "0000").status_code == 401
+    assert _login(old_browser, NEW_PIN).status_code == 429
+    # ...while the browser that changed the PIN got a fresh one.
+    assert _login(admin, NEW_PIN).status_code == 200
 
 
 def test_a_known_device_sign_in_renews_its_cookie(admin):
     before = admin.cookies.get(auth.DEVICE_COOKIE)
-    answer = _login(admin, PASSWORD)
+    answer = _login(admin, ADMIN_PIN)
     assert auth.DEVICE_COOKIE in answer.headers.get("set-cookie", "")  # sent again: a new year
     assert admin.cookies.get(auth.DEVICE_COOKIE) == before  # no second entry
 
 
-def test_a_password_change_drops_this_accounts_old_token(admin):
+def test_a_pin_change_drops_this_accounts_old_token(admin):
     old = admin.cookies.get(auth.DEVICE_COOKIE)
-    admin.post(
-        "/api/auth/password", json={"current_password": PASSWORD, "password": "a brand new pass"}, headers=ORIGIN
-    )
+    _change(admin, ADMIN_PIN)
     tokens = admin.cookies.get(auth.DEVICE_COOKIE).split(".")
     assert len(tokens) == 1 and tokens[0] != old
 
 
-def test_name_and_password_are_saved_together(admin):
-    body = {"display_name": "Uli", "current_password": PASSWORD, "password": "a brand new pass"}
-    answer = admin.post("/api/auth/password", json=body, headers=ORIGIN)
+def test_name_and_pin_are_saved_together(admin):
+    answer = _change(admin, ADMIN_PIN, display_name="Uli")
     assert answer.status_code == 200
     assert answer.json()["display_name"] == "Uli"
 
 
-def test_setup_is_not_blocked_by_earlier_guesses_at_the_name(client):
+def test_setup_is_not_blocked_by_earlier_guesses(client):
     for _ in range(auth.MAX_FAILED_LOGINS):
-        assert _login(client, "guess").status_code == 401  # "ulises" doesn't exist yet
+        assert _login(client, "0000").status_code == 401  # profile 1 doesn't exist yet
     answer = client.post(
         "/api/auth/setup",
-        json={"username": "ulises", "password": PASSWORD, "setup_code": auth.SETUP_CODE},
+        json={"username": "ulises", "pin": ADMIN_PIN, "setup_code": auth.SETUP_CODE},
         headers=ORIGIN,
     )
     assert answer.status_code == 201, answer.text
     assert client.get("/api/auth/status").json()["user"]["username"] == "ulises"
 
 
-def test_a_password_change_waits_for_a_reset_in_progress_and_checks_the_new_password(admin):
-    """A reset that's saving when someone changes their own password goes first;
-    the change then checks against the reset password, so it can't undo it."""
+def test_a_pin_change_waits_for_a_reset_in_progress_and_checks_the_new_pin(admin):
+    """A reset that's saving when someone changes their own PIN goes first;
+    the change then checks against the reset PIN, so it can't undo it."""
     import threading
 
     from app.db import SessionLocal
 
     reset = SessionLocal()
-    row = auth._locked_user(reset, admin.get("/api/auth/status").json()["user"]["id"])
-    row.password_hash = auth.hash_password("reset by admin")
+    row = auth._locked_user(reset, 1)
+    row.password_hash = auth.hash_password("9999")
     answers = []
-    body = {"current_password": PASSWORD, "password": "a brand new pass"}
-    change = threading.Thread(
-        target=lambda: answers.append(admin.post("/api/auth/password", json=body, headers=ORIGIN))
-    )
+    change = threading.Thread(target=lambda: answers.append(_change(admin, ADMIN_PIN)))
     change.start()
     change.join(1.0)
     assert change.is_alive()  # waiting for the reset's lock
     reset.commit()
     reset.close()
     change.join(10)
-    assert answers[0].status_code == 403  # the old password no longer counts
-    assert _login(admin, "reset by admin").status_code == 200
+    assert answers[0].status_code == 403  # the old PIN no longer counts
+    assert _login(admin, "9999").status_code == 200
 
 
-def test_a_sign_in_that_checked_the_old_password_is_refused_after_a_change(admin, monkeypatch):
-    """A sign-in whose password check finished just before a change was saved
+def test_a_sign_in_that_checked_the_old_pin_is_refused_after_a_change(admin, monkeypatch):
+    """A sign-in whose PIN check finished just before a change was saved
     must not leave a session or known device behind."""
     from fastapi.testclient import TestClient
 
@@ -232,22 +271,22 @@ def test_a_sign_in_that_checked_the_old_password_is_refused_after_a_change(admin
 
     def verify_then_change(password, stored):
         ok = real_verify(password, stored)
-        # The owner changes the password right after this check.
+        # The owner changes the PIN right after this check.
         other = SessionLocal()
         row = auth._locked_user(other, 1)  # ulises, the first account
-        row.password_hash = auth.hash_password("changed meanwhile")
+        row.password_hash = auth.hash_password("9999")
         other.commit()
         other.close()
         return ok
 
     stranger = TestClient(app, base_url="http://localhost")
     monkeypatch.setattr(auth, "verify_password", verify_then_change)
-    assert _login(stranger, PASSWORD).status_code == 401
+    assert _login(stranger, ADMIN_PIN).status_code == 401
     monkeypatch.setattr(auth, "verify_password", real_verify)
     assert stranger.cookies.get(auth.DEVICE_COOKIE) is None
 
 
-def test_someone_made_a_kid_meanwhile_cannot_change_their_password(admin):
+def test_someone_made_a_kid_meanwhile_cannot_change_their_pin(admin):
     """The kid check uses the account as it is when the change is saved."""
     from app.db import SessionLocal
     from app.models import User
@@ -256,6 +295,4 @@ def test_someone_made_a_kid_meanwhile_cannot_change_their_password(admin):
     db.get(User, 1).is_kid = True  # ulises (id 1); the signed-in snapshot still says adult
     db.commit()
     db.close()
-    body = {"current_password": PASSWORD, "password": "a brand new pass"}
-    answer = admin.post("/api/auth/password", json=body, headers=ORIGIN)
-    assert answer.status_code == 403
+    assert _change(admin, ADMIN_PIN).status_code == 403
