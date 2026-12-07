@@ -58,7 +58,9 @@ export function groupShows(items: MediaItem[]): Show[] {
       const seasons = new Map<number, MediaItem[]>();
       for (const episode of episodes) {
         const number = episode.season_number ?? 0;
-        seasons.set(number, [...(seasons.get(number) ?? []), episode]);
+        const season = seasons.get(number);
+        if (season) season.push(episode);
+        else seasons.set(number, [episode]);
       }
       const first = episodes.find((e) => e.metadata_title) ?? episodes[0];
       return {
@@ -102,7 +104,8 @@ export function continueWatching(items: MediaItem[]): MediaItem[] {
     const finished = show.episodes.filter((e) => e.completed);
     if (!finished.length) continue;
     const last = finished.reduce((a, b) => ((a.progress_updated_at ?? "") >= (b.progress_updated_at ?? "") ? a : b));
-    const next = nextEpisode(last, items);
+    // The show's episodes are already in order: no need to search the whole library.
+    const next = show.episodes[show.episodes.indexOf(last) + 1] ?? null;
     const when = last.progress_updated_at ?? "";
     const current = picks.get(key);
     if (next && !next.completed && (!current || when > current.when)) picks.set(key, { item: next, when });
