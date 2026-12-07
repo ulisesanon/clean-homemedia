@@ -74,6 +74,8 @@ import {
   displayTitle,
   findShow,
   groupShows,
+  showAliases,
+  showByKey,
   isWatched,
   nextEpisode,
   recentlyAdded,
@@ -218,6 +220,7 @@ function App({
   // The tab each player was started from: on any other tab it shrinks to the corner.
   const [playView, setPlayView] = useState<View>("home");
   const [watchView, setWatchView] = useState<View>("live");
+  const [liveScroll, setLiveScroll] = useState(0);
   const [party, setParty] = useState<{ code: string; memberId: number } | null>(null);
 
   // Live TV (adults only).
@@ -234,8 +237,11 @@ function App({
   const items = useMemo(() => media ?? [], [media]);
   const playing = items.find((i) => i.id === playingId) ?? null;
   const detail = items.find((i) => i.id === detailId) ?? null;
-  const shows = useMemo(() => groupShows(items), [items]);
-  const selectedShow = shows.find((s) => s.key === showKey) ?? null;
+  // One alias map from the whole library, so filtered lists (hidden items
+  // left out) give the same show keys as the whole library.
+  const aliases = useMemo(() => showAliases(items), [items]);
+  const shows = useMemo(() => groupShows(items, aliases), [items, aliases]);
+  const selectedShow = showByKey(shows, showKey);
   const visible = useMemo(() => items.filter((i) => showHidden || !i.hidden), [items, showHidden]);
   const unhidden = useMemo(() => items.filter((i) => !i.hidden), [items]);
 
@@ -368,7 +374,8 @@ function App({
       const item = items.find((i) => i.id === hit.media_id);
       if (item) open(item);
     } else {
-      const match = findShow(shows, hit.show_title);
+      // By the show's key first: two shows can share a title (CodeRabbit).
+      const match = (hit.show_key ? showByKey(shows, hit.show_key) : null) ?? findShow(shows, hit.show_title);
       setShowSeason(null);
       setShowKey(match?.key ?? hit.show_title);
       go("shows");
@@ -376,11 +383,16 @@ function App({
   }
 
   function watch(channel: LiveChannel, opts?: { keepFailed?: boolean }) {
-    if (!opts?.keepFailed) liveFailedRef.current.clear();
     setPlayingId(null);
     setWatchingId(channel.id);
-    setWatchView(view);
-    // LivePlayer scrolls itself fully into view once it mounts / retunes.
+    // An automatic skip (keepFailed) keeps the player on the tab it was
+    // started from, docked if you're elsewhere (CodeRabbit). Picking a channel
+    // brings it to this tab and scrolls to it, even the one already playing.
+    if (!opts?.keepFailed) {
+      liveFailedRef.current.clear();
+      setWatchView(view);
+      setLiveScroll((n) => n + 1);
+    }
   }
 
   const skipLiveChannel = useCallback(
@@ -446,7 +458,7 @@ function App({
   );
   const showEntries: GridEntry[] = useMemo(
     () =>
-      groupShows(visible).map((s) => ({
+      groupShows(visible, aliases).map((s) => ({
         key: `s${s.key}`,
         name: s.name,
         subtitle: `${s.episodes.length} episode${s.episodes.length === 1 ? "" : "s"}`,
@@ -463,7 +475,7 @@ function App({
           setShowKey(s.key);
         },
       })),
-    [visible],
+    [visible, aliases],
   );
   // Sample posters fill a shelf only while there's nothing real for it.
   const sampleCard = (s: SamplePoster) => (
@@ -488,7 +500,7 @@ function App({
   const noMovies = media !== null && !items.some((i) => i.media_type === "movie");
   const noShows = media !== null && !items.some((i) => i.media_type === "episode");
   const resume = useMemo(() => continueWatching(unhidden), [unhidden]);
-  const recent = useMemo(() => recentlyAdded(unhidden), [unhidden]);
+  const recent = useMemo(() => recentlyAdded(unhidden, 20, aliases), [unhidden, aliases]);
   const because = useMemo(() => becauseYouWatched(unhidden), [unhidden]);
 
   return (
@@ -537,6 +549,7 @@ function App({
             nextChannel={nextWatching}
             onSkipChannel={skipLiveChannel}
             docked={view !== watchView}
+            scrollRequest={liveScroll}
             onExpand={() => go(watchView)}
             onClose={() => setWatchingId(null)}
           />
@@ -552,7 +565,10 @@ function App({
               const next = nextEpisode(playing, items);
               if (!next) return;
               setDetailId((current) => (current === playing.id ? next.id : current));
-              play(next);
+              // Only the episode changes: the player stays on its tab (docked
+              // if you're elsewhere) instead of jumping to this one (CodeRabbit).
+              setSample(null);
+              setPlayingId(next.id);
             }}
             onClose={() => setPlayingId(null)}
           />

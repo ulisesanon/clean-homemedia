@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nextLiveChannel } from "@/lib/live-regions";
+import { nextLiveChannel, regionForChannel } from "@/lib/live-regions";
 import type { LiveChannel } from "@/lib/api";
 
 function ch(id: number, name = `Ch ${id}`): LiveChannel {
@@ -31,5 +31,17 @@ describe("nextLiveChannel", () => {
 
   it("returns null for a single channel", () => {
     expect(nextLiveChannel([ch(9)], 9)).toBeNull();
+  });
+});
+
+describe("region matching (PR #32 review)", () => {
+  const channel = (name: string, group_title: string | null = null) => ({ id: 1, name, group_title }) as LiveChannel;
+  it("lets the group decide before the name", () => {
+    expect(regionForChannel(channel("USA Network", "Mexico"))).toBe("latin_america");
+  });
+  it("matches short codes only as whole words", () => {
+    expect(regionForChannel(channel("Japan Fukushima TV"))).toBe("asia");
+    expect(regionForChannel(channel("BBC One UK"))).toBe("europe");
+    expect(regionForChannel(channel("NHK 日本"))).toBe("asia");
   });
 });

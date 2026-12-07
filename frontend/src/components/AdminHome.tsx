@@ -3,6 +3,7 @@
 // Administrator home: analytics first, then People / Requests / a small
 // library test. Regular living-room browsing stays on family profiles.
 
+import { LivePlaylistPanel } from "@/components/LivePlaylistPanel";
 import { PeopleView } from "@/components/PeopleView";
 import { Player } from "@/components/Player";
 import { ProfileMenu } from "@/components/ProfileMenu";
@@ -12,25 +13,28 @@ import {
   getAdminAnalytics,
   getHealth,
   getLibraryStatus,
+  getLiveChannels,
   getMedia,
   type AdminAnalytics,
   type Health,
   type LibraryStatus,
+  type LiveChannelList,
   type MediaItem,
   type User,
 } from "@/lib/api";
 import { displayTitle } from "@/lib/library";
 import { orbitFrames } from "@/lib/loader-frames";
 import { plainError } from "@/lib/utils";
-import { BarChart3, Clapperboard, Inbox, RefreshCw, UserCog } from "lucide-react";
+import { BarChart3, Clapperboard, Inbox, RefreshCw, Tv, UserCog } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
-type Tab = "analytics" | "people" | "requests" | "test";
+type Tab = "analytics" | "people" | "requests" | "live" | "test";
 
 const TABS: { id: Tab; label: string; Icon: typeof BarChart3 }[] = [
   { id: "analytics", label: "Analytics", Icon: BarChart3 },
   { id: "people", label: "People", Icon: UserCog },
   { id: "requests", label: "Requests", Icon: Inbox },
+  { id: "live", label: "Live TV", Icon: Tv },
   { id: "test", label: "Test library", Icon: Clapperboard },
 ];
 
@@ -57,6 +61,46 @@ function Stat({ label, value, hint }: { label: string; value: string | number; h
       <p className="mt-1 text-2xl font-semibold tabular-nums text-white">{value}</p>
       {hint ? <p className="mt-1 text-xs text-white/40">{hint}</p> : null}
     </div>
+  );
+}
+
+// The channel playlist lives here for the administrator, whose home is this
+// dashboard rather than the living-room Live TV page (CodeRabbit).
+function LiveTvSettings() {
+  const [list, setList] = useState<LiveChannelList | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    getLiveChannels(controller.signal).then(
+      (next) => {
+        setList(next);
+        setError(null);
+      },
+      (err: unknown) => {
+        if (!controller.signal.aborted) setError(plainError(err) || "Couldn't load Live TV.");
+      },
+    );
+    return () => controller.abort();
+  }, [reload]);
+  return (
+    <section aria-label="Live TV" className="space-y-4">
+      <div>
+        <h2 className="text-2xl font-bold tracking-tight text-white">Live TV</h2>
+        <p className="mt-1 text-sm text-white/60">
+          The channel playlist from your IPTV provider. Family profiles watch the channels on their Live TV page.
+        </p>
+      </div>
+      {error && <p className="text-rose-300">{error}</p>}
+      {list && (
+        <>
+          <LivePlaylistPanel configured={list.m3u_configured} onChanged={() => setReload((n) => n + 1)} />
+          <p className="text-sm text-white/60">
+            {list.m3u_configured ? `${list.channels.length} channels.` : "No playlist yet."}
+          </p>
+        </>
+      )}
+    </section>
   );
 }
 
@@ -324,6 +368,7 @@ export function AdminHome({
         ) : null}
         {tab === "people" ? <PeopleView me={user} onLostAdmin={onLostAdmin} /> : null}
         {tab === "requests" ? <RequestsView /> : null}
+        {tab === "live" ? <LiveTvSettings /> : null}
         {tab === "test" ? <TestLibrary /> : null}
       </main>
     </div>

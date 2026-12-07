@@ -1,8 +1,10 @@
 "use client";
 
-// TV-friendly numeric PIN pad. Accepts 4 or 6 digits; parent submits when ready.
+// TV-friendly numeric PIN pad. Accepts 4 or 6 digits. With onSubmit, a 6th
+// digit submits at once and a 4-digit PIN is sent with the OK key: never on a
+// pause, or a pause after "1234" would send part of "123456" (CodeRabbit).
 
-import { Delete } from "lucide-react";
+import { Check, Delete } from "lucide-react";
 import { useState } from "react";
 
 type Props = {
@@ -11,15 +13,20 @@ type Props = {
   maxLength?: 4 | 6;
   disabled?: boolean;
   label?: string;
+  onSubmit?: (pin: string) => void;
 };
 
-export function PinPad({ value, onChange, maxLength = 6, disabled = false, label = "PIN" }: Props) {
+export const pinComplete = (pin: string) => pin.length === 4 || pin.length === 6;
+
+export function PinPad({ value, onChange, maxLength = 6, disabled = false, label = "PIN", onSubmit }: Props) {
   const slots = value.length > 4 ? 6 : 4;
 
   function press(digit: string) {
     if (disabled) return;
     if (value.length >= maxLength) return;
-    onChange(value + digit);
+    const next = value + digit;
+    onChange(next);
+    if (onSubmit && next.length === maxLength) onSubmit(next);
   }
 
   function backspace() {
@@ -39,10 +46,25 @@ export function PinPad({ value, onChange, maxLength = 6, disabled = false, label
           />
         ))}
       </div>
-      <p className="text-center text-xs text-white/45">{slots === 4 ? "4 or 6 digits" : "6 digits"}</p>
+      <p className="text-center text-xs text-white/45">{onSubmit && value.length === 4 ? "Press ✓, or keep going for 6 digits" : slots === 4 ? "4 or 6 digits" : "6 digits"}</p>
       <div className="grid grid-cols-3 gap-2">
         {keys.map((key, index) => {
-          if (key === "") return <span key={`empty-${index}`} />;
+          if (key === "") {
+            if (!onSubmit) return <span key={`empty-${index}`} />;
+            return (
+              <button
+                key="ok"
+                type="button"
+                aria-label="OK"
+                data-testid="pin-ok"
+                disabled={disabled || !pinComplete(value)}
+                onClick={() => onSubmit(value)}
+                className="flex h-14 items-center justify-center rounded-2xl bg-white/15 text-white ring-1 ring-white/20 hover:bg-white/25 disabled:opacity-40"
+              >
+                <Check size={20} />
+              </button>
+            );
+          }
           if (key === "back") {
             return (
               <button

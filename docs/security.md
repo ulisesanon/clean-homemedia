@@ -11,12 +11,13 @@ Tailscale for remote access.
 | Protection | What it does |
 |---|---|
 | **Not on the internet** | Starlink's connection doesn't accept incoming connections (it's behind what's called carrier-grade NAT), and the server never asks it to. Out of the box the server only answers the computer it runs on (`BIND_ADDRESS=127.0.0.1`); remote access goes through Tailscale, which is encrypted and only admits devices you've signed in |
-| **Sign-in for everything** | Every request needs a signed-in account, including video, pictures, subtitles and Watch Party. The only exceptions are the health check, the sign-in page itself and the download-finished webhook (which has its own password) |
+| **Sign-in for everything** | Every request needs a signed-in account, including video, pictures, subtitles and Watch Party. The only exceptions are the health check, the sign-in page itself (the Who's watching tiles and Add profile) and the download-finished webhook (which has its own password) |
 | **First account protected** | Creating the first (administrator) account needs the **setup code** printed in the server's log, so nobody else on your network can claim a new server before you |
-| **Passwords stored safely** | Only a slow, salted scrypt hash is stored (OWASP's recommended settings), never the password. The sign-in cookie can't be read by page scripts (HttpOnly) and isn't sent to other websites (SameSite); only a hash of it is stored |
-| **Password-guessing limit** | After 10 wrong passwords for one account within 15 minutes, sign-in to that account pauses for 15 minutes, except on browsers that have signed in to it before: each of those has its own limit, so someone guessing can't lock the household out. The count is per account, not per network address, because behind Docker and Tailscale every device looks like the same address (and an address passed along by a proxy could be faked to guess without limit). Password checks also run at most two at a time, so a flood of attempts can't exhaust the server's memory |
-| **Changing a password** | Changing your own password asks for the current one, so a phone or TV someone left signed in can't be used to take the account over. A new password signs that person out on every other device. Kids can't change their own password; an administrator resets it (and anyone else's) from the People page |
-| **Admin-only actions** | Only administrators add, change or remove people. Kids' profiles only see titles rated for their age (unrated titles are hidden), can't use Live TV or request titles, and this is enforced by the server, not just hidden on the page |
+| **PINs stored safely** | Only a slow, salted scrypt hash is stored (OWASP's recommended settings), never the PIN (or an old password). The sign-in cookie can't be read by page scripts (HttpOnly) and isn't sent to other websites (SameSite); only a hash of it is stored |
+| **PIN-guessing limit** | After 10 wrong PINs for one profile (counted together across sign-in, Forgot PIN, Admin search and PIN changes) within 15 minutes, sign-in to that account pauses for 15 minutes, except on browsers that have signed in to it before: each of those has its own limit, so someone guessing can't lock the household out. The count is per account, not per network address, because behind Docker and Tailscale every device looks like the same address (and an address passed along by a proxy could be faked to guess without limit). Password checks also run at most two at a time, so a flood of attempts can't exhaust the server's memory |
+| **Changing a PIN** | Changing or removing your own PIN asks for the current one, so a phone or TV someone left signed in can't be used to take the profile over. A new PIN signs that person out on every other device. Kids can't change their own; the administrator resets any profile's PIN from the People page, or with **Forgot PIN**, which needs the administrator's PIN |
+| **The administrator always has a PIN** | There is one administrator, and their profile can't be opened with a tap: setting up needs a PIN, it can't be removed, and administrator rights only go to a profile that has one. Approving something for someone else (Forgot PIN, Admin search on a kids' profile) needs that PIN too. An Admin search unlock ends early if the administrator changes their PIN or hands over the role |
+| **Admin-only actions** | Only the administrator changes or removes people and hands over the role (changes to who is administrator happen one at a time, so two at once can't undo each other). Kids' profiles only see titles rated for their age (unrated titles are hidden), can't use Live TV or request titles, and this is enforced by the server, not just hidden on the page. In a Watch Party, every message about the video is checked against each viewer's kids' lock |
 | **Other websites kept out** | A page you visit elsewhere can't make your browser use the server: requests from other websites are refused (Origin and Sec-Fetch-Site checks, a host-name check against DNS rebinding, and no framing of the page inside other sites) |
 | **Secrets stay on the server** | The TMDB key and the Radarr/Sonarr keys live only in `.env`. Live TV provider addresses (which usually contain the account's login) never reach the browser or the logs: streams are relayed through short-lived tokens |
 | **Restricted containers** | The backend runs as an unprivileged user with every Linux capability dropped and no way to gain new ones; its code and your media are mounted read-only. If a booby-trapped video ever exploited a bug in FFmpeg, it would get only those limited rights |
@@ -192,30 +193,30 @@ another drive" in [backups.md](backups.md). Also keep a copy of `.env` in
 your password manager: it holds the database password, without which a
 backup can't be restored.
 
-## Forgot the administrator password?
+## Forgot the administrator PIN?
 
-Another administrator can set a new one under **People**. If you're the
-only administrator, set one from the server computer. First make a hash of
-the new password (replace `new-password`; keep the quotes):
-
-```bash
-docker compose exec backend python -c "from app.auth import hash_password; print(hash_password('new-password'))"
-```
-
-Then store it for your account. Paste these four lines together, replacing
-the long `scrypt$…` text with what the command printed (it contains `$`
-signs; the `'SQL'` quotes keep them as they are) and `ulises` with your
-user name:
+The administrator's PIN can't be reset with **Forgot PIN** (that needs the
+administrator's own PIN). Reset it from the server computer instead. Paste
+these lines together, replacing `ulises` with the administrator's user name:
 
 ```bash
 docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
-UPDATE users SET password_hash = 'scrypt$…' WHERE username = 'ulises';
+UPDATE users SET uses_pin = FALSE, password_login = FALSE WHERE username = 'ulises' AND is_admin;
 DELETE FROM user_sessions WHERE user_id = (SELECT id FROM users WHERE username = 'ulises');
+DELETE FROM known_devices WHERE user_id = (SELECT id FROM users WHERE username = 'ulises');
 SQL
+docker compose restart backend
+docker compose logs backend | grep "setup code"
 ```
 
-It should print `UPDATE 1` and `DELETE …`. Sign in with the new password
-(the second line signs that account out everywhere else).
+It should print `UPDATE 1`, two `DELETE …` lines, and then a line with a
+new **setup code**. On the web page, tap the administrator's tile: it asks
+for that setup code and a new PIN. Until then the profile can't be opened
+at all (an administrator without a PIN never opens with a tap), and every
+browser signed in to it has been signed out.
+
+(Older versions of this guide stored a new password hash directly. With
+PINs that's no longer enough: the steps above are the supported way.)
 
 ## Restore a backup
 
@@ -235,5 +236,12 @@ and starting again on a new computer.
   at every start, so after a power cut the server would wait until someone
   typed it. Nothing sensitive lives on the server besides your media and
   your household's watch history.
+- **Anyone at home can add a profile, adult ones included** (Ulises,
+  2026-12-07). The Who's watching screen has "Add profile" so family
+  members can set themselves up, and an adult profile sees every title. So
+  a child who knows how could make an adult profile and watch past the kids'
+  lock. Accepted for now: it needs to be on the home network or Tailscale.
+  If that becomes a problem, the planned fix is that new profiles start as
+  kids' profiles and an adult one needs the administrator's PIN.
 - **The frontend container still runs as root** (the backend doesn't). It
   only serves the page and holds no secrets; it's on the list to tighten.
