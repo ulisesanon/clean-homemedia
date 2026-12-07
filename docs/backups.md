@@ -19,6 +19,9 @@ Not included, because it can be rebuilt or is too big:
 
 ## Before the first start: make the folder
 
+The installers (`install.sh`, `install-windows.ps1`) do this for you; this
+section is for installing by hand.
+
 The backup container runs as your user (not as root), so the files belong
 to you. Make the folder yourself once, before starting the server, or
 Docker makes it as root and the container can't write there:
@@ -144,14 +147,24 @@ minutes), but their watch progress from after that date is gone.
 
 If the computer died and you're starting again:
 
-1. Install the server on the new computer as in [install.md](install.md) or
-   [install-razer.md](install-razer.md), using your **saved `.env`** (same
-   database password). Start it once (`docker compose up -d`) so the
-   database exists, then don't create the first account.
+1. Install the server on the new computer as in [install.md](install.md),
+   with your **saved `.env`** (it has the database password the backup
+   needs):
+   - **Mac and Linux:** get the code, put the saved `.env` in the
+     `clean-homemedia` folder, then run `./install.sh` (it keeps the
+     password and updates the rest).
+   - **Windows:** run `install-windows.ps1` once. Then in the Ubuntu window,
+     in `~/clean-homemedia`, empty the brand-new database with
+     `docker compose down -v` (nothing is in it yet), copy your saved `.env`
+     over the new one, and run `install-windows.ps1` again.
+
+   The installer starts the server, so the (empty) database exists. Don't
+   create the first account.
 2. Copy the newest good backup from your second-copy drive into the new
-   `backups` folder.
+   `backups` folder. (If the database won't start, see
+   ["Database won't start"](troubleshooting.md#database-wont-start-unused-mountvolume-postgresql-19).)
 3. Follow "Restore a backup" above. Your accounts come back with it, so sign
    in with your old password.
-4. Point `MEDIA_HOST_PATH` at your videos; the library check matches files by
+4. Check `MEDIA_HOST_PATH` points at your videos (the installer asks); the library check matches files by
    their path inside the media folder, so keeping the same folder layout
    keeps everyone's watch progress attached to the right videos.

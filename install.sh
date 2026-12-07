@@ -260,7 +260,7 @@ install_docker() {
         return
     fi
     if [ "$PLATFORM" = mac ]; then
-        command -v docker >/dev/null || die "the docker command isn't installed. Install OrbStack (docs/install.md, step 1) and open it, then run this again."
+        command -v docker >/dev/null || die "the docker command isn't installed. Install OrbStack (docs/install-mac.md, step 1) and open it, then run this again."
         docker_works || die "Docker isn't answering. Open OrbStack (its icon should be in the menu bar), then run this again."
         info "Using OrbStack's Docker."
         return
@@ -345,7 +345,16 @@ install_nvidia() {
             info "Fedora installed directly, the NVIDIA card is used."
             return ;;
         other-linux)
+            # No driver install here, but use a card that's already set up
+            # (driver + NVIDIA Container Toolkit, docs/install-linux.md), so
+            # a rerun doesn't quietly switch it back to the processor.
+            if command -v nvidia-smi >/dev/null && nvidia-smi >/dev/null 2>&1 \
+                && command -v nvidia-ctk >/dev/null; then
+                gpu_container_check
+                return
+            fi
             info "Not Fedora: skipping the driver install. Video conversion uses the processor."
+            info "(For an NVIDIA card, see docs/install-linux.md, then run this again.)"
             return ;;
     esac
     if ! has_nvidia_card; then

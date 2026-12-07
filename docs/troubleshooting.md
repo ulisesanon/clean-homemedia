@@ -1,6 +1,6 @@
 # Troubleshooting Reference (Docker, Fedora 45, FastAPI & Next.js, Live TV, Watch Party)
 
-Use this guide when something fails to build, start, or connect on macOS (M5 MacBook Pro + OrbStack/Docker CLI) or Linux containers.
+Use this guide when something fails to build, start, or connect, on a Mac (OrbStack), Windows (Docker Desktop + WSL 2) or Linux. Each install guide also has a short troubleshooting table for its system: [Windows](install-windows.md#troubleshooting-on-windows), [Linux](install-linux.md#troubleshooting-on-linux), [Mac](install-mac.md). Commands below are run in the `clean-homemedia` folder (on Windows, in the Ubuntu window).
 
 ---
 
@@ -24,8 +24,8 @@ Use this guide when something fails to build, start, or connect on macOS (M5 Mac
 - **What to Check If It Fails:** Run `docker compose ps` and `docker compose logs db backend` to see which service failed its healthcheck and why.
 
 ### Frontend Container Startup & Dependencies
-- **Issue:** Running `npm install` on every restart slows startup when `node_modules` already exists, or fails if `package.json` has not been created yet.
-- **Fix Applied:** The `frontend` command checks for `package.json` first and only runs `npm install` when `node_modules/.bin` is missing before starting `npm run dev -- -H 0.0.0.0`.
+- **Issue:** Running `npm install` on every restart slows startup, but never running it again keeps old packages after an update.
+- **Fix Applied:** The `frontend` command runs `npm install` only when `package.json` or `package-lock.json` changed since the last install (it keeps a fingerprint in `node_modules/.installed-from`), then starts the page (`FRONTEND_MODE=production` builds it first; the default is the development server).
 - **What to Check If It Fails:** Run `docker compose logs frontend` to see if `package.json` is missing or if dependency installation hit a network/lockfile error.
 
 ### Browser CORS (`localhost:3000` -> `localhost:8000`)
@@ -63,7 +63,7 @@ Use this guide when something fails to build, start, or connect on macOS (M5 Mac
 ### Port Already in Use (`5432`, `8000`, `3000`)
 - **Issue:** If something on your Mac already uses one of these ports (for example a PostgreSQL installed with Homebrew on `5432`), Docker fails with `port is already allocated` / `address already in use`.
 - **What to Check If It Fails:** Stop the other program (for example `brew services stop postgresql`), or change the middle number in `docker-compose.yml` (for example `"127.0.0.1:5433:5432"`).
-- **Note:** The ports are bound to `127.0.0.1`, so the database, backend and web page are reachable only from your Mac, not from other devices on your network.
+- **Note:** By default the ports are bound to `127.0.0.1`, so the backend and web page are reachable only from the server computer. `BIND_ADDRESS=0.0.0.0` in `.env` (the installers' "home Wi-Fi" question) opens ports 3000 and 8000 to the home network. The database (5432) always stays on the server computer only.
 
 ### Backend Code Changes Don't Show Up
 - **Issue:** The backend reads its code when it starts. Editing a file in `backend/app/` doesn't change the running server.
@@ -119,15 +119,16 @@ Use this guide when something fails to build, start, or connect on macOS (M5 Mac
 - **AirPlay:** Safari shows its AirPlay button on the video. The Apple TV must be able to reach the server's address (see "Other devices" below).
 
 ### Other Devices at Home (Phones, Tablets, TVs)
-- Set `BIND_ADDRESS=0.0.0.0` and `PUBLIC_HOSTNAMES` to the address you'll type (e.g. `192.168.1.50`), restart, and open `http://192.168.1.50:3000` on the device. Use `FRONTEND_MODE=production` for speed. See docs/install-razer.md.
+- Set `BIND_ADDRESS=0.0.0.0` and `PUBLIC_HOSTNAMES` to the address you'll type (e.g. `192.168.1.50`), restart, and open `http://192.168.1.50:3000` on the device. Use `FRONTEND_MODE=production` for speed. The installers do this when you say yes to home Wi-Fi; see [install.md](install.md).
 - **"Invalid host header" (400) from another device:** its address isn't in `PUBLIC_HOSTNAMES`.
 - **Page loads but says it can't reach the backend:** a firewall blocks port 8000 (Windows: allow ports 3000 and 8000 on private networks).
 
-### Graphics Card (NVIDIA) on the Razer
-- Start with `docker compose -f docker-compose.yml -f docker-compose.nvidia.yml up -d --build`. The status pill says "HW accel: nvenc" once conversions use the card.
+### Graphics Card (NVIDIA)
+- The installers turn the card on by themselves when containers can use it: they put `COMPOSE_FILE=docker-compose.yml:docker-compose.nvidia.yml` in `.env`, so a plain `docker compose up -d` includes it. The administrator's home page shows **Transcode: nvenc** once conversions use the card (and `none` when the processor is used). No card at all? See [no-gpu.md](no-gpu.md).
 - **Windows (install-windows.ps1):** containers use the Windows NVIDIA driver; update it with the NVIDIA app, restart Docker Desktop, then in Ubuntu check `docker run --rm --gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,video,utility fedora:45 nvidia-smi -L` names the card. Then run the installer again and it switches to the card.
 - **Fedora (install.sh):** check the driver with `nvidia-smi` (it should name the card), then the containers with `sudo docker run --rm --gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,video,utility fedora:45 nvidia-smi -L`. If `nvidia-smi` fails after a restart, the usual causes are Secure Boot (the key wasn't enrolled on the blue "MOK management" screen; run `sudo mokutil --import /etc/pki/akmods/certs/public_key.der`, restart and enroll it) or a card older than the driver supports. Once both commands work, run `./install.sh` again and it switches to the card.
-- **It says "none":** the card wasn't usable, and conversions fell back to the processor (they still work, just slower). `docker compose logs backend | grep -i hardware` says why. Check `docker run --rm --gpus all nvidia/cuda:12.6.3-base-ubuntu24.04 nvidia-smi` works, update the NVIDIA driver, and restart the backend.
+- **Ubuntu, Debian and other Linux:** install the driver and the NVIDIA Container Toolkit yourself ([install-linux.md](install-linux.md#3-nvidia-card-on-ubuntudebian-optional)), check the same two commands, then run `./install.sh` again.
+- **It says "none":** the card wasn't usable, and conversions fell back to the processor (they still work, just slower). `docker compose logs backend | grep -i hardware` says why. Check the `docker run … nvidia-smi -L` command above names the card, update the NVIDIA driver, and restart the backend (`docker compose up -d --force-recreate backend`). After a driver error the server goes back to the processor for 10 minutes, then tries the card again.
 
 ### Watch Progress
 - **How it works:** while a video plays, the player saves your position every ~10 seconds, and also when you pause, reach the end, or switch videos (`PUT /api/progress/{id}`). It's stored in PostgreSQL, so it survives restarts. Reaching 95% marks a video **Watched**; watched videos start from the beginning.
@@ -140,7 +141,7 @@ Use this guide when something fails to build, start, or connect on macOS (M5 Mac
 ### Playback Problems
 - **Direct or HLS is chosen by itself:** the player asks the browser whether it can play the file as it is (MP4 with H.264 plays almost everywhere; MKV, AVI and often HEVC don't). If not, it uses HLS. If Direct was chosen but fails anyway, it switches to HLS and says so under the player ("Switched to the converted version"). If you pick a mode yourself, that's kept for the video.
 - **"The browser can't play this file's format":** you chose Direct stream yourself and this browser can't play the file. Switch to **HLS (converted)**.
-- **HLS start-up and speed:** HLS starts once the first few seconds are ready and converts the rest while you watch ("Converting while you watch"); until then you can only skip ahead as far as what's ready. Videos that are already H.264 (most) are just repackaged: the picture is kept as it is, so a whole film takes seconds. Others (HEVC, 10-bit, lower qualities) are really converted, using the graphics card on the Razer and the processor on a Mac (`TRANSCODE_HW_ACCEL=none`). The result is cached, so the next time is instant. Conversions longer than 2 hours are stopped.
+- **HLS start-up and speed:** HLS starts once the first few seconds are ready and converts the rest while you watch ("Converting while you watch"); until then you can only skip ahead as far as what's ready. Videos that are already H.264 (most) are just repackaged: the picture is kept as it is, so a whole film takes seconds. Others (HEVC, 10-bit, lower qualities) are really converted, using an NVIDIA card when there's one the containers can use, and the processor otherwise (always on a Mac; see [no-gpu.md](no-gpu.md)). The result is cached, so the next time is instant. Conversions longer than 2 hours are stopped.
 - **"Getting to where you left off… that part is still being converted":** you're resuming at a spot that isn't converted yet. The player waits (without saving over your spot) and jumps there as soon as it's ready. If the conversion ends and your spot still can't be reached, it plays from the start and says so.
 - **"FFmpeg couldn't convert this video: …":** the end of FFmpeg's own error message is shown. Usually the file is damaged. `docker compose logs backend` has more detail.
 - **"Already converting 2 videos…":** at most two HLS conversions run at once, so the server stays responsive. Wait for one to finish, or use Direct stream. (A conversion keeps going even if you switch to another video, and its result is saved for next time.)
@@ -148,7 +149,7 @@ Use this guide when something fails to build, start, or connect on macOS (M5 Mac
 - **"Something went wrong on the server. Details are in the backend logs.":** an unexpected error. Run `docker compose logs backend` and look for "Unexpected error"; paste the lines after it when asking for help. A common cause is the database not running (`docker compose ps`).
 - **`Module not found: Can't resolve 'hls.js'`:** the frontend was started before the HLS player was added, so its package wasn't installed. Run `docker compose run --rm frontend npm install`, then `docker compose restart frontend`.
 - **HLS cache:** converted files are kept in the `transcode_cache` Docker volume and reused. A video that changes is converted again automatically into a new "version"; anyone still watching the old one keeps watching it undisturbed, and old versions are deleted 6 hours after being replaced. The whole cache is limited to `TRANSCODE_CACHE_MAX_GB` (default 50 GB): when it's over, the least recently used videos' conversions are removed (they're converted again if needed), but never one used in the last 6 hours. To change the limit, start with for example `TRANSCODE_CACHE_MAX_GB=100 docker compose up`. To empty the cache completely, run `docker compose down` and then `docker volume rm clean-homemedia_transcode_cache` (your videos, catalog and watch progress are not affected).
-- **Hardware transcoding (Linux servers only):** set `TRANSCODE_HW_ACCEL=vaapi` (Intel/AMD, needs `/dev/dri` passed into the backend container) or `nvenc` (NVIDIA, needs the NVIDIA container runtime). Never on a Mac: containers there can't reach the GPU. These two options aren't tested yet.
+- **Hardware transcoding:** NVIDIA (`nvenc`) on Windows and Linux is set up by the installers (see "Graphics Card (NVIDIA)" above). Intel/AMD (`vaapi`, Linux only) isn't usable yet: the backend image lacks the Intel/AMD video drivers and it's untested on hardware. Never on a Mac: containers there can't reach the graphics chip.
 
 ### Live TV
 Setup steps are in `livetv/README.md`. The channels and guide load by themselves (when the backend starts, then every hour); if they don't appear, the reason is in `docker compose logs backend` (lines starting `Live TV`).

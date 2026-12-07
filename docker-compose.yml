@@ -132,7 +132,7 @@ services:
       # Names other devices use to open the page (allowed by the dev server).
       PUBLIC_HOSTNAMES: ${PUBLIC_HOSTNAMES:-}
       # development (default; reloads when code changes) or production
-      # (faster; use it on the Razer, see docs/install-razer.md).
+      # (faster; for everyday use, the installers set it; see docs/install.md).
       FRONTEND_MODE: ${FRONTEND_MODE:-development}
       # Don't send anonymous usage statistics to the Next.js developers.
       NEXT_TELEMETRY_DISABLED: "1"
