@@ -8,8 +8,11 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-mediaserver}
       POSTGRES_USER: ${POSTGRES_USER:-mediauser}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme_local_dev}
+    # PostgreSQL 18 and newer keep their data in a folder named after the
+    # version inside /var/lib/postgresql (here 19/docker), and refuse to start
+    # if something is mounted at the old /var/lib/postgresql/data.
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
     # "127.0.0.1:" = reachable only from this computer, not from other
     # devices on your network.
     ports:

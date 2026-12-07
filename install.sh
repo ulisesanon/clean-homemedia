@@ -430,15 +430,35 @@ gpu_container_check() {
 
 # --------------------------------------------------------- 3. Settings ---
 
+COMPOSE_PROJECT=""
+
+compose_project() {
+    if [ -z "$COMPOSE_PROJECT" ]; then
+        COMPOSE_PROJECT=$("${DOCKER[@]}" compose config --format json 2>/dev/null \
+            | sed -n 's/^ *"name": *"\([^"]*\)".*/\1/p' | head -n 1)
+        [ -n "$COMPOSE_PROJECT" ] || COMPOSE_PROJECT=$(basename "$(pwd -P)" | tr '[:upper:]' '[:lower:]')
+    fi
+    printf '%s\n' "$COMPOSE_PROJECT"
+}
+
 # Is there already a database volume for this folder's server?
 database_exists() {
-    local project
-    project=$("${DOCKER[@]}" compose config --format json 2>/dev/null \
-        | sed -n 's/^ *"name": *"\([^"]*\)".*/\1/p' | head -n 1)
-    [ -n "$project" ] || project=$(basename "$(pwd -P)" | tr '[:upper:]' '[:lower:]')
     [ -n "$("${DOCKER[@]}" volume ls -q \
-        --filter "label=com.docker.compose.project=$project" \
+        --filter "label=com.docker.compose.project=$(compose_project)" \
         --filter label=com.docker.compose.volume=pgdata 2>/dev/null)" ]
+}
+
+# database_password_works PASSWORD: starts only the database and tries to
+# sign in with PASSWORD over the network, the way the backend does (inside
+# its own container PostgreSQL lets anyone in without a password, so the
+# check runs from a separate one).
+database_password_works() {
+    local user db
+    user=$(env_get POSTGRES_USER); user=${user:-mediauser}
+    db=$(env_get POSTGRES_DB); db=${db:-mediaserver}
+    "${DOCKER[@]}" compose up -d --wait db >/dev/null 2>&1 || return 1
+    "${DOCKER[@]}" run --rm --network "$(compose_project)_default" -e PGPASSWORD="$1" \
+        postgres:19-alpine psql -h db -U "$user" -d "$db" -tAc 'select 1' >/dev/null 2>&1
 }
 
 LAN_ADDRESS=""
@@ -460,22 +480,41 @@ detect_lan_address() {
 
 write_settings() {
     say "3. Settings (.env)"
+    # The password in the copy from the previous run, read before the copy is
+    # replaced (it may be the only place left that has it).
+    local saved_password
+    saved_password=$(ENV_FILE="$ENV_FILE.before-install" env_get POSTGRES_PASSWORD)
     if [ -f "$ENV_FILE" ]; then
         info "Keeping your existing .env and only adding what's missing."
-        cp -p "$ENV_FILE" "$ENV_FILE.before-install"
-        info "(Copy of the old one: .env.before-install)"
+        if [ -n "$(env_get POSTGRES_PASSWORD)" ] || [ -z "$saved_password" ]; then
+            cp -p "$ENV_FILE" "$ENV_FILE.before-install"
+            info "(Copy of the old one: .env.before-install)"
+        fi
     fi
 
     # Never replace an existing database password: the database was created
     # with it, and a new one would lock the server out of its own data.
     if [ -z "$(env_get POSTGRES_PASSWORD)" ]; then
         if database_exists; then
-            # Started before without a .env: the database was created with
-            # docker-compose.yml's built-in password, and PostgreSQL only
-            # reads the password when it creates the database.
-            env_set POSTGRES_PASSWORD changeme_local_dev
-            warn "Your database already exists and uses the built-in password, so it's kept."
-            warn "Fine while the database only answers this computer (it does)."
+            # The database exists but .env has no password. PostgreSQL only
+            # reads the password when it first creates the database, so find
+            # the one it was made with: the copy of the old .env, or
+            # docker-compose.yml's built-in one. Never guess a new one.
+            local candidate found=""
+            for candidate in "$saved_password" changeme_local_dev; do
+                [ -n "$candidate" ] || continue
+                if database_password_works "$candidate"; then found=$candidate; break; fi
+            done
+            if [ -z "$found" ]; then
+                die "your database already exists, but .env has no POSTGRES_PASSWORD and neither the old .env copy nor the built-in password opens it. Find the password it was created with (your password manager, or a copy of .env), add a line POSTGRES_PASSWORD=that-password to .env, and run this again. Nothing was changed."
+            fi
+            env_set POSTGRES_PASSWORD "$found"
+            if [ "$found" = changeme_local_dev ]; then
+                warn "Your database already exists and uses the built-in password, so it's kept."
+                warn "Fine while the database only answers this computer (it does)."
+            else
+                info "Restored the database password from .env.before-install."
+            fi
         else
             env_set POSTGRES_PASSWORD "$(random_secret)"
             info "Generated a database password."
