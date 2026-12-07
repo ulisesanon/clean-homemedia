@@ -42,6 +42,7 @@ import {
 } from "@/lib/api";
 import { displayTitle, introChapter, languageName, preferredSubtitle } from "@/lib/library";
 import { attachHls, autoQuality, canPlayDirect, type CaptionCue, captionAt, loadSubtitleCues, tooBigForHere } from "@/lib/playback";
+import { useFullscreenCaptions } from "@/lib/useFullscreenCaptions";
 import { usePanelFocus } from "@/lib/usePanelFocus";
 import { cn, formatDuration } from "@/lib/utils";
 import { DOCKED_FRAME, DockedBar } from "@/components/DockedBar";
@@ -396,6 +397,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
   useEffect(() => {
     cuesRef.current = cues;
   }, [cues]);
+  useFullscreenCaptions(videoRef, cues);
 
   useEffect(() => {
     setSubtitleError(null);

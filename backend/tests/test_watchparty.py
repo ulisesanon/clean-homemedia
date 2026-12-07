@@ -424,3 +424,87 @@ def test_next_episode_must_suit_everyone_watching(admin):
     with SessionLocal() as db:
         state, changed = watchparty.apply_event(db, code, "media", None, None, None, {host["member"]["id"]}, second)
     assert changed and state["media"]["id"] == second
+
+
+def _show_episode(number: int, **fields) -> int:
+    return add_video(
+        f"Show S01E0{number}",
+        media_type="episode",
+        show_title=fields.pop("show_title", "Show"),
+        season_number=1,
+        episode_number=number,
+        certification="TV-Y",
+        **fields,
+    )
+
+
+def test_next_episode_skips_missing_files(admin):
+    """The page hides a missing E2 and offers E3; the server must accept it."""
+    from datetime import UTC, datetime
+
+    first = _show_episode(1)
+    _show_episode(2, missing_since=datetime.now(UTC))
+    third = _show_episode(3)
+    code = _new_room(admin, first)["room"]["room_code"]
+    with SessionLocal() as db:
+        state, changed = watchparty.apply_event(db, code, "media", None, None, None, set(), third)
+    assert changed and state["media"]["id"] == third
+
+
+def test_next_episode_groups_the_show_like_the_page(admin):
+    """Unmatched episodes join the TMDB show with the same name (one-to-one),
+    as showGroupKey does, so E2 (matched) follows E1 (not matched yet)."""
+    first = _show_episode(1, show_title="The  Show")
+    second = _show_episode(2, show_title="the show", tmdb_id=77, tmdb_type="tv")
+    other = add_video(
+        "Other S01E03", media_type="episode", show_title="Other", season_number=1, episode_number=3, certification="TV-Y"
+    )
+    code = _new_room(admin, first)["room"]["room_code"]
+    with SessionLocal() as db, pytest.raises(watchparty.WatchPartyError):
+        watchparty.apply_event(db, code, "media", None, None, None, set(), other)
+    with SessionLocal() as db:
+        state, changed = watchparty.apply_event(db, code, "media", None, None, None, set(), second)
+    assert changed and state["media"]["id"] == second
+
+
+def test_controls_for_an_old_episode_are_refused(admin):
+    first = _show_episode(1)
+    second = _show_episode(2)
+    code = _new_room(admin, first)["room"]["room_code"]
+    assert _post_state(admin, code, event_type="pause", media_id=first)["changed"] is True
+    with SessionLocal() as db:
+        watchparty.apply_event(db, code, "media", None, None, None, set(), second)
+    late = admin.post(
+        f"/api/watchparty/rooms/{code}/state", json={"event_type": "seek", "position_seconds": 50, "media_id": first}, headers=HEADERS
+    )
+    assert late.status_code == 409
+    with SessionLocal() as db:
+        room = db.scalar(select(WatchPartyRoom).where(WatchPartyRoom.room_code == code))
+        assert room.position_seconds == 0.0  # the new episode didn't move
+    assert _post_state(admin, code, event_type="seek", position_seconds=50, media_id=second)["changed"] is True
+
+
+def test_a_kid_is_never_sent_an_episode_above_their_level(admin):
+    """Each message carrying the room is checked per viewer."""
+    connection = watchparty.Connection(websocket=None, member_id=1, display_name="Kid", allowed=["TV-Y", "G"])
+    assert connection.may_see({"room": {"media": {"certification": "TV-Y"}}})
+    assert not connection.may_see({"room": {"media": {"certification": "TV-MA"}}})
+    assert not connection.may_see({"room": {"media": {"certification": None}}})
+    assert connection.may_see({"type": "error", "detail": "x"})
+    adult = watchparty.Connection(websocket=None, member_id=2, display_name="Adult")
+    assert adult.may_see({"room": {"media": {"certification": "TV-MA"}}})
+
+
+def test_a_kid_cannot_control_a_party_that_moved_above_their_level(admin):
+    first = _show_episode(1)
+    with SessionLocal() as db:
+        code = watchparty.create_room(db, first, None, "Host", None)[0]["room_code"]
+        db.execute(
+            WatchPartyRoom.__table__.update()
+            .where(WatchPartyRoom.room_code == code)
+            .values(media_id=add_video("Grown-up", certification="R"))
+        )
+        db.commit()
+    with SessionLocal() as db, pytest.raises(watchparty.WatchPartyError) as refused:
+        watchparty.apply_event(db, code, "pause", None, None, None, set(), None, ["TV-Y"])
+    assert refused.value.status_code == 404

@@ -21,6 +21,7 @@ import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import { directStreamUrl, getParty, getTracks, type MediaItem, type MediaTracks, type PartyRoom, partySocketUrl, subtitleUrl } from "@/lib/api";
 import { displayTitle, languageName, nextEpisode, preferredSubtitle } from "@/lib/library";
 import { attachHls, browserCanPlayDirect, type CaptionCue, captionAt, loadSubtitleCues } from "@/lib/playback";
+import { useFullscreenCaptions } from "@/lib/useFullscreenCaptions";
 import { cn } from "@/lib/utils";
 
 const DRIFT_SECONDS = 1.5;
@@ -99,6 +100,9 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
   const me = useRef<number | null>(memberId);
   const clientId = useRef(`tab-${Math.random().toString(36).slice(2, 10)}`);
   const version = useRef(-1);
+  // The newest room state received at all: an older one arriving late (each
+  // message is sent on its own) must not bring back an earlier episode.
+  const newestSeen = useRef(-1);
   // Events this page caused itself by applying a remote change (not to be sent).
   const expected = useRef<Record<VideoEvent, number>>({ play: 0, pause: 0, seek: 0 });
   // The first room state, applied once the video can play.
@@ -181,7 +185,16 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
         setNotice("The party sent something unreadable. If playback stops following, leave and join again.");
         return;
       }
-      if (message.room) setRoom(message.room);
+      if (message.room) {
+        if (typeof message.room.state_version === "number" && message.room.state_version < newestSeen.current) {
+          // Out of date: keep the notice (who joined or left), ignore the room.
+          delete message.room;
+          if (message.type !== "member_joined" && message.type !== "member_left") return;
+        } else {
+          newestSeen.current = Math.max(newestSeen.current, message.room.state_version ?? -1);
+          setRoom(message.room);
+        }
+      }
       const switching = message.room && message.room.media?.id !== loadedMedia.current;
       if (message.type === "snapshot" || (switching && (message.type === "state" || message.type === "ack" || message.type === "sync"))) {
         if (message.type === "snapshot") me.current = message.you.id;
@@ -250,6 +263,7 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
   useEffect(() => {
     cuesRef.current = cues;
   }, [cues]);
+  useFullscreenCaptions(videoRef, cues);
 
   useEffect(() => {
     if (mediaId === null) return;
@@ -285,7 +299,10 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
       return;
     }
     if (socket.current?.readyState === WebSocket.OPEN) {
-      socket.current.send(JSON.stringify({ type, position_seconds: video.currentTime, client_id: clientId.current }));
+      // Bound to the episode it's for: refused if the party has moved on (CodeRabbit).
+      socket.current.send(
+        JSON.stringify({ type, position_seconds: video.currentTime, client_id: clientId.current, media_id: loadedMedia.current }),
+      );
     }
   };
 
@@ -343,6 +360,17 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
           playsInline
           className="aspect-video w-full bg-black"
           onCanPlay={onCanPlay}
+          onError={(e) => {
+            // The browser can't open the original file (say, an MKV with codecs it
+            // knows): switch to the converted copy by itself, unless Direct was
+            // picked by hand (CodeRabbit). Errors from emptying the player are ignored.
+            const code = e.currentTarget.error?.code;
+            const pickedByHand = pickedMode?.id === mediaId && pickedMode?.mode === "direct";
+            if (mode === "direct" && mediaId !== null && !pickedByHand && (code === 3 || code === 4) && e.currentTarget.getAttribute("src") !== null) {
+              setPickedMode({ id: mediaId, mode: "hls" });
+              setNotice("This browser couldn't play the original file, so the converted copy is used.");
+            }
+          }}
           onPlay={() => send("play")}
           onPause={() => send("pause")}
           onSeeked={() => send("seek")}

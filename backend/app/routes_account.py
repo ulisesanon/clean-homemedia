@@ -137,7 +137,7 @@ def auth_status(
     request: Request, user: Annotated[CurrentUser | None, Depends(optional_user)], db: Session = Depends(get_db)
 ) -> dict:
     """Who is signed in (or null), whether setup is needed, and admin-search unlock."""
-    unlocked = bool(user and auth.admin_unlock_active(request.cookies.get(auth.ADMIN_UNLOCK_COOKIE), user))
+    unlocked = bool(user and auth.admin_unlock_active(db, request.cookies.get(auth.ADMIN_UNLOCK_COOKIE), user))
     return {
         "user": _with_secret_fields(db, user.id) if user else None,
         "needs_setup": not auth.has_users(db),

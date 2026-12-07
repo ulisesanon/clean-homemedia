@@ -3,7 +3,7 @@
 // For the single administrator: add people, optional PINs, kids' profiles,
 // transfer or revoke admin, remove accounts.
 
-import { PinPad } from "@/components/PinPad";
+import { PinPad, pinComplete } from "@/components/PinPad";
 import { addUser, changeUser, listUsers, makeAdmin, removeUser, revokeAdmin, type User } from "@/lib/api";
 import { KeyRound, Shield, ShieldOff, Trash2, UserPlus, X } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
@@ -40,37 +40,26 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
     void load();
   }, [load]);
 
-  useEffect(() => {
-    if (!resetting) return;
-    if (newPin.length !== 4 && newPin.length !== 6) return;
-    const delay = newPin.length === 4 ? 700 : 0;
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        setResetBusy(true);
-        setError(null);
-        try {
-          await changeUser(resetting.id, { pin: newPin });
-          if (!cancelled) {
-            setResetting(null);
-            setNewPin("");
-            await load();
-          }
-        } catch (err) {
-          if (!cancelled) {
-            setError(err instanceof Error ? err.message : String(err));
-            setNewPin("");
-          }
-        } finally {
-          if (!cancelled) setResetBusy(false);
-        }
-      })();
-    }, delay);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [newPin, resetting, load]);
+  // One save or removal at a time (the busy flag blocks the other), sent
+  // with OK or the 6th digit, never after a pause; the busy flag is always
+  // released when it finishes (CodeRabbit).
+  async function saveResetPin(change: { pin: string } | { clear_pin: true }) {
+    if (!resetting || resetBusy) return;
+    if ("pin" in change && !pinComplete(change.pin)) return;
+    setResetBusy(true);
+    setError(null);
+    try {
+      await changeUser(resetting.id, change);
+      setResetting(null);
+      setNewPin("");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setNewPin("");
+    } finally {
+      setResetBusy(false);
+    }
+  }
 
   async function run(action: () => Promise<unknown>) {
     setError(null);
@@ -119,7 +108,8 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
             <button
               type="button"
               aria-label="Cancel"
-              className="rounded-full bg-white/10 p-2 text-white"
+              disabled={resetBusy}
+              className="rounded-full bg-white/10 p-2 text-white disabled:opacity-40"
               onClick={() => {
                 setResetting(null);
                 setNewPin("");
@@ -128,19 +118,19 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
               <X size={16} />
             </button>
           </div>
-          <PinPad value={newPin} onChange={setNewPin} disabled={resetBusy} label={`New PIN for ${resetting.display_name}`} />
+          <PinPad
+            value={newPin}
+            onChange={setNewPin}
+            disabled={resetBusy}
+            label={`New PIN for ${resetting.display_name}`}
+            onSubmit={(value) => void saveResetPin({ pin: value })}
+          />
           {!resetting.is_admin && (
           <button
             type="button"
             disabled={resetBusy}
             className="text-sm text-white/55 hover:text-white disabled:opacity-40"
-            onClick={() =>
-              void run(async () => {
-                await changeUser(resetting.id, { clear_pin: true });
-                setResetting(null);
-                setNewPin("");
-              })
-            }
+            onClick={() => void saveResetPin({ clear_pin: true })}
           >
             Remove PIN (tap to enter)
           </button>

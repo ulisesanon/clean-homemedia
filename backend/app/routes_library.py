@@ -204,7 +204,7 @@ def search(
     db: Session = Depends(get_db),
 ) -> dict:
     """Search the library and (for adults / Admin search, with a TMDB key) titles you don't have yet."""
-    unlocked = auth.admin_unlock_active(request.cookies.get(auth.ADMIN_UNLOCK_COOKIE), user)
+    unlocked = auth.admin_unlock_active(db, request.cookies.get(auth.ADMIN_UNLOCK_COOKIE), user)
     return media_requests.search(db, user, q, admin_unlocked=unlocked)
 
 
@@ -216,7 +216,7 @@ class RequestIn(BaseModel):
 @router.get("/api/requests")
 def requests_list(request: Request, user: User, db: Session = Depends(get_db)) -> dict:
     """Everything people have requested, newest first, and which download apps are connected."""
-    unlocked = auth.admin_unlock_active(request.cookies.get(auth.ADMIN_UNLOCK_COOKIE), user)
+    unlocked = auth.admin_unlock_active(db, request.cookies.get(auth.ADMIN_UNLOCK_COOKIE), user)
     if user.is_kid and not unlocked:
         raise HTTPException(status_code=403, detail="That isn't available on a kids' profile.")
     return {"requests": media_requests.list_requests(db), **media_requests.downloaders_status()}
@@ -225,7 +225,7 @@ def requests_list(request: Request, user: User, db: Session = Depends(get_db)) -
 @router.post("/api/requests")
 def request_title(body: RequestIn, request: Request, user: User, db: Session = Depends(get_db)) -> dict:
     """Request a movie or show: it's sent to Radarr/Sonarr (or saved as pending)."""
-    unlocked = auth.admin_unlock_active(request.cookies.get(auth.ADMIN_UNLOCK_COOKIE), user)
+    unlocked = auth.admin_unlock_active(db, request.cookies.get(auth.ADMIN_UNLOCK_COOKIE), user)
     if user.is_kid and not unlocked:
         raise HTTPException(status_code=403, detail="That isn't available on a kids' profile.")
     return media_requests.request_title(db, user, body.tmdb_id, body.media_type, admin_unlocked=unlocked)

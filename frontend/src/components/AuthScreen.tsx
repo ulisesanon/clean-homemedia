@@ -3,7 +3,7 @@
 // Who's watching (HBO Max–style tiles). PIN is optional: open profiles unlock
 // on tap; profiles with a PIN show the pad. First start creates the admin.
 
-import { OldPasswordForm, PinPad } from "@/components/PinPad";
+import { OldPasswordForm, PinPad, pinComplete } from "@/components/PinPad";
 import { KID_LEVELS } from "@/components/PeopleView";
 import {
   addHouseholdProfile,
@@ -413,33 +413,22 @@ function UnlockProfile({
     }
   }
 
-  useEffect(() => {
-    if (resetting || profile.password_login) return;
-    if (pin.length !== 4 && pin.length !== 6) return;
-    const delay = pin.length === 4 ? 700 : 0;
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        setBusy(true);
-        setError(null);
-        try {
-          const { user } = await signInProfile(profile.id, pin);
-          if (!cancelled) onSignedIn(user);
-        } catch (err) {
-          if (!cancelled) {
-            setError(err instanceof Error ? err.message : String(err));
-            setPin("");
-          }
-        } finally {
-          if (!cancelled) setBusy(false);
-        }
-      })();
-    }, delay);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [pin, profile.id, profile.password_login, resetting, onSignedIn]);
+  // Sent with the keypad's OK key (or at the 6th digit), never after a pause.
+  // Back is disabled while it's being checked.
+  async function signInWithPin(value: string) {
+    if (busy || !pinComplete(value)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const { user } = await signInProfile(profile.id, value);
+      onSignedIn(user);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setPin("");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   if (profile.is_admin && !profile.uses_pin) {
     return <AdminPinWithSetupCode profile={profile} onBack={onBack} onSignedIn={onSignedIn} />;
@@ -465,7 +454,7 @@ function UnlockProfile({
 
   return (
     <main className="room flex min-h-screen flex-col items-center justify-center px-4 py-10">
-      <button type="button" onClick={onBack} className="mb-8 flex items-center gap-2 text-sm text-white/60 hover:text-white">
+      <button type="button" onClick={onBack} disabled={busy} className="mb-8 disabled:opacity-40 flex items-center gap-2 text-sm text-white/60 hover:text-white">
         <ArrowLeft size={16} /> Profiles
       </button>
       <div
@@ -479,7 +468,7 @@ function UnlockProfile({
         {profile.password_login ? (
           <OldPasswordForm disabled={busy} onSubmit={(password) => void signInWithPassword(password)} />
         ) : (
-          <PinPad value={pin} onChange={setPin} disabled={busy} />
+          <PinPad value={pin} onChange={setPin} disabled={busy} onSubmit={(value) => void signInWithPin(value)} />
         )}
         {error && (
           <p role="alert" data-testid="auth-error" className="text-center text-sm text-rose-300">
@@ -527,49 +516,30 @@ function ResetPinFlow({ profile, onBack, onDone }: { profile: PublicProfile; onB
     setStep("new-pin");
   }
 
-  useEffect(() => {
-    if (step !== "admin-pin" || !admin || admin.password_login) return;
-    if (adminPin.length !== 4 && adminPin.length !== 6) return;
-    const delay = adminPin.length === 4 ? 700 : 0;
-    const timer = window.setTimeout(() => setStep("new-pin"), delay);
-    return () => window.clearTimeout(timer);
-  }, [adminPin, admin, step]);
-
-  useEffect(() => {
-    if (step !== "new-pin" || !admin) return;
-    if (newPin.length !== 4 && newPin.length !== 6) return;
-    const delay = newPin.length === 4 ? 700 : 0;
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        setBusy(true);
-        setError(null);
-        try {
-          await resetPinWithAdmin(profile.id, admin.id, admin.uses_pin ? adminPin : null, newPin);
-          if (!cancelled) onDone();
-        } catch (err) {
-          if (!cancelled) {
-            setError(err instanceof Error ? err.message : String(err));
-            setNewPin("");
-            if (admin.uses_pin) {
-              setAdminPin("");
-              setStep("admin-pin");
-            }
-          }
-        } finally {
-          if (!cancelled) setBusy(false);
-        }
-      })();
-    }, delay);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [newPin, step, admin, adminPin, profile.id, onDone]);
+  // Both keypads submit with OK (or at the 6th digit), never after a pause:
+  // a pause after "1234" used to save part of "123456" (CodeRabbit).
+  async function saveNewPin(value: string) {
+    if (busy || !admin || !pinComplete(value)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await resetPinWithAdmin(profile.id, admin.id, admin.uses_pin ? adminPin : null, value);
+      onDone();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setNewPin("");
+      if (admin.uses_pin) {
+        setAdminPin("");
+        setStep("admin-pin");
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <main className="room flex min-h-screen flex-col items-center justify-center px-4 py-10">
-      <button type="button" onClick={onBack} className="mb-8 flex items-center gap-2 text-sm text-white/60 hover:text-white">
+      <button type="button" onClick={onBack} disabled={busy} className="mb-8 disabled:opacity-40 flex items-center gap-2 text-sm text-white/60 hover:text-white">
         <ArrowLeft size={16} /> Back
       </button>
       <h2 className="mb-2 text-2xl font-semibold text-white">Reset PIN</h2>
@@ -615,7 +585,15 @@ function ResetPinFlow({ profile, onBack, onDone }: { profile: PublicProfile; onB
               }}
             />
           ) : (
-            <PinPad value={adminPin} onChange={setAdminPin} disabled={busy} label="Administrator PIN" />
+            <PinPad
+              value={adminPin}
+              onChange={setAdminPin}
+              disabled={busy}
+              label="Administrator PIN"
+              onSubmit={(value) => {
+                if (pinComplete(value)) setStep("new-pin");
+              }}
+            />
           )}
         </div>
       )}
@@ -623,7 +601,7 @@ function ResetPinFlow({ profile, onBack, onDone }: { profile: PublicProfile; onB
       {step === "new-pin" && (
         <div className="w-full max-w-sm space-y-4">
           <p className="text-center text-white/70">New PIN for {profile.display_name}</p>
-          <PinPad value={newPin} onChange={setNewPin} disabled={busy} label="New PIN" />
+          <PinPad value={newPin} onChange={setNewPin} disabled={busy} label="New PIN" onSubmit={(value) => void saveNewPin(value)} />
           {!profile.is_admin && (
           <button
             type="button"
