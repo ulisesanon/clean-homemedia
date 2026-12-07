@@ -10,8 +10,10 @@ How it works:
   cookie. The cookie is HttpOnly and SameSite=Lax. Only a hash of the token
   is stored.
 - PINs: never stored. Only a scrypt hash is kept (OWASP settings). Wrong
-  guesses are slowed: after 10 failures in 15 minutes, that profile (from
-  that address) has to wait.
+  guesses are slowed: after 10 failures in 15 minutes, that profile has to
+  wait (counted per profile, see MAX_FAILED_LOGINS).
+- Accounts from before PINs keep their password (password_login): their tile
+  asks for it until someone sets a PIN. Upgrading never opens an account.
 - Profiles: every person has their own account, with their own watch
   progress, "watched" marks and hidden videos. The administrator adds and
   removes people.
@@ -34,12 +36,17 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
 
-from app.models import User, UserSession, WatchProgress
+from app.models import KnownDevice, User, UserSession, WatchProgress
 
 SESSION_COOKIE = "hm_session"
 SESSION_LIFETIME = timedelta(days=30)
 ADMIN_UNLOCK_COOKIE = "hm_admin_unlock"
 ADMIN_UNLOCK_LIFETIME = timedelta(minutes=30)
+# A browser that signed in once stays "known" to that account this long
+# (renewed at each sign-in). See _failure_key().
+DEVICE_COOKIE = "hm_devices"
+DEVICE_LIFETIME = timedelta(days=365)
+MAX_DEVICE_TOKENS = 10  # accounts remembered per browser (a shared TV has several)
 
 USERNAME_PATTERN = re.compile(r"^[a-z0-9._-]{2,50}$")
 PIN_PATTERN = re.compile(r"^(\d{4}|\d{6})$")
@@ -76,6 +83,19 @@ class _HashSlot:
         _hash_slots.release()
 
 
+# Throttling: at most this many wrong PINs (or old passwords) per window,
+# counted per account, not per network address. Behind Docker and Tailscale
+# every visitor arrives from the same address (the container gateway), so
+# counting by address either locked the whole household out of an account or,
+# if the address came from a forwarded header, could be faked to guess
+# forever. Every place that checks an account's secret (signing in, Admin
+# search unlock, resetting a PIN, changing your own) adds to the same count,
+# so having several of them doesn't give more guesses.
+#
+# So that someone guessing can't lock the owner out, browsers that have
+# signed in to the account before ("known devices", OWASP's device-cookie
+# defence) are counted separately: each gets its own limit and ignores the
+# account-wide one. A stranger's guesses only lock out other strangers.
 MAX_FAILED_LOGINS = 10
 FAILED_LOGIN_WINDOW_SECONDS = 15 * 60
 
@@ -121,6 +141,9 @@ class CurrentUser:
 
 def _snapshot(user: User) -> CurrentUser:
     return CurrentUser(user.id, user.username, user.display_name, user.is_admin, user.is_kid, user.max_rating_level)
+
+
+snapshot = _snapshot  # for other modules (e.g. Watch Party's kids' lock check)
 
 
 def avatar_color(user_id: int) -> str:
@@ -238,6 +261,20 @@ def _pin_or_open(pin: str | None) -> tuple[str, bool]:
     return hash_password(check_new_pin(cleaned)), True
 
 
+def _set_pin(user: User, pin: str | None) -> None:
+    """Give an account a new PIN, or make it open (None/empty). Either way any
+    old password is gone, so its tile asks for a PIN (or nothing) from now on."""
+    user.password_hash, user.uses_pin = _pin_or_open(pin)
+    user.password_login = False
+
+
+def _forget_sign_ins(db: Session, user_id: int) -> None:
+    """A changed PIN signs that person out everywhere, and no browser counts
+    as a known device of theirs any more (see _failure_key)."""
+    db.execute(delete(UserSession).where(UserSession.user_id == user_id))
+    db.execute(delete(KnownDevice).where(KnownDevice.user_id == user_id))
+
+
 def create_first_admin(
     db: Session,
     pin: str | None,
@@ -261,6 +298,7 @@ def create_first_admin(
         display_name=shown,
         password_hash=password_hash,
         uses_pin=uses_pin,
+        password_login=False,
         is_admin=True,
         is_kid=False,
         max_rating_level=4,
@@ -310,6 +348,7 @@ def create_user(
         display_name=shown,
         password_hash=password_hash,
         uses_pin=uses_pin,
+        password_login=False,
         is_admin=(is_admin and not is_kid and not already_has_admin),
         is_kid=is_kid,
         max_rating_level=max_rating_level if is_kid else 4,
@@ -329,15 +368,26 @@ def public_profiles(db: Session) -> list[dict]:
             "is_kid": u.is_kid,
             "is_admin": u.is_admin,
             "avatar_color": avatar_color(u.id),
-            # Kids never ask for a PIN on Who's watching.
-            "uses_pin": bool(u.uses_pin) and not u.is_kid,
+            # New kids' profiles are open; a kid account from before PINs
+            # keeps its old password until an adult clears it.
+            "uses_pin": bool(u.uses_pin),
+            "password_login": bool(u.uses_pin and u.password_login),
         }
         for u in db.scalars(select(User).order_by(User.id))
     ]
 
 
 def list_users(db: Session) -> list[dict]:
-    return [{**_snapshot(u).as_dict(), "uses_pin": bool(u.uses_pin)} for u in db.scalars(select(User).order_by(User.id))]
+    return [secret_fields(u) for u in db.scalars(select(User).order_by(User.id))]
+
+
+def secret_fields(user: User) -> dict:
+    """A person's details plus whether their tile asks for a PIN or an old password."""
+    return {
+        **_snapshot(user).as_dict(),
+        "uses_pin": bool(user.uses_pin),
+        "password_login": bool(user.uses_pin and user.password_login),
+    }
 
 
 def list_admins(db: Session) -> list[dict]:
@@ -348,28 +398,43 @@ def list_admins(db: Session) -> list[dict]:
             "display_name": u.display_name,
             "avatar_color": avatar_color(u.id),
             "uses_pin": bool(u.uses_pin),
+            "password_login": bool(u.uses_pin and u.password_login),
         }
         for u in db.scalars(select(User).where(User.is_admin.is_(True)).order_by(User.id))
     ]
 
 
+def _locked_user(db: Session, user_id: int) -> User | None:
+    """The account's row, locked until commit and freshly read (not a cached
+    copy), so PIN changes and resets for one account take turns.
+
+    FOR NO KEY UPDATE (key_share): it still makes changes take turns, but
+    doesn't block the key check of a sign-in being saved for this account
+    at the same moment, which could otherwise deadlock (CodeRabbit)."""
+    return db.scalar(
+        select(User).where(User.id == user_id).with_for_update(key_share=True).execution_options(populate_existing=True)
+    )
+
+
 def update_user(db: Session, actor: CurrentUser, user_id: int, changes: dict) -> CurrentUser:
-    user = db.get(User, user_id)
+    pin = changes.get("pin") or changes.get("password")
+    changes_secret = bool(pin or changes.get("clear_pin") or changes.get("is_kid"))
+    # A PIN change locks the row: it then waits for (and cleans up after)
+    # someone changing their own PIN at the same moment (CodeRabbit).
+    user = _locked_user(db, user_id) if changes_secret else db.get(User, user_id)
     if user is None:
         raise AuthError(404, "No such account.")
     if "display_name" in changes and changes["display_name"] is not None:
         user.display_name = _clean_display_name(changes["display_name"], user.username)
     if changes.get("clear_pin"):
-        user.password_hash, user.uses_pin = _pin_or_open(None)
-        db.execute(delete(UserSession).where(UserSession.user_id == user.id))
-    pin = changes.get("pin") or changes.get("password")
+        _set_pin(user, None)
+        _forget_sign_ins(db, user.id)
     if pin:
         if user.is_kid or changes.get("is_kid"):
             raise AuthError(409, "Kids' profiles don't use a PIN.")
-        cleaned = check_new_pin(pin)
-        user.password_hash = hash_password(cleaned)
-        user.uses_pin = True
-        db.execute(delete(UserSession).where(UserSession.user_id == user.id))
+        _set_pin(user, pin)
+        _forget_sign_ins(db, user.id)
+    becomes_kid = bool(changes.get("is_kid")) and not user.is_kid
     if "is_kid" in changes and changes["is_kid"] is not None:
         user.is_kid = changes["is_kid"]
     if "max_rating_level" in changes and changes["max_rating_level"] is not None:
@@ -383,10 +448,12 @@ def update_user(db: Session, actor: CurrentUser, user_id: int, changes: dict) ->
         )
     if user.is_kid:
         user.is_admin = False
-        # Kids stay open — drop any PIN that was set earlier as an adult.
-        if user.uses_pin:
-            user.password_hash, user.uses_pin = _pin_or_open(None)
-            db.execute(delete(UserSession).where(UserSession.user_id == user.id))
+        # Turned into a kid: kids' profiles are open, so drop the adult PIN.
+        # (Only then: a kid account from before PINs keeps its old password
+        # until an adult clears it, so editing its name doesn't open it.)
+        if becomes_kid and user.uses_pin:
+            _set_pin(user, None)
+            _forget_sign_ins(db, user.id)
     else:
         user.max_rating_level = 4
     _ensure_single_admin(db, prefer_id=actor.id)
@@ -488,43 +555,181 @@ def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def login(
-    db: Session, profile_id: int, address: str, *, pin: str | None = None, password: str | None = None
-) -> tuple[str, CurrentUser, bool]:
-    """Unlock a profile. PIN only when uses_pin; open profiles unlock on tap."""
-    key = (f"profile:{profile_id}", address)
+def _known_device(db: Session, user: User | None, device_tokens: list[str]) -> KnownDevice | None:
+    """The browser's known-device entry for this account, if it has a valid one."""
+    if user is None or not device_tokens:
+        return None
+    hashes = [_token_hash(t) for t in device_tokens if 0 < len(t) <= 100]
+    if not hashes:
+        return None
+    return db.scalar(
+        select(KnownDevice).where(
+            KnownDevice.user_id == user.id,
+            KnownDevice.token_hash.in_(hashes),
+            KnownDevice.expires_at > datetime.now(UTC),
+        )
+    )
+
+
+def _failure_key(account_id: int, device: KnownDevice | None) -> tuple[str, str]:
+    """Whose count a wrong guess goes on: this browser's own if it's a known
+    device of the account, otherwise the account's one shared count."""
+    return ("device", str(device.id)) if device else ("account", str(account_id))
+
+
+def _check_secret(
+    db: Session, user: User | None, account_id: int, secret: str | None, device_tokens: list[str] | None
+) -> KnownDevice | None:
+    """Check an account's PIN (or old password), counting wrong guesses.
+
+    Open accounts (no PIN) pass without a check. Raises 429 when the count is
+    full and 401 when the secret is wrong (or the account doesn't exist; a
+    real hash is still checked then, so both take as long). Returns the
+    browser's known-device entry for the account, if any."""
+    device = _known_device(db, user, device_tokens or [])
+    key = _failure_key(account_id, device)
     with _failures_lock:
         if len(_recent_failures(key)) >= MAX_FAILED_LOGINS:
-            raise AuthError(429, "Too many wrong tries. Wait 15 minutes and try again.")
-    user = db.get(User, profile_id)
-    # Always burn a hash slot so missing profiles take as long as a PIN check.
-    if user is None:
-        verify_password((pin or password or "x")[:PASSWORD_MAX_LENGTH], _DUMMY_HASH)
+            raise AuthError(
+                429,
+                "Too many wrong tries for this profile. Wait 15 minutes, or use a device "
+                "that has signed in to it before.",
+            )
+    if user is not None and not user.uses_pin:
+        return device
+    cleaned = (secret or "").strip()[:PASSWORD_MAX_LENGTH]
+    valid = verify_password(cleaned or "x", user.password_hash if user else _DUMMY_HASH)
+    if user is None or not valid or not cleaned:
         with _failures_lock:
             _failures[key] = [*_recent_failures(key), time.monotonic()]
-        raise AuthError(401, "Wrong PIN.")
-    if user.is_kid or not user.uses_pin:
-        # Kids' profiles are always open; adult open profiles unlock on tap.
-        valid = True
-        wrong_message = "Wrong PIN."
-    else:
-        secret = (pin or password or "").strip()[:PASSWORD_MAX_LENGTH]
-        valid = verify_password(secret, user.password_hash)
-        wrong_message = "Wrong PIN."
-    if not valid:
-        with _failures_lock:
-            _failures[key] = [*_recent_failures(key), time.monotonic()]
-        raise AuthError(401, wrong_message)
+        raise AuthError(401, "Wrong password." if user is not None and user.password_login else "Wrong PIN.")
     with _failures_lock:
         _failures.pop(key, None)
+    return device
+
+
+def login(
+    db: Session,
+    profile_id: int,
+    *,
+    pin: str | None = None,
+    password: str | None = None,
+    device_tokens: list[str] | None = None,
+) -> tuple[str, CurrentUser, str | None]:
+    """Unlock a profile: its PIN (or old password) if it has one; open
+    profiles unlock on a tap. Returns a new session token (for the cookie),
+    the person, and a new known-device token for this browser (None if it
+    already had one; it's renewed instead)."""
+    user = db.get(User, profile_id)
+    device = _check_secret(db, user, profile_id, pin or password, device_tokens)
+    assert user is not None  # _check_secret refuses missing profiles
+    # The PIN may have been changed while it was being checked. Read it
+    # again under a shared lock (which waits for a change being saved): if it
+    # differs, this sign-in used the old one and must not leave a session or
+    # known device behind (CodeRabbit).
+    current = db.execute(
+        select(User.password_hash, User.uses_pin)
+        .where(User.id == user.id)
+        .with_for_update(read=True)
+        .execution_options(populate_existing=True)
+    ).first()
+    if current is None or tuple(current) != (user.password_hash, user.uses_pin):
+        db.rollback()
+        raise AuthError(401, "Wrong PIN.")
+    token, new_device_token = _start_session(db, user.id, device)
+    db.commit()
+    return token, _snapshot(user), new_device_token
+
+
+def start_session(db: Session, user_id: int) -> tuple[str, str | None]:
+    """Sign in a person who just proved who they are some other way (the
+    first-start setup code): no wrong-PIN count applies."""
+    token, device_token = _start_session(db, user_id, None)
+    db.commit()
+    return token, device_token
+
+
+def _start_session(db: Session, user_id: int, device: KnownDevice | None) -> tuple[str, str | None]:
+    """Add a sign-in (and a known-device entry, unless renewing `device`); the caller commits."""
     token = secrets.token_urlsafe(32)
     now = datetime.now(UTC)
     db.add(
-        UserSession(token_hash=_token_hash(token), user_id=user.id, created_at=now, expires_at=now + SESSION_LIFETIME)
+        UserSession(token_hash=_token_hash(token), user_id=user_id, created_at=now, expires_at=now + SESSION_LIFETIME)
     )
+    new_device_token = None
+    if device:
+        device.expires_at = now + DEVICE_LIFETIME
+    else:
+        new_device_token = secrets.token_urlsafe(32)
+        db.add(
+            KnownDevice(
+                token_hash=_token_hash(new_device_token),
+                user_id=user_id,
+                created_at=now,
+                expires_at=now + DEVICE_LIFETIME,
+            )
+        )
+    # Tidy up: sign-ins and known devices that have expired.
     db.execute(delete(UserSession).where(UserSession.expires_at < now))
+    db.execute(delete(KnownDevice).where(KnownDevice.expires_at < now))
+    return token, new_device_token
+
+
+def valid_device_tokens(db: Session, tokens: list[str]) -> list[str]:
+    """The tokens (in their order) that are still a known device of some account."""
+    hashes = {_token_hash(t): t for t in tokens if 0 < len(t) <= 100}
+    if not hashes:
+        return []
+    live = set(
+        db.scalars(
+            select(KnownDevice.token_hash).where(
+                KnownDevice.token_hash.in_(list(hashes)), KnownDevice.expires_at > datetime.now(UTC)
+            )
+        )
+    )
+    return [t for h, t in hashes.items() if h in live]
+
+
+def change_own_pin(
+    db: Session,
+    user: CurrentUser,
+    current_secret: str | None,
+    new_pin: str | None,
+    display_name: str | None = None,
+    device_tokens: list[str] | None = None,
+) -> tuple[CurrentUser, str, str]:
+    """Set, change or clear (new_pin None) your own PIN. Needs your current PIN
+    or old password if you have one, so a browser someone left signed in
+    can't be used to take the profile over. Kids can't (an adult manages
+    their profile). Every other browser is signed out; this one gets a fresh
+    sign-in and known-device token: (person, session token, device token).
+    Saved in one go, under a lock on the account's row."""
+    if user.is_kid:
+        raise AuthError(403, "Ask an adult to change your PIN.")
+    if new_pin:
+        check_new_pin(new_pin)
+    row = _locked_user(db, user.id)
+    if row is None:
+        raise AuthError(404, "No such account.")
+    if row.is_kid:  # made a kid since this request started
+        db.rollback()
+        raise AuthError(403, "Ask an adult to change your PIN.")
+    try:
+        # Checked against the PIN as it is now, after any change that got here first.
+        _check_secret(db, row, row.id, current_secret, device_tokens)
+    except AuthError as error:
+        db.rollback()  # release the lock
+        if error.status_code == 401:
+            raise AuthError(403, "Your current PIN isn't right.") from error
+        raise
+    _set_pin(row, new_pin)
+    if display_name is not None:
+        row.display_name = _clean_display_name(display_name, row.username)
+    _forget_sign_ins(db, row.id)
+    token, device_token = _start_session(db, row.id, None)
     db.commit()
-    return token, _snapshot(user), False
+    assert device_token is not None  # always new: the change forgot every device
+    return _snapshot(row), token, device_token
 
 
 def user_for_token(db: Session, token: str | None) -> CurrentUser | None:
@@ -551,27 +756,31 @@ def logout(db: Session, token: str | None) -> None:
 # ---------------------------------------------------------------------------
 
 
-def create_admin_unlock(db: Session, kid: CurrentUser, admin_profile_id: int, pin: str | None, address: str) -> str:
+def _admin_or_none(db: Session, admin_profile_id: int) -> User | None:
+    admin = db.get(User, admin_profile_id)
+    return admin if admin is not None and admin.is_admin else None
+
+
+def _confirm_admin(db: Session, admin_profile_id: int, secret: str | None, device_tokens: list[str] | None) -> User:
+    """The administrator, after checking their PIN (on their one shared count)."""
+    admin = _admin_or_none(db, admin_profile_id)
+    try:
+        _check_secret(db, admin, admin_profile_id, secret, device_tokens)
+    except AuthError as error:
+        if error.status_code == 401:
+            raise AuthError(401, "Wrong administrator PIN.") from error
+        raise
+    assert admin is not None
+    return admin
+
+
+def create_admin_unlock(
+    db: Session, kid: CurrentUser, admin_profile_id: int, pin: str | None, device_tokens: list[str] | None = None
+) -> str:
     """Unlock Admin search on a kids' profile. Admin PIN only if that admin uses one."""
     if not kid.is_kid:
         raise AuthError(409, "Admin search unlock is only for kids' profiles.")
-    key = (f"admin-unlock:{admin_profile_id}", address)
-    with _failures_lock:
-        if len(_recent_failures(key)) >= MAX_FAILED_LOGINS:
-            raise AuthError(429, "Too many wrong PINs. Wait 15 minutes and try again.")
-    admin = db.get(User, admin_profile_id)
-    if admin is None or not admin.is_admin:
-        with _failures_lock:
-            _failures[key] = [*_recent_failures(key), time.monotonic()]
-        raise AuthError(401, "Wrong administrator PIN.")
-    if admin.uses_pin:
-        cleaned = (pin or "").strip()[:PASSWORD_MAX_LENGTH]
-        if not verify_password(cleaned, admin.password_hash):
-            with _failures_lock:
-                _failures[key] = [*_recent_failures(key), time.monotonic()]
-            raise AuthError(401, "Wrong administrator PIN.")
-    with _failures_lock:
-        _failures.pop(key, None)
+    admin = _confirm_admin(db, admin_profile_id, pin, device_tokens)
     token = secrets.token_urlsafe(32)
     expires = datetime.now(UTC) + ADMIN_UNLOCK_LIFETIME
     with _admin_unlocks_lock:
@@ -611,37 +820,21 @@ def reset_pin_with_admin(
     admin_profile_id: int,
     admin_pin: str | None,
     new_pin: str | None,
-    address: str,
     *,
     clear_pin: bool = False,
+    device_tokens: list[str] | None = None,
 ) -> CurrentUser:
     """Set or clear a profile PIN after an administrator confirms (PIN if they use one)."""
-    key = (f"reset-pin:{admin_profile_id}", address)
-    with _failures_lock:
-        if len(_recent_failures(key)) >= MAX_FAILED_LOGINS:
-            raise AuthError(429, "Too many wrong PINs. Wait 15 minutes and try again.")
-    admin = db.get(User, admin_profile_id)
-    target = db.get(User, profile_id)
-    if admin is None or not admin.is_admin:
-        with _failures_lock:
-            _failures[key] = [*_recent_failures(key), time.monotonic()]
-        raise AuthError(401, "Wrong administrator PIN.")
-    if admin.uses_pin:
-        cleaned_admin = (admin_pin or "").strip()[:PASSWORD_MAX_LENGTH]
-        if not verify_password(cleaned_admin, admin.password_hash):
-            with _failures_lock:
-                _failures[key] = [*_recent_failures(key), time.monotonic()]
-            raise AuthError(401, "Wrong administrator PIN.")
+    if not clear_pin and (new_pin or "").strip():
+        check_new_pin(new_pin or "")
+    _confirm_admin(db, admin_profile_id, admin_pin, device_tokens)
+    target = _locked_user(db, profile_id)
     if target is None:
         raise AuthError(404, "No such profile.")
-    with _failures_lock:
-        _failures.pop(key, None)
-    if clear_pin or not (new_pin or "").strip():
-        target.password_hash, target.uses_pin = _pin_or_open(None)
-    else:
-        target.password_hash = hash_password(check_new_pin(new_pin or ""))
-        target.uses_pin = True
-    db.execute(delete(UserSession).where(UserSession.user_id == target.id))
+    if target.is_kid and not clear_pin and (new_pin or "").strip():
+        raise AuthError(409, "Kids' profiles don't use a PIN.")
+    _set_pin(target, None if clear_pin else new_pin)
+    _forget_sign_ins(db, target.id)
     db.commit()
     return _snapshot(target)
 

@@ -35,9 +35,7 @@ def snapshot(db: Session) -> dict:
     kids = db.scalar(select(func.count()).select_from(User).where(User.is_kid.is_(True))) or 0
     adults = profiles - kids
 
-    active_sessions = (
-        db.scalar(select(func.count()).select_from(UserSession).where(UserSession.expires_at > now)) or 0
-    )
+    active_sessions = db.scalar(select(func.count()).select_from(UserSession).where(UserSession.expires_at > now)) or 0
 
     recent_rows = db.execute(
         select(WatchProgress, User, MediaItem)
@@ -70,6 +68,9 @@ def snapshot(db: Session) -> dict:
             MediaItem.show_title,
             MediaItem.episode_title,
             func.count(WatchProgress.id).label("watches"),
+            # Counted in the same query (one query for the whole top ten,
+            # instead of one more per title).
+            func.count(WatchProgress.id).filter(WatchProgress.completed.is_(True)).label("completions"),
         )
         .join(WatchProgress, WatchProgress.media_id == MediaItem.id)
         .group_by(
@@ -89,27 +90,18 @@ def snapshot(db: Session) -> dict:
         title = row.metadata_title or row.title
         if row.media_type == "episode" and row.show_title:
             title = f"{row.metadata_title or row.show_title}: {row.episode_title or row.title}"
-        completions = (
-            db.scalar(
-                select(func.count())
-                .select_from(WatchProgress)
-                .where(WatchProgress.media_id == row.id, WatchProgress.completed.is_(True))
-            )
-            or 0
-        )
         top_titles.append(
             {
                 "media_id": row.id,
                 "title": title,
                 "watches": int(row.watches),
-                "completions": int(completions),
+                "completions": int(row.completions or 0),
             }
         )
 
-    request_counts = {
-        status: db.scalar(select(func.count()).select_from(MediaRequest).where(MediaRequest.status == status)) or 0
-        for status in ("sent", "pending", "failed", "available")
-    }
+    request_rows = db.execute(select(MediaRequest.status, func.count()).group_by(MediaRequest.status)).all()
+    found = {status: int(count) for status, count in request_rows}
+    request_counts = {status: found.get(status, 0) for status in ("sent", "pending", "failed", "available")}
 
     channels = db.scalar(select(func.count()).select_from(LiveChannel)) or 0
 

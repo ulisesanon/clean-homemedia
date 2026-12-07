@@ -44,7 +44,8 @@ export type SubtitleTrack = {
 export type MediaItem = {
   id: number;
   title: string;
-  file_path: string;
+  // e.g. "mp4" or "mkv" (the server keeps the file's path to itself).
+  file_extension: string;
   container_format: string | null;
   duration_seconds: number | null;
   video_codec: string | null;
@@ -58,9 +59,6 @@ export type MediaItem = {
   season_number: number | null;
   episode_number: number | null;
   year: number | null;
-  chapters: Chapter[] | null;
-  subtitle_tracks: SubtitleTrack[] | null;
-  audio_tracks: AudioTrack[] | null;
   tmdb_id: number | null;
   tmdb_type: "movie" | "tv" | null;
   metadata_title: string | null;
@@ -120,6 +118,8 @@ export type User = {
   max_rating_level: number;
   avatar_color?: string;
   uses_pin?: boolean;
+  // Signs in with the password from before PINs (until a PIN is set).
+  password_login?: boolean;
 };
 
 export type PublicProfile = {
@@ -129,6 +129,8 @@ export type PublicProfile = {
   is_admin: boolean;
   avatar_color: string;
   uses_pin: boolean;
+  // Signs in with the password from before PINs (until a PIN is set).
+  password_login?: boolean;
 };
 
 export type AuthStatus = { user: User | null; needs_setup: boolean; admin_search_unlocked: boolean };
@@ -170,8 +172,17 @@ export class ApiError extends Error {
 }
 
 export const getHealth = () => call<Health>("/health");
+// Match the catalog version in backend/app/routes_library.py.
 export const getMedia = (includeHidden = false) =>
-  call<MediaItem[]>(`/api/media${includeHidden ? "?include_hidden=true" : ""}`);
+  call<MediaItem[]>(`/api/media?version=2${includeHidden ? "&include_hidden=true" : ""}`);
+// Chapters and track lists come per video (the library list leaves them out).
+export type MediaTracks = {
+  media_id: number;
+  chapters: Chapter[];
+  audio_tracks: AudioTrack[];
+  subtitle_tracks: SubtitleTrack[];
+};
+export const getTracks = (id: number, signal?: AbortSignal) => call<MediaTracks>(`/api/media/${id}/tracks`, { signal });
 export const getLibraryStatus = () => call<LibraryStatus>("/api/library/status");
 export const setWatched = (id: number, watched: boolean) =>
   call<Progress>(`/api/media/${id}/watched`, json("PUT", { watched }));
@@ -196,14 +207,19 @@ export const setupFirstAccount = (displayName: string, pin: string | null, setup
     "/api/auth/setup",
     json("POST", { display_name: displayName, pin: pin || null, setup_code: setupCode }),
   );
-export const signInProfile = (profileId: number, pin?: string) =>
+// password: only for profiles that still use their password from before PINs.
+export const signInProfile = (profileId: number, pin?: string, password?: string) =>
   call<{ user: User; must_set_pin: boolean }>(
     "/api/auth/login",
-    json("POST", pin ? { profile_id: profileId, pin } : { profile_id: profileId }),
+    json("POST", { profile_id: profileId, ...(pin ? { pin } : {}), ...(password ? { password } : {}) }),
   );
 export const signOut = () => call<{ signed_out: boolean }>("/api/auth/logout", { method: "POST" });
-export const changeOwnPin = (pin: string) => call<User>("/api/auth/password", json("POST", { pin }));
-export const clearOwnPin = () => call<User>("/api/auth/password", json("POST", { clear_pin: true }));
+// Changing or clearing your own PIN needs your current PIN (or old password)
+// when you have one; leave it null on an open profile.
+export const changeOwnPin = (currentPin: string | null, pin: string) =>
+  call<User>("/api/auth/password", json("POST", { current_pin: currentPin, pin }));
+export const clearOwnPin = (currentPin: string | null) =>
+  call<User>("/api/auth/password", json("POST", { current_pin: currentPin, clear_pin: true }));
 export const listAdmins = () => call<{ admins: PublicProfile[] }>("/api/auth/admins");
 export const unlockAdminSearch = (adminProfileId: number, pin?: string) =>
   call<{ admin_search_unlocked: boolean }>(

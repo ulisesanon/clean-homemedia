@@ -119,6 +119,18 @@ class MediaItem(Base):
     metadata_status: Mapped[str | None] = mapped_column(String(16))
     metadata_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
+    @property
+    def file_extension(self) -> str:
+        """The file's extension in small letters, without the dot ("mp4", "mkv"; "" if none).
+
+        The page only needs this (to decide whether the browser can play the
+        file directly), so it gets this instead of the server-side path.
+        """
+        # Plain string work (PurePosixPath took a tenth of /api/media's time for 5,000 titles).
+        name = self.file_path.rpartition("/")[2]
+        stem, dot, extension = name.rpartition(".")
+        return extension.lower() if dot and stem else ""
+
 
 class WatchProgress(Base):
     """Where one person stopped in one video (one row per person per video)."""
@@ -292,6 +304,10 @@ class WatchPartyMember(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     # ondelete="CASCADE": deleting a room removes its member list with it.
     room_id: Mapped[int] = mapped_column(ForeignKey("watch_party_rooms.id", ondelete="CASCADE"), index=True)
+    # Whose member this is. Only they can reuse it or act as it (see
+    # watchparty.join_room and own_member). Empty for rows made before this
+    # column existed; those are pruned after an hour idle anyway.
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     display_name: Mapped[str] = mapped_column(String(50))
     # When this person was last heard from (server clock, UTC). Used to tell
     # who is still around.
@@ -310,8 +326,12 @@ class User(Base):
     # Never the PIN itself: a scrypt "hash" that can check a PIN but can't
     # be turned back into it. (Column name kept from the old password era.)
     password_hash: Mapped[str] = mapped_column(String(255))
-    # False until a 4- or 6-digit PIN has been set (legacy password accounts).
+    # Whether the tile asks for a secret (a PIN, or the old password below).
+    # False = an open profile that unlocks on a tap.
     uses_pin: Mapped[bool] = mapped_column(default=True)
+    # True for accounts from before PINs: password_hash still holds their old
+    # password, which keeps working (and is asked for) until a PIN is set.
+    password_login: Mapped[bool] = mapped_column(default=False)
     is_admin: Mapped[bool] = mapped_column(default=False)
     # Kids' lock: a kid only sees titles rated at or below max_rating_level
     # (1 = little kids, 2 = PG, 3 = PG-13 / TV-14, 4 = everything). Titles
@@ -327,6 +347,23 @@ class UserSession(Base):
     to sign in."""
 
     __tablename__ = "user_sessions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class KnownDevice(Base):
+    """A browser that has signed in to an account before (see auth.login).
+
+    Wrong passwords typed on a known device only slow down that device, so
+    someone guessing from elsewhere can't lock the owner out. The browser
+    keeps a random token in a cookie; only its hash is stored here.
+    """
+
+    __tablename__ = "known_devices"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)

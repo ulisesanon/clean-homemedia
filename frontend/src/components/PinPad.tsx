@@ -3,6 +3,7 @@
 // TV-friendly numeric PIN pad. Accepts 4 or 6 digits; parent submits when ready.
 
 import { Delete } from "lucide-react";
+import { useState } from "react";
 
 type Props = {
   value: string;
@@ -70,5 +71,50 @@ export function PinPad({ value, onChange, maxLength = 6, disabled = false, label
         })}
       </div>
     </div>
+  );
+}
+
+// For accounts from before PINs: they keep signing in with their old password
+// until someone sets a PIN, so upgrading never leaves an account open.
+export function OldPasswordForm({
+  onSubmit,
+  disabled = false,
+  label = "Password",
+}: {
+  onSubmit: (password: string) => void;
+  disabled?: boolean;
+  label?: string;
+}) {
+  const [password, setPassword] = useState("");
+  return (
+    <form
+      className="space-y-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (password) onSubmit(password);
+      }}
+    >
+      <label className="block space-y-1.5 text-sm font-medium text-white/80">
+        <span>{label}</span>
+        <input
+          className="w-full rounded-xl bg-white/5 px-4 py-3 text-white ring-1 ring-white/10 outline-none focus:ring-2 focus:ring-accent"
+          type="password"
+          autoComplete="current-password"
+          data-testid="old-password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          disabled={disabled}
+          required
+        />
+      </label>
+      <p className="text-xs text-white/60">This profile still uses its password from before PINs. Set a PIN in your profile menu to use the keypad instead.</p>
+      <button
+        type="submit"
+        disabled={disabled || !password}
+        className="w-full rounded-xl bg-white px-4 py-3 font-semibold text-black disabled:opacity-50"
+      >
+        Continue
+      </button>
+    </form>
   );
 }

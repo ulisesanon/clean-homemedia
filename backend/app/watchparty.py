@@ -59,15 +59,15 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import anyio
-from fastapi import HTTPException, WebSocket
+from fastapi import WebSocket
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.websockets import WebSocketDisconnect
 
+from app import auth
 from app.db import SessionLocal
-from app.deps import check_viewable
-from app.models import MediaItem, WatchPartyMember, WatchPartyRoom
+from app.models import MediaItem, User, WatchPartyMember, WatchPartyRoom
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -276,8 +276,10 @@ def _forget_idle_rooms(db: Session, now: datetime) -> None:
     )
 
 
-def create_room(db: Session, media_id: int, host_label: str | None, display_name: str | None) -> tuple[dict, dict]:
-    """Make a room (and its first member). Returns (room state, that member)."""
+def create_room(
+    db: Session, media_id: int, host_label: str | None, display_name: str | None, user_id: int | None = None
+) -> tuple[dict, dict]:
+    """Make a room (and its first member, owned by user_id). Returns (room state, that member)."""
     media = db.get(MediaItem, media_id)
     if media is None:
         raise WatchPartyError(404, "No video with that id in the catalog.")
@@ -304,7 +306,7 @@ def create_room(db: Session, media_id: int, host_label: str | None, display_name
             continue  # someone else has this code (very unlikely); pick another
     else:
         raise WatchPartyError(503, "Couldn't find a free room code. Try again.")
-    member = WatchPartyMember(room_id=room.id, display_name=name, last_seen_at=now)
+    member = WatchPartyMember(room_id=room.id, user_id=user_id, display_name=name, last_seen_at=now)
     db.add(member)
     db.commit()
     return room_state(db, room, set()), {"id": member.id, "display_name": member.display_name}
@@ -341,6 +343,29 @@ def _following_episode(db: Session, current: MediaItem) -> MediaItem | None:
         if row.id == current.id and index + 1 < len(ordered):
             return ordered[index + 1]
     return None
+
+
+def _check_everyone_may_view(db: Session, room: WatchPartyRoom, connected: set[int], item: MediaItem) -> None:
+    """Refuse a new video that someone watching in the room may not see.
+
+    The episode plays on every connected viewer's screen, so the kids' lock of
+    each of them applies, not only that of whoever chose it."""
+    if not connected:
+        return
+    user_ids = set(
+        db.scalars(
+            select(WatchPartyMember.user_id).where(
+                WatchPartyMember.room_id == room.id,
+                WatchPartyMember.id.in_(connected),
+                WatchPartyMember.user_id.is_not(None),
+            )
+        )
+    )
+    if not user_ids:
+        return
+    for viewer in db.scalars(select(User).where(User.id.in_(user_ids), User.is_kid.is_(True))):
+        if not auth.may_view(auth.snapshot(viewer), item.certification):
+            raise WatchPartyError(403, "Someone in this party can't watch that episode on their profile.")
 
 
 def apply_event(
@@ -380,6 +405,7 @@ def apply_event(
         nxt = _following_episode(db, current) if current is not None else None
         if nxt is None or nxt.id != media_id:
             raise WatchPartyError(422, "That isn't the next episode of this show.")
+        _check_everyone_may_view(db, room, connected, nxt)
         room.media_id = nxt.id
         room.position_seconds = 0.0
         room.is_playing = True
@@ -418,26 +444,49 @@ def touch_member(db: Session, room_code: str, member_id: int) -> None:
 
 
 def join_room(
-    db: Session, code: str | None, display_name: str | None, member_id: int | None, connected: set[int]
+    db: Session,
+    code: str | None,
+    display_name: str | None,
+    member_id: int | None,
+    connected: set[int],
+    user_id: int | None = None,
 ) -> dict:
     """Add someone to a room (or welcome back an existing member). Returns the member.
 
-    An existing member id is only reused if no open connection is using it.
-    Otherwise (say, the same link open in two tabs) the newcomer gets their
-    own member: two connections sharing one would delete it when the first
-    one left, removing the other, still-connected one from the room.
+    An existing member id is only reused if no open connection is using it,
+    and only by the person it belongs to (user_id), so nobody can take over
+    someone else's place in the room. Otherwise (say, the same link open in
+    two tabs) the newcomer gets their own member: two connections sharing one
+    would delete it when the first one left, removing the other,
+    still-connected one from the room.
     """
     room = _find_room(db, code)
     now = utcnow()
     member = db.get(WatchPartyMember, member_id) if member_id and member_id not in connected else None
-    if member is None or member.room_id != room.id:
-        member = WatchPartyMember(room_id=room.id, display_name=clean_name(display_name, "Guest"), last_seen_at=now)
+    if member is None or member.room_id != room.id or member.user_id != user_id:
+        member = WatchPartyMember(
+            room_id=room.id, user_id=user_id, display_name=clean_name(display_name, "Guest"), last_seen_at=now
+        )
         db.add(member)
     else:
         member.last_seen_at = now
         member.display_name = clean_name(display_name, member.display_name)
     db.commit()
     return {"id": member.id, "display_name": member.display_name}
+
+
+def own_member(db: Session, code: str | None, member_id: int, user_id: int) -> int | None:
+    """member_id if it's this person's own member of this room, else None.
+
+    A playback change sent over HTTP names its member id in the request, so
+    it's checked here: nobody can act in someone else's name (the id is used
+    to tell who made a change, and for each player's echo guard).
+    """
+    member = db.get(WatchPartyMember, member_id)
+    if member is None or member.user_id != user_id:
+        return None
+    room = db.scalar(select(WatchPartyRoom.id).where(WatchPartyRoom.room_code == code))
+    return member_id if room is not None and member.room_id == room else None
 
 
 def leave_room(db: Session, member_id: int) -> None:
@@ -601,7 +650,7 @@ async def handle_websocket(
     display_name: str | None,
     member_id: int | None,
     client_id: str | None,
-    viewer=None,
+    user_id: int | None = None,
 ) -> None:
     """Look after one viewer's live connection, from joining until leaving.
 
@@ -624,7 +673,7 @@ async def handle_websocket(
     refused: WatchPartyError | None = None
     async with hub.membership(code or ""):
         try:
-            member = await run_db(join_room, code, display_name, member_id, hub.connected_member_ids(code))
+            member = await run_db(join_room, code, display_name, member_id, hub.connected_member_ids(code), user_id)
         except WatchPartyError as error:
             refused = error
         else:
@@ -653,7 +702,7 @@ async def handle_websocket(
             except Exception:
                 return  # gone already (or too slow); tidied up below
         await hub.broadcast(code, {"type": "member_joined", "member": member, "room": state}, exclude=connection)
-        await _conversation(code, connection, viewer)
+        await _conversation(code, connection)
     except WebSocketDisconnect:
         pass  # they left; tidied up below
     except Exception:
@@ -685,7 +734,7 @@ async def handle_websocket(
             logger.info("Watch party %s: %s left", code, member["display_name"])
 
 
-async def _conversation(code: str, connection: Connection, viewer=None) -> None:
+async def _conversation(code: str, connection: Connection) -> None:
     """Read messages from one viewer until they disconnect."""
     websocket = connection.websocket
     while True:
@@ -699,11 +748,6 @@ async def _conversation(code: str, connection: Connection, viewer=None) -> None:
             if not _within_rate_limit(connection):
                 raise WatchPartyError(429, "Too many messages; slow down (send seeks when dragging stops).")
             event_type, position, is_playing, client_id, media_id = _read_event(text)
-            if event_type == "media" and media_id is not None and viewer is not None:
-                try:
-                    await anyio.to_thread.run_sync(check_viewable, viewer, media_id)
-                except HTTPException as error:
-                    raise WatchPartyError(404, "That episode isn't available on this profile.") from error
             state, changed = await run_db(
                 apply_event,
                 code,

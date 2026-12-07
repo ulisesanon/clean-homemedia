@@ -22,7 +22,7 @@ COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "").strip().lower() in ("1", "tr
 class PinLoginIn(BaseModel):
     profile_id: int = Field(ge=1, le=MAX_ROW_ID)
     pin: str | None = Field(default=None, min_length=4, max_length=6)
-    # Only for profiles that still have an old long password (needs_pin).
+    # Only for profiles that still have their password from before PINs (password_login).
     password: str | None = Field(default=None, min_length=1, max_length=auth.PASSWORD_MAX_LENGTH)
 
 
@@ -42,6 +42,15 @@ class NewUserIn(BaseModel):
     max_rating_level: int = Field(default=4, ge=1, le=4)
 
 
+class OwnChangesIn(BaseModel):
+    display_name: str | None = Field(default=None, max_length=50)
+    # Changing or clearing your own PIN needs your current PIN (or old
+    # password) if you have one (see auth.change_own_pin).
+    current_pin: str | None = Field(default=None, max_length=auth.PASSWORD_MAX_LENGTH)
+    pin: str | None = Field(default=None, max_length=6)
+    clear_pin: bool = False
+
+
 class UserChangesIn(BaseModel):
     display_name: str | None = Field(default=None, max_length=50)
     pin: str | None = Field(default=None, max_length=6)
@@ -56,13 +65,14 @@ class UserChangesIn(BaseModel):
 
 class AdminUnlockIn(BaseModel):
     admin_profile_id: int = Field(ge=1, le=MAX_ROW_ID)
-    pin: str | None = Field(default=None, max_length=6)
+    # The administrator's PIN, or old password if they haven't set a PIN yet.
+    pin: str | None = Field(default=None, max_length=auth.PASSWORD_MAX_LENGTH)
 
 
 class ResetPinIn(BaseModel):
     profile_id: int = Field(ge=1, le=MAX_ROW_ID)
     admin_profile_id: int = Field(ge=1, le=MAX_ROW_ID)
-    admin_pin: str | None = Field(default=None, max_length=6)
+    admin_pin: str | None = Field(default=None, max_length=auth.PASSWORD_MAX_LENGTH)
     new_pin: str | None = Field(default=None, max_length=6)
     clear_pin: bool = False
 
@@ -95,12 +105,41 @@ def _set_admin_unlock_cookie(response: Response, token: str, request: Request) -
     )
 
 
+def _device_tokens(request: Request) -> list[str]:
+    """The known-device tokens this browser holds (one per account it signed in to)."""
+    value = request.cookies.get(auth.DEVICE_COOKIE, "")[:2000]
+    return [t for t in value.split(".") if t][: auth.MAX_DEVICE_TOKENS]
+
+
+def _remember_device(db: Session, response: Response, request: Request, device_token: str | None) -> None:
+    """Re-send the known-device cookie after a sign-in (renewing its lifetime),
+    with the new token added if there is one. Tokens that no longer count
+    (expired, or from before a PIN change) are dropped first, so they
+    never push out another account's valid one."""
+    kept = auth.valid_device_tokens(db, _device_tokens(request))
+    # Newest last; the oldest is forgotten past MAX_DEVICE_TOKENS accounts.
+    tokens = [*kept, device_token][-auth.MAX_DEVICE_TOKENS :] if device_token else kept
+    if not tokens:
+        return
+    response.set_cookie(
+        auth.DEVICE_COOKIE,
+        ".".join(tokens),
+        max_age=int(auth.DEVICE_LIFETIME.total_seconds()),
+        httponly=True,
+        samesite="lax",
+        secure=_cookie_secure(request),
+        path="/api/auth",  # only sign-in and PIN checks need it
+    )
+
+
 @router.get("/api/auth/status")
-def auth_status(request: Request, user: Annotated[CurrentUser | None, Depends(optional_user)], db: Session = Depends(get_db)) -> dict:
+def auth_status(
+    request: Request, user: Annotated[CurrentUser | None, Depends(optional_user)], db: Session = Depends(get_db)
+) -> dict:
     """Who is signed in (or null), whether setup is needed, and admin-search unlock."""
     unlocked = bool(user and auth.admin_unlock_active(request.cookies.get(auth.ADMIN_UNLOCK_COOKIE), user))
     return {
-        "user": user.as_dict() if user else None,
+        "user": _with_secret_fields(db, user.id) if user else None,
         "needs_setup": not auth.has_users(db),
         "admin_search_unlocked": unlocked,
     }
@@ -132,28 +171,43 @@ def add_household_profile(body: HouseholdProfileIn, db: Session = Depends(get_db
         is_kid=body.is_kid,
         max_rating_level=body.max_rating_level,
     )
-    row = db.get(UserRow, user.id)
-    return {**user.as_dict(), "uses_pin": bool(row.uses_pin) if row else False}
+    return _with_secret_fields(db, user.id)
+
+
+def _with_secret_fields(db: Session, user_id: int) -> dict:
+    row = db.get(UserRow, user_id)
+    if row is None:
+        raise auth.AuthError(404, "No such account.")
+    db.refresh(row)
+    return auth.secret_fields(row)
 
 
 @router.post("/api/auth/setup", status_code=201)
 def setup(body: FirstAccountIn, request: Request, response: Response, db: Session = Depends(get_db)) -> dict:
-    """Create the first account (an administrator) with a PIN and sign in."""
-    created = auth.create_first_admin(db, body.pin, body.display_name, body.setup_code, _address(request), body.username)
-    token, user, _must = auth.login(db, created.id, _address(request), pin=body.pin)
+    """Create the first account (an administrator) with a PIN and sign in.
+
+    Only works while there are no accounts, and needs the setup code from the
+    backend's log (403 if it's wrong), so another device on the network can't
+    claim the server first.
+    """
+    user = auth.create_first_admin(db, body.pin, body.display_name, body.setup_code, _address(request), body.username)
+    # Signed in directly: the setup code proved who this is.
+    token, device_token = auth.start_session(db, user.id)
     _set_session_cookie(response, token, request)
-    return {"user": user.as_dict(), "must_set_pin": False}
+    _remember_device(db, response, request, device_token)
+    return {"user": _with_secret_fields(db, user.id), "must_set_pin": False}
 
 
 @router.post("/api/auth/login")
 def login(body: PinLoginIn, request: Request, response: Response, db: Session = Depends(get_db)) -> dict:
-    token, user, must_set_pin = auth.login(
-        db, body.profile_id, _address(request), pin=body.pin, password=body.password
+    token, user, device_token = auth.login(
+        db, body.profile_id, pin=body.pin, password=body.password, device_tokens=_device_tokens(request)
     )
     _set_session_cookie(response, token, request)
+    _remember_device(db, response, request, device_token)
     response.delete_cookie(auth.ADMIN_UNLOCK_COOKIE, path="/")
     auth.clear_admin_unlock(request.cookies.get(auth.ADMIN_UNLOCK_COOKIE))
-    return {"user": user.as_dict(), "must_set_pin": must_set_pin}
+    return {"user": _with_secret_fields(db, user.id), "must_set_pin": False}
 
 
 @router.post("/api/auth/logout")
@@ -174,8 +228,10 @@ def admins(user: User, db: Session = Depends(get_db)) -> dict:
 
 
 @router.post("/api/auth/admin-unlock")
-def admin_unlock(body: AdminUnlockIn, request: Request, response: Response, user: User, db: Session = Depends(get_db)) -> dict:
-    token = auth.create_admin_unlock(db, user, body.admin_profile_id, body.pin, _address(request))
+def admin_unlock(
+    body: AdminUnlockIn, request: Request, response: Response, user: User, db: Session = Depends(get_db)
+) -> dict:
+    token = auth.create_admin_unlock(db, user, body.admin_profile_id, body.pin, _device_tokens(request))
     _set_admin_unlock_cookie(response, token, request)
     return {"admin_search_unlocked": True}
 
@@ -196,10 +252,10 @@ def reset_pin(body: ResetPinIn, request: Request, db: Session = Depends(get_db))
         body.admin_profile_id,
         body.admin_pin,
         body.new_pin,
-        _address(request),
         clear_pin=body.clear_pin,
+        device_tokens=_device_tokens(request),
     )
-    return {"ok": True, "profile": {**user.as_dict(), "uses_pin": bool(db.get(UserRow, user.id).uses_pin)}}
+    return {"ok": True, "profile": _with_secret_fields(db, user.id)}
 
 
 @router.get("/api/admin/analytics")
@@ -218,31 +274,30 @@ def add_user(body: NewUserIn, _admin: Admin, db: Session = Depends(get_db)) -> d
     user = auth.create_user(
         db, body.pin, body.display_name, body.is_admin, body.is_kid, body.max_rating_level, body.username
     )
-    row = db.get(UserRow, user.id)
-    return {**user.as_dict(), "uses_pin": bool(row.uses_pin) if row else False}
+    return _with_secret_fields(db, user.id)
 
 
 @router.patch("/api/users/{user_id}")
 def change_user(user_id: UserId, body: UserChangesIn, admin: Admin, db: Session = Depends(get_db)) -> dict:
-    updated = auth.update_user(db, admin, user_id, body.model_dump(exclude_unset=True))
-    row = db.get(UserRow, user_id)
-    return {**updated.as_dict(), "uses_pin": bool(row.uses_pin) if row else False}
+    if user_id == admin.id and (body.pin or body.password or body.clear_pin):
+        # Otherwise this would skip the current-PIN check of "Change my PIN".
+        raise auth.AuthError(409, 'Change your own PIN with "Change my PIN".')
+    auth.update_user(db, admin, user_id, body.model_dump(exclude_unset=True))
+    return _with_secret_fields(db, user_id)
 
 
 @router.post("/api/users/{user_id}/make-admin")
 def make_admin(user_id: UserId, admin: Admin, db: Session = Depends(get_db)) -> dict:
     """Transfer administrator rights to this profile (only one admin allowed)."""
-    updated = auth.transfer_admin(db, admin, user_id)
-    row = db.get(UserRow, user_id)
-    return {**updated.as_dict(), "uses_pin": bool(row.uses_pin) if row else False}
+    auth.transfer_admin(db, admin, user_id)
+    return _with_secret_fields(db, user_id)
 
 
 @router.post("/api/users/{user_id}/revoke-admin")
 def revoke_admin(user_id: UserId, admin: Admin, db: Session = Depends(get_db)) -> dict:
     """Remove administrator rights from another profile. You remain the admin."""
-    updated = auth.revoke_admin(db, admin, user_id)
-    row = db.get(UserRow, user_id)
-    return {**updated.as_dict(), "uses_pin": bool(row.uses_pin) if row else False}
+    auth.revoke_admin(db, admin, user_id)
+    return _with_secret_fields(db, user_id)
 
 
 @router.delete("/api/users/{user_id}")
@@ -252,15 +307,30 @@ def remove_user(user_id: UserId, admin: Admin, db: Session = Depends(get_db)) ->
 
 
 @router.post("/api/auth/password")
-def change_own_pin(body: UserChangesIn, user: User, db: Session = Depends(get_db)) -> dict:
-    """Anyone can set, change, or clear their own PIN (and display name)."""
-    changes = {
-        k: v for k, v in body.model_dump(exclude_unset=True).items() if k in ("pin", "password", "display_name", "clear_pin")
-    }
-    updated = auth.update_user(db, user, user.id, changes)
-    row = db.get(UserRow, user.id)
-    return {**updated.as_dict(), "uses_pin": bool(row.uses_pin) if row else False}
+def change_own_pin(
+    body: OwnChangesIn, user: User, request: Request, response: Response, db: Session = Depends(get_db)
+) -> dict:
+    """Anyone can change their own display name, and adults can set, change or
+    clear their own PIN if they give the current one (403 if it's wrong). A
+    new PIN signs out every other browser; this one stays signed in."""
+    if body.pin or body.clear_pin:
+        user, token, device_token = auth.change_own_pin(
+            db,
+            user,
+            body.current_pin,
+            None if body.clear_pin else body.pin,
+            body.display_name,
+            _device_tokens(request),
+        )
+        _set_session_cookie(response, token, request)
+        # This account's old token no longer counts and is dropped; others are kept.
+        _remember_device(db, response, request, device_token)
+    elif body.display_name is not None:
+        user = auth.update_user(db, user, user.id, {"display_name": body.display_name})
+    return _with_secret_fields(db, user.id)
 
 
 def _address(request: Request) -> str:
+    # Only the first-start setup code is counted per address (there's no
+    # account to count it against yet).
     return request.client.host if request.client else "unknown"

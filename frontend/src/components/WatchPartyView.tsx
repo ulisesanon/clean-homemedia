@@ -18,7 +18,7 @@
 import type Hls from "hls.js";
 import { Copy, LogIn, Play, SkipForward, Users } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { directStreamUrl, getParty, type MediaItem, type PartyRoom, partySocketUrl, subtitleUrl } from "@/lib/api";
+import { directStreamUrl, getParty, getTracks, type MediaItem, type MediaTracks, type PartyRoom, partySocketUrl, subtitleUrl } from "@/lib/api";
 import { displayTitle, languageName, nextEpisode, preferredSubtitle } from "@/lib/library";
 import { attachHls, browserCanPlayDirect, type CaptionCue, captionAt, loadSubtitleCues } from "@/lib/playback";
 import { cn } from "@/lib/utils";
@@ -67,7 +67,11 @@ export function WatchPartyView({ library, started }: Props) {
           <p className="w-full text-sm text-white/60">
             To start one, open a video and press &quot;Watch Party&quot;. To join, type the code someone shared with you.
           </p>
+          <label htmlFor="party-code" className="sr-only">
+            Party code
+          </label>
           <input
+            id="party-code"
             data-testid="party-code"
             value={code}
             onChange={(e) => setCode(e.target.value.toUpperCase())}
@@ -78,7 +82,11 @@ export function WatchPartyView({ library, started }: Props) {
           <button type="submit" className="flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-semibold text-black">
             <LogIn size={16} /> Join
           </button>
-          {error && <p className="w-full text-sm text-rose-300">{error}</p>}
+          {error && (
+            <p role="alert" className="w-full text-sm text-rose-300">
+              {error}
+            </p>
+          )}
         </form>
       )}
     </section>
@@ -104,9 +112,13 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
   const directOk = item ? browserCanPlayDirect(item.video_codec, item.audio_codec) : false;
   const [pickedMode, setPickedMode] = useState<{ id: number; mode: "direct" | "hls" } | null>(null);
   const mode: "direct" | "hls" = mediaId !== null && pickedMode?.id === mediaId ? pickedMode.mode : directOk ? "direct" : "hls";
-  const tracks = (item?.subtitle_tracks ?? []).filter((track) => track.supported);
+  // Subtitle tracks come per video (the library list leaves them out).
+  const [trackLists, setTrackLists] = useState<MediaTracks | null>(null);
+  const roomTracks = trackLists?.media_id === mediaId ? trackLists.subtitle_tracks : null;
+  const tracks = (roomTracks ?? []).filter((track) => track.supported);
   const [pickedSubtitle, setPickedSubtitle] = useState<{ id: number; track: string } | null>(null);
-  const subtitle = mediaId !== null && pickedSubtitle?.id === mediaId ? pickedSubtitle.track : preferredSubtitle(item?.subtitle_tracks);
+  const subtitle =
+    mediaId !== null && pickedSubtitle?.id === mediaId ? pickedSubtitle.track : roomTracks ? preferredSubtitle(roomTracks) : "off";
   const [cues, setCues] = useState<CaptionCue[]>([]);
   const [caption, setCaption] = useState("");
   const cuesRef = useRef<CaptionCue[]>([]);
@@ -151,12 +163,24 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
     socket.current = ws;
     ws.onopen = () => setConnection("connected");
     ws.onclose = (event) => {
+      // A connection this page closed itself (leaving, or React's development
+      // mode connecting twice) says nothing about the current one: its late
+      // "close" showed "closed" while the new connection was open (seen in the
+      // browser tests).
+      if (closedByUs) return;
       setConnection("closed");
-      if (!closedByUs) setNotice(event.reason || "The connection to the party closed.");
+      setNotice(event.reason || "The connection to the party closed.");
     };
     ws.onmessage = (event) => {
       const receivedAt = performance.now();
-      const message = JSON.parse(event.data as string);
+      let message;
+      try {
+        message = JSON.parse(event.data as string);
+      } catch {
+        // Not JSON (say, a proxy's error page): say so instead of getting stuck.
+        setNotice("The party sent something unreadable. If playback stops following, leave and join again.");
+        return;
+      }
       if (message.room) setRoom(message.room);
       const switching = message.room && message.room.media?.id !== loadedMedia.current;
       if (message.type === "snapshot" || (switching && (message.type === "state" || message.type === "ack" || message.type === "sync"))) {
@@ -226,6 +250,14 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
   useEffect(() => {
     cuesRef.current = cues;
   }, [cues]);
+
+  useEffect(() => {
+    if (mediaId === null) return;
+    const controller = new AbortController();
+    // Without the list there are just no subtitles to pick; playback is unaffected.
+    getTracks(mediaId, controller.signal).then(setTrackLists, () => undefined);
+    return () => controller.abort();
+  }, [mediaId]);
 
   useEffect(() => {
     setCaption("");
@@ -374,12 +406,16 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
         )}
       </div>
 
-      {notice && <p className="text-sm text-white/60" data-testid="party-notice">{notice}</p>}
+      <p role="status" className="text-sm text-white/60 empty:sr-only" data-testid="party-notice">
+        {notice}
+      </p>
       <ul className="flex flex-wrap gap-2" aria-label="In this party" data-testid="party-members">
         {room?.members.map((m) => (
-          <li key={m.id} className={cn("rounded-full px-3 py-1 text-sm", m.connected ? "bg-emerald-400/20 text-emerald-100" : "bg-white/10 text-white/50")}>
+          <li key={m.id} className={cn("rounded-full px-3 py-1 text-sm", m.connected ? "bg-emerald-400/20 text-emerald-100" : "bg-white/10 text-white/60")}>
             {m.display_name}
             {m.id === me.current ? " (you)" : ""}
+            {/* Not by colour alone (WCAG 1.4.1). */}
+            {m.connected ? "" : " (away)"}
           </li>
         ))}
       </ul>

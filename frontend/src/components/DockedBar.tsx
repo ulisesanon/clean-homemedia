@@ -23,7 +23,7 @@ export function DockedBar({ label, title, onExpand, onClose }: Props) {
   return (
     <div className="flex items-center gap-2 px-1" data-testid="docked-player">
       <div className="min-w-0 flex-1">
-        <p className="text-[10px] font-semibold tracking-widest text-white/40 uppercase">{label}</p>
+        <p className="text-[10px] font-semibold tracking-widest text-white/60 uppercase">{label}</p>
         <p className="truncate text-sm font-semibold text-white">{title}</p>
       </div>
       {onExpand && (

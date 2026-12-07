@@ -81,7 +81,7 @@ export function SearchBar({ onOpenLibraryHit, autoFocus = false }: Props) {
   return (
     <div ref={box} className="relative w-full">
       <label className="flex items-center gap-2 rounded-full bg-white/5 px-4 py-2 ring-1 ring-white/10 focus-within:ring-2 focus-within:ring-accent">
-        <Search size={16} className="text-white/50" />
+        <Search size={16} className="text-white/60" />
         <input
           data-testid="search-input"
           type="search"
@@ -90,11 +90,11 @@ export function SearchBar({ onOpenLibraryHit, autoFocus = false }: Props) {
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search movies and shows"
           aria-label="Search movies and shows"
-          className="w-full bg-transparent text-white outline-none placeholder:text-white/40"
+          className="w-full bg-transparent text-white outline-none placeholder:text-white/50"
         />
-        {loading && <Loader2 size={16} className="animate-spin text-white/50" />}
+        {loading && <Loader2 size={16} className="animate-spin text-white/60" />}
         {query && (
-          <button type="button" aria-label="Clear search" onClick={() => setQuery("")} className="text-white/50 hover:text-white">
+          <button type="button" aria-label="Clear search" onClick={() => setQuery("")} className="text-white/60 hover:text-white">
             <X size={16} />
           </button>
         )}
@@ -105,8 +105,8 @@ export function SearchBar({ onOpenLibraryHit, autoFocus = false }: Props) {
           {error && <p className="p-2 text-sm text-rose-300">{error}</p>}
           {results && (
             <>
-              <p className="px-2 pt-1 pb-2 text-xs font-semibold tracking-widest text-white/40 uppercase">In your library</p>
-              {results.library.length === 0 && <p className="px-2 pb-2 text-sm text-white/40">Nothing matching in your library.</p>}
+              <p className="px-2 pt-1 pb-2 text-xs font-semibold tracking-widest text-white/60 uppercase">In your library</p>
+              {results.library.length === 0 && <p className="px-2 pb-2 text-sm text-white/60">Nothing matching in your library.</p>}
               {results.library.map((hit) => (
                 <button
                   key={hit.kind === "movie" ? `m${hit.media_id}` : `s${hit.show_title}`}
@@ -118,15 +118,15 @@ export function SearchBar({ onOpenLibraryHit, autoFocus = false }: Props) {
                   className="flex w-full items-center gap-2 rounded-xl px-2 py-2 text-left text-white hover:bg-white/10"
                 >
                   <CheckCircle2 size={14} className="text-emerald-300" /> {hit.title}
-                  <span className="text-xs text-white/40">{hit.kind === "show" ? "Show" : "Movie"}</span>
+                  <span className="text-xs text-white/60">{hit.kind === "show" ? "Show" : "Movie"}</span>
                 </button>
               ))}
 
               {results.can_request && (
                 <>
-                  <p className="px-2 pt-3 pb-2 text-xs font-semibold tracking-widest text-white/40 uppercase">Not in your library</p>
+                  <p className="px-2 pt-3 pb-2 text-xs font-semibold tracking-widest text-white/60 uppercase">Not in your library</p>
                   {!results.tmdb && (
-                    <p className="px-2 pb-2 text-sm text-white/40">To find titles you don&apos;t have yet, add a TMDB key (TMDB_API_KEY) to .env.</p>
+                    <p className="px-2 pb-2 text-sm text-white/60">To find titles you don&apos;t have yet, add a TMDB key (TMDB_API_KEY) to .env.</p>
                   )}
                   {results.online_error && <p className="px-2 pb-2 text-sm text-amber-300">TMDB: {results.online_error}</p>}
                   {results.online.map((result) => (
@@ -136,9 +136,9 @@ export function SearchBar({ onOpenLibraryHit, autoFocus = false }: Props) {
               </span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-white">
-                          {result.title} {result.year && <span className="text-white/40">({result.year})</span>}
+                          {result.title} {result.year && <span className="text-white/60">({result.year})</span>}
                         </span>
-                        <span className="block text-xs text-white/40">{result.media_type === "tv" ? "Show" : "Movie"}</span>
+                        <span className="block text-xs text-white/60">{result.media_type === "tv" ? "Show" : "Movie"}</span>
                       </span>
                       {result.in_library ? (
                         <span className="flex items-center gap-1 text-xs text-emerald-300">

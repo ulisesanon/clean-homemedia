@@ -48,13 +48,13 @@ export function TvGuide({ rows, marks, playingId, onPlay }: Props) {
           ) : (
             <div className="flex aspect-video items-end bg-poster p-6">
               <p className="flex items-center gap-3 text-2xl font-semibold text-white">
-                <Tv size={28} className="text-white/40" aria-hidden /> {selected.block.title}
+                <Tv size={28} className="text-white/60" aria-hidden /> {selected.block.title}
               </p>
             </div>
           )}
         </div>
         <div className="space-y-3" data-testid="guide-preview">
-          <p className="text-xs font-semibold tracking-widest text-white/40 uppercase">Preview</p>
+          <p className="text-xs font-semibold tracking-widest text-white/60 uppercase">Preview</p>
           <h3 className="text-3xl font-bold tracking-tight text-balance text-white">{selected.block.title}</h3>
           <p className="text-sm text-white/70 tabular-nums">
             {selected.row.number} {selected.row.name}
@@ -78,7 +78,7 @@ export function TvGuide({ rows, marks, playingId, onPlay }: Props) {
 
       <div className="overflow-x-auto pb-2" data-testid="channel-list">
         <div className="space-y-2" style={{ minWidth: `calc(9.25rem + ${remForMinutes(timelineMinutes)})` }}>
-          <div className="grid grid-cols-[8.5rem_1fr] gap-3 text-xs text-white/40 tabular-nums">
+          <div className="grid grid-cols-[8.5rem_1fr] gap-3 text-xs text-white/60 tabular-nums">
             <span />
             <div className="flex">
               {marks.map((mark, index) => (
@@ -103,12 +103,12 @@ export function TvGuide({ rows, marks, playingId, onPlay }: Props) {
                     row.id === playingId ? "text-white" : "text-white/70",
                   )}
                 >
-                  <span className="w-7 text-white/45 tabular-nums">{row.number}</span>
+                  <span className="w-7 text-white/60 tabular-nums">{row.number}</span>
                   <span className="truncate">{row.name}</span>
                 </button>
               ) : (
                 <div className="flex items-center gap-2 px-2 text-sm text-white/70">
-                  <span className="w-7 text-white/45 tabular-nums">{row.number}</span>
+                  <span className="w-7 text-white/60 tabular-nums">{row.number}</span>
                   <span className="truncate">{row.name}</span>
                 </div>
               )}
@@ -163,7 +163,7 @@ function ProgramBlock({
     >
       <span className="block px-[min(0.75rem,10%)]">
         <span className="block truncate">{block.title}</span>
-        <span className={cn("block truncate text-xs font-medium tabular-nums", selected || playing ? "text-black/60" : "text-white/50")}>
+        <span className={cn("block truncate text-xs font-medium tabular-nums", selected || playing ? "text-black/60" : "text-white/60")}>
           {block.startLabel}
         </span>
       </span>

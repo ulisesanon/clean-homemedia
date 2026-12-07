@@ -74,7 +74,7 @@ export function PosterCard({ title, subtitle, posterPath, imageSrc, progress = 0
       </div>
       <div className="space-y-0.5 p-3">
         <p className="truncate text-sm font-semibold text-white">{title}</p>
-        {subtitle && <p className="truncate text-xs text-white/50">{subtitle}</p>}
+        {subtitle && <p className="truncate text-xs text-white/60">{subtitle}</p>}
       </div>
     </button>
   );

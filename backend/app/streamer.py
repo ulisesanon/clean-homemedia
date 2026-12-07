@@ -333,15 +333,59 @@ class Profile:
 QUALITY_HEIGHTS = {1080: "8M", 720: "3M", 480: "1500k"}
 _RECORD_NAME = re.compile(r"^current(-a\d{1,2}-(?:src|\d{3,4}))?\.json$", re.ASCII)
 
-# Set when a hardware conversion failed (e.g. the graphics card isn't visible
-# to the container): conversions then use the processor until the backend
-# restarts, instead of failing every time.
-_hardware_failed = False
+# Set when the graphics card itself couldn't be used (not visible to the
+# container, driver missing...): conversions then use the processor for
+# HARDWARE_RETRY_SECONDS, then the card is tried again. Only device and driver
+# errors count (_is_device_error); a file the card can't handle (an odd
+# format, a damaged file) falls back to the processor for that file alone,
+# so one bad file no longer turns the card off for everyone.
+HARDWARE_RETRY_SECONDS = 10 * 60
+_hardware_failed_until = 0.0  # time.monotonic() value; 0 = not failed
+
+# Phrases FFmpeg prints when the device or driver is unusable, as opposed to
+# a problem with one file. Lower case; matched anywhere in FFmpeg's output.
+_DEVICE_ERROR_PHRASES = (
+    # VAAPI (Intel/AMD)
+    "failed to initialise vaapi connection",
+    "no va display found",
+    "vainitialize failed",
+    "drm device",  # "Failed to open DRM device /dev/dri/..."
+    "for option 'vaapi_device'",  # the render node is missing or not readable
+    # NVENC / CUDA (NVIDIA)
+    "cannot load libcuda",
+    "cannot load libnvidia-encode",
+    # Not "No (NVENC) capable devices found": FFmpeg also prints it when the
+    # card is fine but can't do this one file (too big, 10-bit, 4:4:4), and
+    # the reason is only logged as a warning, which our -loglevel error hides.
+    # Treating it as a file problem costs at most one quick failed attempt per
+    # conversion if the card really is unusable; the other way round, one big
+    # file would send everything to the processor for 10 minutes (CodeRabbit).
+    "cuinit(0) failed",
+    "cuda_error_no_device",
+    "cuda_error_not_initialized",
+    "driver does not support the required nvenc api version",
+    # Either
+    "device creation failed",
+    "failed to create a hardware device",
+)
+
+
+def _is_device_error(stderr: str) -> bool:
+    """True when FFmpeg's output says the graphics card or its driver is unusable."""
+    text = stderr.lower()
+    return any(phrase in text for phrase in _DEVICE_ERROR_PHRASES)
+
+
+def _mark_hardware_failed() -> None:
+    global _hardware_failed_until
+    _hardware_failed_until = time.monotonic() + HARDWARE_RETRY_SECONDS
 
 
 def effective_hw_accel() -> str:
-    """The hardware actually used for converting ("none" after a hardware failure)."""
-    return "none" if _hardware_failed else TRANSCODE_HW_ACCEL
+    """The hardware actually used for converting ("none" for a while after a device error)."""
+    if TRANSCODE_HW_ACCEL != "none" and time.monotonic() < _hardware_failed_until:
+        return "none"
+    return TRANSCODE_HW_ACCEL
 
 
 def _scale(height: int | None, tail: str = "") -> str:
@@ -651,13 +695,13 @@ def _set_current(video_dir: Path, version: str, fingerprint: dict, profile: Prof
     # Guard against path traversal: the temporary file must resolve to a
     # location within the video directory before it is written.
     if os.path.commonpath([base_real, temporary_real]) != base_real:
-        raise Exception("Invalid file path")
+        raise StreamError(500, "Refusing to write a conversion record outside the cache folder.")
     record_path = video_dir / profile.record
     record_real = os.path.realpath(record_path)
     # Same check for the final record path, which the temporary file is
     # renamed onto, so neither the write nor the rename can escape video_dir.
     if os.path.commonpath([base_real, record_real]) != base_real:
-        raise Exception("Invalid file path")
+        raise StreamError(500, "Refusing to write a conversion record outside the cache folder.")
     temporary.write_text(json.dumps({"version": version, "source": fingerprint}))
     os.replace(temporary, record_path)
 
@@ -1065,12 +1109,17 @@ def _run_attempts(source: Path, work_dir: Path, profile: Profile) -> subprocess.
             if index:
                 logger.info("HLS: %s worked after an earlier way failed", description)
             return result
-        if options.get("accel", "none") != "none":
-            # The graphics card couldn't do it (not visible to the container,
-            # driver missing...). Use the processor from now on, so playback
-            # still works, until the backend restarts.
-            global _hardware_failed
-            _hardware_failed = True
+        if options.get("accel", "none") != "none" and _is_device_error(result.stderr):
+            # The graphics card itself is unusable (not visible to the
+            # container, driver missing...): use the processor for a while
+            # instead of failing on the card every time. Any other failure
+            # (this one file) just moves on to the processor for this file.
+            logger.warning(
+                "HLS: the graphics card (%s) isn't usable; using the processor for the next %d minutes",
+                options["accel"],
+                HARDWARE_RETRY_SECONDS // 60,
+            )
+            _mark_hardware_failed()
         if (work_dir / "index.m3u8").exists():
             # It failed part-way: segments are out and may be playing, so
             # starting over in this folder would mix two conversions. Report it.
@@ -1132,6 +1181,11 @@ def hls_file(media_id: int, file_name: str, version: str | None = None) -> Path:
 # file, "x0" = first subtitle file next to it.
 SUBTITLE_ID = re.compile(r"^[ex]\d{1,3}$", re.ASCII)
 SUBTITLE_TIMEOUT_SECONDS = 120
+# At most this many subtitle conversions at once (each is an FFmpeg process
+# that may read the whole film). More is refused straight away (503) rather
+# than queued, so no request thread waits (see the HLS notes in CLAUDE.md).
+MAX_SUBTITLE_CONVERSIONS = 4
+_subtitle_slots = threading.BoundedSemaphore(MAX_SUBTITLE_CONVERSIONS)
 
 
 def subtitle_file(db: Session, media_id: int, track_id: str) -> Path:
@@ -1167,6 +1221,16 @@ def subtitle_file(db: Session, media_id: int, track_id: str) -> Path:
     cached = cache_dir / f"{track_id}-{stat.st_size}-{int(stat.st_mtime)}.vtt"
     if cached.is_file():
         return cached
+    if not _subtitle_slots.acquire(blocking=False):
+        raise StreamError(503, "Several subtitles are being prepared already. Try again in a moment.")
+    try:
+        return _convert_subtitles(input_path, selector, cache_dir, cached)
+    finally:
+        _subtitle_slots.release()
+
+
+def _convert_subtitles(input_path: Path, selector: list[str], cache_dir: Path, cached: Path) -> Path:
+    """Run FFmpeg to turn one subtitle track into the cached WebVTT file."""
     cache_dir.mkdir(parents=True, exist_ok=True)
     temporary = cache_dir / f".{uuid.uuid4().hex}.vtt"
     try:
