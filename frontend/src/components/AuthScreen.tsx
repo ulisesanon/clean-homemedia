@@ -479,8 +479,9 @@ function UnlockProfile({
         <button
           type="button"
           data-testid="forgot-pin"
+          disabled={busy}
           onClick={() => setResetting(true)}
-          className="w-full text-center text-sm text-white/55 hover:text-white"
+          className="w-full text-center text-sm text-white/55 hover:text-white disabled:opacity-40"
         >
           Forgot PIN? Reset with an administrator
         </button>

@@ -12,7 +12,7 @@ import {
   unlockAdminSearch,
 } from "@/lib/api";
 import { ArrowLeft, Shield, ShieldOff } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 type Props = {
   unlocked: boolean;
@@ -27,6 +27,15 @@ export function AdminSearch({ unlocked, onUnlockedChange, onOpenLibraryHit }: Pr
   const [pin, setPin] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A reply that arrives after this profile's page is gone (say, someone
+  // switched profile meanwhile) must not unlock the next profile's panel.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!open || unlocked) return;
@@ -52,6 +61,7 @@ export function AdminSearch({ unlocked, onUnlockedChange, onOpenLibraryHit }: Pr
     setError(null);
     try {
       await unlockAdminSearch(picked.id, secret);
+      if (!mounted.current) return;
       onUnlockedChange(true);
       setPicked(null);
       setPin("");

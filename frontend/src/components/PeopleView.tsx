@@ -50,6 +50,8 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
     setError(null);
     try {
       await changeUser(resetting.id, change);
+      // Other rows' Reset PIN buttons are disabled while this runs, so the
+      // panel is still this profile's.
       setResetting(null);
       setNewPin("");
       await load();
@@ -185,7 +187,8 @@ export function PeopleView({ me, onLostAdmin }: { me: User; onLostAdmin?: () => 
               <button
                 type="button"
                 data-testid="reset-pin"
-                className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-sm text-white"
+                disabled={resetBusy}
+                className="flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 text-sm text-white disabled:opacity-40"
                 onClick={() => {
                   setError(null);
                   setNewPin("");

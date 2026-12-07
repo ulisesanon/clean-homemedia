@@ -74,6 +74,8 @@ import {
   displayTitle,
   findShow,
   groupShows,
+  showAliases,
+  showByKey,
   isWatched,
   nextEpisode,
   recentlyAdded,
@@ -235,8 +237,11 @@ function App({
   const items = useMemo(() => media ?? [], [media]);
   const playing = items.find((i) => i.id === playingId) ?? null;
   const detail = items.find((i) => i.id === detailId) ?? null;
-  const shows = useMemo(() => groupShows(items), [items]);
-  const selectedShow = shows.find((s) => s.key === showKey) ?? null;
+  // One alias map from the whole library, so filtered lists (hidden items
+  // left out) give the same show keys as the whole library.
+  const aliases = useMemo(() => showAliases(items), [items]);
+  const shows = useMemo(() => groupShows(items, aliases), [items, aliases]);
+  const selectedShow = showByKey(shows, showKey);
   const visible = useMemo(() => items.filter((i) => showHidden || !i.hidden), [items, showHidden]);
   const unhidden = useMemo(() => items.filter((i) => !i.hidden), [items]);
 
@@ -370,7 +375,7 @@ function App({
       if (item) open(item);
     } else {
       // By the show's key first: two shows can share a title (CodeRabbit).
-      const match = (hit.show_key ? shows.find((show) => show.key === hit.show_key) : undefined) ?? findShow(shows, hit.show_title);
+      const match = (hit.show_key ? showByKey(shows, hit.show_key) : null) ?? findShow(shows, hit.show_title);
       setShowSeason(null);
       setShowKey(match?.key ?? hit.show_title);
       go("shows");
@@ -453,7 +458,7 @@ function App({
   );
   const showEntries: GridEntry[] = useMemo(
     () =>
-      groupShows(visible).map((s) => ({
+      groupShows(visible, aliases).map((s) => ({
         key: `s${s.key}`,
         name: s.name,
         subtitle: `${s.episodes.length} episode${s.episodes.length === 1 ? "" : "s"}`,
@@ -470,7 +475,7 @@ function App({
           setShowKey(s.key);
         },
       })),
-    [visible],
+    [visible, aliases],
   );
   // Sample posters fill a shelf only while there's nothing real for it.
   const sampleCard = (s: SamplePoster) => (
@@ -495,7 +500,7 @@ function App({
   const noMovies = media !== null && !items.some((i) => i.media_type === "movie");
   const noShows = media !== null && !items.some((i) => i.media_type === "episode");
   const resume = useMemo(() => continueWatching(unhidden), [unhidden]);
-  const recent = useMemo(() => recentlyAdded(unhidden), [unhidden]);
+  const recent = useMemo(() => recentlyAdded(unhidden, 20, aliases), [unhidden, aliases]);
   const because = useMemo(() => becauseYouWatched(unhidden), [unhidden]);
 
   return (

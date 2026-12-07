@@ -867,11 +867,14 @@ def create_admin_unlock(
     if not kid.is_kid:
         raise AuthError(409, "Admin search unlock is only for kids' profiles.")
     admin = _confirm_admin(db, admin_profile_id, pin, device_tokens)
+    # Taken from the row whose PIN was just checked, before the rollback
+    # (which would make the next read fetch it again, maybe with a new PIN).
+    admin_id, fingerprint = admin.id, _pin_fingerprint(admin)
     db.rollback()
     token = secrets.token_urlsafe(32)
     expires = datetime.now(UTC) + ADMIN_UNLOCK_LIFETIME
     with _admin_unlocks_lock:
-        _admin_unlocks[_token_hash(token)] = (kid.id, admin.id, _pin_fingerprint(admin), expires)
+        _admin_unlocks[_token_hash(token)] = (kid.id, admin_id, fingerprint, expires)
         # Drop expired entries so the dict can't grow without bound.
         now = datetime.now(UTC)
         for stale in [h for h, (*_, exp) in _admin_unlocks.items() if exp < now]:

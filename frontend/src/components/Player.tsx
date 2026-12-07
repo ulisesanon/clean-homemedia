@@ -407,6 +407,9 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
       setCues([]);
       return;
     }
+    // Cleared first, so a failed load never leaves the previous language's
+    // captions showing (also in the full-screen caption track).
+    setCues([]);
     const controller = new AbortController();
     loadSubtitleCues(subtitleUrl(mediaId, subtitle), controller.signal)
       .then((next) => {

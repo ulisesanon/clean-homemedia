@@ -323,47 +323,51 @@ def get_room_state(db: Session, code: str | None, connected: set[int]) -> dict:
     return room_state(db, room, connected)
 
 
-def _following_episode(db: Session, current: MediaItem) -> MediaItem | None:
+def _following_episode(db: Session, current: MediaItem, allowed: list[str] | None = None) -> MediaItem | None:
     """The next episode of this show, in season and episode order.
 
     The show is grouped the way the page groups it (showGroupKey in
-    lib/library.ts), and missing files are left out like the page leaves them
-    out, so the episode the page offers is the one accepted here (CodeRabbit)."""
+    lib/library.ts), from the episodes the page has: missing files and (for a
+    kids' profile, `allowed`) episodes above its level are left out, so the
+    episode the page offers is the one accepted here (CodeRabbit). The
+    playing episode itself always counts, as the place to count on from."""
     if current.media_type != "episode" or not current.show_title:
         return None
-    candidates = db.scalars(
-        select(MediaItem).where(
-            MediaItem.media_type == "episode",
-            MediaItem.missing_since.is_(None),
-            or_(
-                _normalized_column(MediaItem.show_title) == _normalized_title(current.show_title),
-                and_(MediaItem.tmdb_type == "tv", MediaItem.tmdb_id == current.tmdb_id) if current.tmdb_id else false(),
-            ),
-        )
-    ).all()
-    # Unmatched episodes named like any of this show's matched ones belong to it too.
-    names = {_normalized_title(row.show_title) for row in candidates if row.tmdb_type == "tv" and row.tmdb_id}
-    names.discard(_normalized_title(current.show_title))
-    if names:
-        known = {row.id for row in candidates}
-        candidates = [
-            *candidates,
-            *(
-                row
-                for row in db.scalars(
-                    select(MediaItem).where(
-                        MediaItem.media_type == "episode",
-                        MediaItem.missing_since.is_(None),
-                        _normalized_column(MediaItem.show_title).in_(names),
-                    )
-                )
-                if row.id not in known
-            ),
-        ]
-    aliases = _show_aliases(candidates)
+
+    def visible(row: MediaItem) -> bool:
+        if row.id == current.id:
+            return True
+        if row.missing_since is not None:
+            return False
+        return allowed is None or (row.certification or "").upper() in allowed
+
+    # Gather every episode that could share the show: its name, its TMDB id,
+    # the other names that TMDB show goes by, and the TMDB show its name maps
+    # to; repeated until nothing new turns up (a few rounds at most).
+    names = {_normalized_title(current.show_title)}
+    tmdb_ids = {current.tmdb_id} if current.tmdb_type == "tv" and current.tmdb_id else set()
+    rows: dict[int, MediaItem] = {}
+    for _round in range(5):
+        found = db.scalars(
+            select(MediaItem).where(
+                MediaItem.media_type == "episode",
+                or_(
+                    _normalized_column(MediaItem.show_title).in_(names),
+                    and_(MediaItem.tmdb_type == "tv", MediaItem.tmdb_id.in_(tmdb_ids)) if tmdb_ids else false(),
+                ),
+            )
+        ).all()
+        rows = {row.id: row for row in found if visible(row)}
+        matched = [row for row in rows.values() if row.tmdb_type == "tv" and row.tmdb_id]
+        new_names = names | {_normalized_title(row.show_title) for row in matched}
+        new_ids = tmdb_ids | set(_show_aliases(rows.values()).values()) | {row.tmdb_id for row in matched}
+        if new_names == names and new_ids == tmdb_ids:
+            break
+        names, tmdb_ids = new_names, new_ids
+    aliases = _show_aliases(rows.values())
     key = _show_key(current, aliases)
-    rows = [row for row in candidates if _show_key(row, aliases) == key]
-    ordered = sorted(rows, key=lambda row: (row.season_number or 0, row.episode_number or 0, row.id))
+    same_show = [row for row in rows.values() if _show_key(row, aliases) == key]
+    ordered = sorted(same_show, key=lambda row: (row.season_number or 0, row.episode_number or 0, row.id))
     for index, row in enumerate(ordered):
         if row.id == current.id and index + 1 < len(ordered):
             return ordered[index + 1]
@@ -469,7 +473,7 @@ def apply_event(
 
     if event_type == "media":
         current = db.get(MediaItem, room.media_id)
-        nxt = _following_episode(db, current) if current is not None else None
+        nxt = _following_episode(db, current, allowed) if current is not None else None
         if nxt is None or nxt.id != media_id:
             raise WatchPartyError(422, "That isn't the next episode of this show.")
         _check_everyone_may_view(db, room, connected, nxt)
@@ -592,6 +596,8 @@ class Connection:
     # Only one message is written to a connection at a time (a broadcast and
     # a direct reply could otherwise overlap).
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # The newest room state_version sent to this viewer (snapshot included).
+    delivered_version: int = -1
 
     def may_see(self, message: dict) -> bool:
         """Whether this viewer may receive a message about the room's video.
@@ -659,20 +665,29 @@ class RoomHub:
     async def send(self, code: str, connection: Connection, message: dict) -> bool:
         """Send to one connection. If it fails or takes too long, drop the connection.
 
-        A viewer whose kids' lock doesn't allow the room's video (now) gets the
-        same "no such party" answer as at the door, and is let go."""
-        if not connection.may_see(message):
-            self.leave(code, connection)
-            with anyio.move_on_after(1, shield=True), contextlib.suppress(Exception):
-                async with connection.send_lock:
-                    await connection.websocket.send_json({"type": "error", "detail": ROOM_NOT_FOUND})
-                    await connection.websocket.close(code=CLOSE_ROOM_NOT_FOUND, reason=ROOM_NOT_FOUND)
-            return False
+        A room state older than one this viewer already has is dropped (it was
+        overtaken while waiting to be sent). A viewer whose kids' lock doesn't
+        allow the room's video as it is now gets the same "no such party"
+        answer as at the door, and is let go; an obsolete state never does
+        that (CodeRabbit)."""
+        version = (message.get("room") or {}).get("state_version")
+        forbidden = False
         try:
             with anyio.fail_after(SEND_TIMEOUT_SECONDS):
                 async with connection.send_lock:
-                    await connection.websocket.send_json(message)
-            return True
+                    if isinstance(version, int):
+                        if version < connection.delivered_version:
+                            return True
+                        forbidden = not connection.may_see(message)
+                        if not forbidden:
+                            connection.delivered_version = version
+                    if not forbidden:
+                        await connection.websocket.send_json(message)
+                        return True
+                    self.leave(code, connection)
+                    await connection.websocket.send_json({"type": "error", "detail": ROOM_NOT_FOUND})
+                    await connection.websocket.close(code=CLOSE_ROOM_NOT_FOUND, reason=ROOM_NOT_FOUND)
+                    return False
         except Exception:  # gone, broken, or too slow: all handled the same way
             if self.leave(code, connection):
                 logger.info("Watch party %s: dropped an unresponsive connection", code)
@@ -801,6 +816,7 @@ async def handle_websocket(
                     await websocket.send_json({"type": "error", "detail": ROOM_NOT_FOUND})
                     await websocket.close(code=CLOSE_ROOM_NOT_FOUND, reason=ROOM_NOT_FOUND)
                 return
+            connection.delivered_version = state["state_version"]
             try:
                 with anyio.fail_after(SEND_TIMEOUT_SECONDS):
                     await websocket.send_json({"type": "snapshot", "you": member, "room": state})

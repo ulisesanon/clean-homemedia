@@ -96,9 +96,19 @@ export function findShow(shows: Show[], hint: string): Show | undefined {
   );
 }
 
-export function groupShows(items: MediaItem[]): Show[] {
+// The show a stored key points at. A show picked as "name:…" stays found when
+// one of its episodes gets matched and the show moves to "tmdb:…" (CodeRabbit).
+export function showByKey(shows: Show[], key: string | null): Show | null {
+  if (!key) return null;
+  const exact = shows.find((show) => show.key === key);
+  if (exact || !key.startsWith("name:")) return exact ?? null;
+  return shows.find((show) => show.episodes.some((e) => e.show_title && `name:${normalizedShowName(e.show_title)}` === key)) ?? null;
+}
+
+// aliases: pass the whole library's (showAliases) when grouping a filtered
+// list, so its show keys match the whole library's (CodeRabbit).
+export function groupShows(items: MediaItem[], aliases: Map<string, number> = aliasesFor(items)): Show[] {
   const shows = new Map<string, MediaItem[]>();
-  const aliases = aliasesFor(items);
   for (const item of items) {
     const key = showGroupKey(item, aliases);
     if (!key) continue;
@@ -207,7 +217,11 @@ function seasonCode(season: number | null): string | undefined {
 
 // "Recently Added": one card per movie. Several episodes of one show become
 // one card per season (S01, S02). A single new episode stays on its own.
-export function recentlyAdded(items: MediaItem[], limit = 20): RecentEntry[] {
+export function recentlyAdded(
+  items: MediaItem[],
+  limit = 20,
+  aliases: Map<string, number> = aliasesFor(items),
+): RecentEntry[] {
   const entries: RecentEntry[] = [];
 
   const movies = new Map<string, MediaItem[]>();
@@ -232,7 +246,6 @@ export function recentlyAdded(items: MediaItem[], limit = 20): RecentEntry[] {
   }
 
   const shows = new Map<string, MediaItem[]>();
-  const aliases = aliasesFor(items);
   for (const item of items) {
     const key = showGroupKey(item, aliases);
     if (!key) continue;

@@ -9,7 +9,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from app import watchparty
 from app.db import SessionLocal
-from app.models import WatchPartyRoom
+from app.models import MediaItem, WatchPartyRoom
 from tests.conftest import FRONTEND_ORIGIN, add_video, sign_in
 
 pytestmark = pytest.mark.usefixtures("empty_db")
@@ -515,3 +515,84 @@ def test_a_kid_cannot_control_a_party_that_moved_above_their_level(admin):
     with SessionLocal() as db, pytest.raises(watchparty.WatchPartyError) as refused:
         watchparty.apply_event(db, code, "pause", None, None, None, set(), None, ["TV-Y"])
     assert refused.value.status_code == 404
+
+
+class _RecordingSocket:
+    def __init__(self):
+        self.sent: list[dict] = []
+        self.closed: int | None = None
+
+    async def send_json(self, message):
+        self.sent.append(message)
+
+    async def close(self, code=1000, reason=""):
+        self.closed = code
+
+
+def test_an_overtaken_room_state_is_dropped_not_held_against_a_kid():
+    """A late state for an episode above the kid's level, older than what the
+    kid already has, is dropped instead of closing the kid's connection."""
+    socket = _RecordingSocket()
+    kid = watchparty.Connection(websocket=socket, member_id=9, display_name="Kid", allowed=["TV-Y"])
+    hub = watchparty.RoomHub()
+    hub.join("ROOM", kid)
+    kid.delivered_version = 2  # the snapshot of the allowed episode
+
+    def state(version, certification):
+        return {"type": "state", "room": {"state_version": version, "media": {"certification": certification}}}
+
+    assert anyio.run(hub.send, "ROOM", kid, state(1, "TV-MA")) is True
+    assert socket.sent == [] and socket.closed is None
+    assert anyio.run(hub.send, "ROOM", kid, state(3, "TV-Y")) is True
+    assert len(socket.sent) == 1
+    assert anyio.run(hub.send, "ROOM", kid, state(4, "TV-MA")) is False
+    assert socket.closed == watchparty.CLOSE_ROOM_NOT_FOUND
+    assert socket.sent[-1]["type"] == "error"
+
+
+def test_next_episode_counts_on_from_a_missing_current_episode(admin):
+    from datetime import UTC, datetime
+
+    first = _show_episode(1)
+    second = _show_episode(2)
+    code = _new_room(admin, first)["room"]["room_code"]
+    with SessionLocal() as db:
+        db.execute(MediaItem.__table__.update().where(MediaItem.id == first).values(missing_since=datetime.now(UTC)))
+        db.commit()
+    with SessionLocal() as db:
+        state, changed = watchparty.apply_event(db, code, "media", None, None, None, set(), second)
+    assert changed and state["media"]["id"] == second
+
+
+def test_next_episode_follows_the_current_episodes_alias(admin):
+    """E1 "Alpha" (unmatched) belongs to TMDB show 77 through E4 "Alpha";
+    E2 "Beta" is also 77, so the page offers E2 after E1."""
+    first = _show_episode(1, show_title="Alpha")
+    second = _show_episode(2, show_title="Beta", tmdb_id=77, tmdb_type="tv")
+    _show_episode(3, show_title="Alpha")
+    _show_episode(4, show_title="Alpha", tmdb_id=77, tmdb_type="tv")
+    code = _new_room(admin, first)["room"]["room_code"]
+    with SessionLocal() as db:
+        state, changed = watchparty.apply_event(db, code, "media", None, None, None, set(), second)
+    assert changed and state["media"]["id"] == second
+
+
+def test_next_episode_uses_the_episodes_a_kid_can_see(admin):
+    """A restricted episode matched to another show doesn't make the name
+    ambiguous for a kid, whose page never sees it."""
+    first = _show_episode(1, show_title="Show")
+    second = _show_episode(2, show_title="Show", tmdb_id=77, tmdb_type="tv")
+    add_video(
+        "Show S09E01",
+        media_type="episode",
+        show_title="Show",
+        season_number=9,
+        episode_number=1,
+        certification="TV-MA",
+        tmdb_id=88,
+        tmdb_type="tv",
+    )
+    code = _new_room(admin, first)["room"]["room_code"]
+    with SessionLocal() as db:
+        state, changed = watchparty.apply_event(db, code, "media", None, None, None, set(), second, ["TV-Y"])
+    assert changed and state["media"]["id"] == second

@@ -122,3 +122,17 @@ def test_admin_search_ends_when_its_admin_changes(admin):
     assert admin.post(f"/api/users/{bo.json()['id']}/make-admin", headers=ORIGIN).status_code == 200
     assert kid.get("/api/requests").status_code == 403
     assert kid.get("/api/auth/status").json()["admin_search_unlocked"] is False
+
+
+def test_an_unlock_remembers_the_pin_it_was_checked_against(admin):
+    """The fingerprint comes from the row whose PIN was checked: a PIN change
+    right after the check still ends the unlock."""
+    kid, kid_id = _kid_browser(admin)
+    with SessionLocal() as db:
+        kid_user = auth._snapshot(db.get(User, kid_id))
+        token = auth.create_admin_unlock(db, kid_user, 1, ADMIN_PIN)
+    with SessionLocal() as db:
+        db.execute(update(User).where(User.id == 1).values(password_hash=auth.hash_password("9999")))
+        db.commit()
+    with SessionLocal() as db:
+        assert auth.admin_unlock_active(db, token, kid_user) is False

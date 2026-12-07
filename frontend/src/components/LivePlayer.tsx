@@ -178,10 +178,11 @@ export function LivePlayer({
             }, 400 * networkRetries);
             return;
           }
+          // A recovery already waiting covers this error too, even the last one.
+          if (data.type === HlsLibrary.ErrorTypes.MEDIA_ERROR && recoveryQueued) return;
           if (data.type === HlsLibrary.ErrorTypes.MEDIA_ERROR && mediaRetries < 5) {
             // At most one recovery per 3 s: an error inside that time waits
             // for it instead of ending playback with retries left (CodeRabbit).
-            if (recoveryQueued) return;
             mediaRetries += 1;
             recoveryQueued = true;
             setStatus("Recovering…");

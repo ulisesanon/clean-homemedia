@@ -280,6 +280,9 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
       setCues([]);
       return;
     }
+    // Cleared first, so a failed load never leaves the previous language's
+    // captions showing (also in the full-screen caption track).
+    setCues([]);
     const controller = new AbortController();
     loadSubtitleCues(subtitleUrl(mediaId, subtitle), controller.signal)
       .then((nextCues) => {
