@@ -38,6 +38,20 @@ type Props = {
   started: { code: string; memberId: number } | null;
 };
 
+type QueuedState = { state: PartyRoom; receivedAt: number };
+type Unanswered = { mediaId: number; position: number; playing: boolean; at: number };
+
+// The room state to restore after reloading the video, with this page's own
+// control still unanswered on top: the room state we have is from before it
+// (CodeRabbit). Only one for this episode counts: the party may have moved on.
+function withUnanswered(latest: QueuedState, mine: Unanswered | null): QueuedState {
+  if (!mine || mine.mediaId !== latest.state.media.id) return latest;
+  return {
+    state: { ...latest.state, current_position_seconds: mine.position, is_playing: mine.playing },
+    receivedAt: mine.at,
+  };
+}
+
 export function WatchPartyView({ library, started }: Props) {
   const [code, setCode] = useState(started?.code ?? "");
   const [joined, setJoined] = useState<{ code: string; memberId: number | null } | null>(
@@ -112,7 +126,7 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
   const latest = useRef<{ state: PartyRoom; receivedAt: number } | null>(null);
   // This page's last play/pause/seek while any of its controls is still
   // unanswered: which episode, where, and whether it was then playing.
-  const unanswered = useRef<{ mediaId: number; position: number; playing: boolean; at: number } | null>(null);
+  const unanswered = useRef<Unanswered | null>(null);
   const awaitingAnswers = useRef(0);
   const [room, setRoom] = useState<PartyRoom | null>(null);
   const [connection, setConnection] = useState<"connecting" | "connected" | "closed">("connecting");
@@ -234,9 +248,11 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
         // drop a later play still on its way (CodeRabbit).
         awaitingAnswers.current = Math.max(0, awaitingAnswers.current - 1);
         if (awaitingAnswers.current === 0) unanswered.current = null;
-        // A reload waiting for the room's state gets the answered one.
+        // A reload waiting for the room's state gets the answered one, with
+        // any of our later controls still unanswered on top (an earlier
+        // play's answer must not undo a later pause; CodeRabbit).
         if (pending.current && latest.current && pending.current.state.media.id === latest.current.state.media.id) {
-          pending.current = latest.current;
+          pending.current = withUnanswered(latest.current, unanswered.current);
         }
       } else if (message.type === "error") {
         awaitingAnswers.current = Math.max(0, awaitingAnswers.current - 1);
@@ -352,16 +368,7 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
   // party (CodeRabbit).
   const switchMode = (id: number, next: "direct" | "hls") => {
     if (latest.current && latest.current.state.media.id === id) {
-      // A pause (or play, or jump) of ours not answered yet counts: the room
-      // state we have is from before it (CodeRabbit).
-      // Only one for this episode: the party may have moved on since.
-      const mine = unanswered.current?.mediaId === id ? unanswered.current : null;
-      pending.current = mine
-        ? {
-            state: { ...latest.current.state, current_position_seconds: mine.position, is_playing: mine.playing },
-            receivedAt: mine.at,
-          }
-        : latest.current;
+      pending.current = withUnanswered(latest.current, unanswered.current);
       holdEvents.current = true;
     }
     setPickedMode({ id, mode: next });
