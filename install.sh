@@ -629,10 +629,17 @@ make_backups_folder() {
     local dir
     dir=$(env_get BACKUP_HOST_PATH)
     [ -n "$dir" ] || dir=./backups
-    mkdir -p "$dir"
+    # A saved BACKUP_HOST_PATH may be on a drive that isn't plugged in, or
+    # somewhere only root can write: say so instead of a bare mkdir error.
+    if ! mkdir -p "$dir" 2>/dev/null; then
+        if [ "$PLATFORM" = mac ] || ! as_root mkdir -p "$dir"; then
+            die "can't create the backups folder $dir (BACKUP_HOST_PATH in .env). Plug in that drive, or change BACKUP_HOST_PATH in .env to a folder you can write to, and run this again."
+        fi
+    fi
     # The backup container runs as user 1000 (see docker-compose.yml).
     if [ "$PLATFORM" != mac ] && [ "$(stat -c %u "$dir")" != 1000 ]; then
-        as_root chown 1000:1000 "$dir"
+        as_root chown 1000:1000 "$dir" \
+            || die "can't give the backup container (user 1000) its folder $dir. Change BACKUP_HOST_PATH in .env to a folder on a normal Linux drive and run this again."
     fi
     info "Nightly database backups go to $dir (the newest 14 are kept)."
 }
