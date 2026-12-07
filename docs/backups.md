@@ -147,6 +147,11 @@ minutes), but their watch progress from after that date is gone.
 
 If the computer died and you're starting again:
 
+First copy the newest good backup somewhere **outside** both backup
+folders (for example the desktop), and keep that copy until the restore has
+worked. The server's backup clean-up only touches its own folders, so this
+copy is always safe. Then:
+
 1. Install the server on the new computer as in [install.md](install.md),
    with your **saved `.env`** (it has the database password the backup
    needs):
@@ -167,12 +172,11 @@ If the computer died and you're starting again:
    create the first account. Pause the nightly backup until the restore is
    done, so it can't save the empty database and clean up a good file:
    `docker compose stop backup`.
-2. Copy the newest good backup from your second-copy drive into the
+2. Copy that backup into the
    backups folder: the `BACKUP_HOST_PATH` folder from your saved `.env`, or
    `backups` inside `clean-homemedia` if that line isn't there. (If the database won't start, see
    ["Database won't start"](troubleshooting.md#database-wont-start-unused-mountvolume-postgresql-19).)
-   **Copy** it, don't move it: keep the original on the second-copy drive
-   until the restore has worked.
+   **Copy** it, don't move it.
 3. Follow "Restore a backup" above, **skipping its step 2** (there's nothing
    to save in the empty database, and that extra backup could make the
    nightly clean-up delete an older file). Your accounts come back with it,
