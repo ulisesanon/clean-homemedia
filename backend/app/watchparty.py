@@ -337,12 +337,29 @@ def _following_episode(db: Session, current: MediaItem) -> MediaItem | None:
             MediaItem.missing_since.is_(None),
             or_(
                 _normalized_column(MediaItem.show_title) == _normalized_title(current.show_title),
-                and_(MediaItem.tmdb_type == "tv", MediaItem.tmdb_id == current.tmdb_id)
-                if current.tmdb_id
-                else false(),
+                and_(MediaItem.tmdb_type == "tv", MediaItem.tmdb_id == current.tmdb_id) if current.tmdb_id else false(),
             ),
         )
     ).all()
+    # Unmatched episodes named like any of this show's matched ones belong to it too.
+    names = {_normalized_title(row.show_title) for row in candidates if row.tmdb_type == "tv" and row.tmdb_id}
+    names.discard(_normalized_title(current.show_title))
+    if names:
+        known = {row.id for row in candidates}
+        candidates = [
+            *candidates,
+            *(
+                row
+                for row in db.scalars(
+                    select(MediaItem).where(
+                        MediaItem.media_type == "episode",
+                        MediaItem.missing_since.is_(None),
+                        _normalized_column(MediaItem.show_title).in_(names),
+                    )
+                )
+                if row.id not in known
+            ),
+        ]
     aliases = _show_aliases(candidates)
     key = _show_key(current, aliases)
     rows = [row for row in candidates if _show_key(row, aliases) == key]

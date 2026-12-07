@@ -229,6 +229,11 @@ def username_from_display(db: Session, display_name: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def admin_without_pin(db: Session) -> bool:
+    """Whether an administrator has no PIN (see set_admin_pin_with_setup_code)."""
+    return db.scalar(select(User.id).where(User.is_admin.is_(True), User.uses_pin.is_(False)).limit(1)) is not None
+
+
 def has_users(db: Session) -> bool:
     return db.scalar(select(func.count()).select_from(User)) > 0
 
@@ -830,9 +835,7 @@ def logout(db: Session, token: str | None) -> None:
 
 def _admin_or_none(db: Session, admin_profile_id: int) -> User | None:
     """The administrator's row, freshly read (not a cached copy)."""
-    admin = db.scalar(
-        select(User).where(User.id == admin_profile_id).execution_options(populate_existing=True)
-    )
+    admin = db.scalar(select(User).where(User.id == admin_profile_id).execution_options(populate_existing=True))
     return admin if admin is not None and admin.is_admin else None
 
 

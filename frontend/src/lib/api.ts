@@ -312,7 +312,7 @@ export type OnlineResult = {
   request: RequestInfo | null;
 };
 
-export type LibraryHit = { kind: "movie"; media_id: number; title: string } | { kind: "show"; show_title: string; title: string };
+export type LibraryHit = { kind: "movie"; media_id: number; title: string } | { kind: "show"; show_key?: string; show_title: string; title: string };
 
 export type SearchResults = {
   library: LibraryHit[];

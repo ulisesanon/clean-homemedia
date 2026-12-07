@@ -134,9 +134,17 @@ async def _refresh_livetv_regularly() -> None:
 
 
 def _announce_setup_code() -> None:
-    """On first start (no accounts yet), print the code needed to create the first one."""
+    """On first start (no accounts yet), print the code needed to create the first
+    one. Also while an administrator has no PIN: their tile asks for this code
+    to set one (the way back in after a forgotten PIN; docs/security.md)."""
     with SessionLocal() as db:
         if auth.has_users(db):
+            if auth.admin_without_pin(db):
+                logger.warning(
+                    "The administrator's profile has no PIN. On the web page, tap it and enter this "
+                    "setup code with a new PIN: %s  (a new code is made each time the backend starts)",
+                    auth.SETUP_CODE,
+                )
             return
     logger.warning(
         "No accounts yet. To create the first (administrator) account, open the web page "

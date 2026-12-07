@@ -110,7 +110,8 @@ def test_admin_search_ends_when_its_admin_changes(admin):
     assert kid.get("/api/auth/status").json()["admin_search_unlocked"] is True
 
     # The admin changes their PIN: the unlock they gave ends.
-    assert admin.post("/api/auth/password", json={"current_pin": ADMIN_PIN, "pin": "1357"}, headers=ORIGIN).status_code == 200
+    changed = admin.post("/api/auth/password", json={"current_pin": ADMIN_PIN, "pin": "1357"}, headers=ORIGIN)
+    assert changed.status_code == 200
     assert kid.get("/api/requests").status_code == 403
 
     # Unlocked again, then the admin hands over: it ends too.

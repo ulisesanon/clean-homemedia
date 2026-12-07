@@ -46,11 +46,44 @@ const byEpisode = (a: MediaItem, b: MediaItem) =>
 
 // Same series even when folder names differ only by capitals ("Mad Men" and
 // "mad men"). A TMDB match wins, so seasons found separately still join.
-export function showGroupKey(item: MediaItem): string | null {
+const normalizedShowName = (title: string) => title.trim().replace(/\s+/g, " ").toLowerCase();
+
+// Show names that belong to exactly one TMDB show in the library. An episode
+// not matched yet (say, just downloaded) joins that show instead of starting a
+// second one, so Next episode and Continue Watching don't stop at it
+// (CodeRabbit). Names shared by different TMDB shows stay apart. The server
+// groups the same way for Watch Party (watchparty._show_key).
+export function showAliases(items: MediaItem[]): Map<string, number> {
+  const seen = new Map<string, Set<number>>();
+  for (const item of items) {
+    if (item.media_type !== "episode" || item.tmdb_type !== "tv" || item.tmdb_id == null || !item.show_title) continue;
+    const name = normalizedShowName(item.show_title);
+    const ids = seen.get(name) ?? new Set<number>();
+    ids.add(item.tmdb_id);
+    seen.set(name, ids);
+  }
+  const aliases = new Map<string, number>();
+  for (const [name, ids] of seen) if (ids.size === 1) aliases.set(name, [...ids][0]);
+  return aliases;
+}
+
+const aliasCache = new WeakMap<MediaItem[], Map<string, number>>();
+function aliasesFor(items: MediaItem[]): Map<string, number> {
+  let aliases = aliasCache.get(items);
+  if (!aliases) {
+    aliases = showAliases(items);
+    aliasCache.set(items, aliases);
+  }
+  return aliases;
+}
+
+export function showGroupKey(item: MediaItem, aliases?: Map<string, number>): string | null {
   if (item.media_type !== "episode") return null;
   if (item.tmdb_type === "tv" && item.tmdb_id != null) return `tmdb:${item.tmdb_id}`;
   if (!item.show_title) return null;
-  return `name:${item.show_title.trim().replace(/\s+/g, " ").toLowerCase()}`;
+  const name = normalizedShowName(item.show_title);
+  const tmdbId = aliases?.get(name);
+  return tmdbId != null ? `tmdb:${tmdbId}` : `name:${name}`;
 }
 
 export function findShow(shows: Show[], hint: string): Show | undefined {
@@ -65,8 +98,9 @@ export function findShow(shows: Show[], hint: string): Show | undefined {
 
 export function groupShows(items: MediaItem[]): Show[] {
   const shows = new Map<string, MediaItem[]>();
+  const aliases = aliasesFor(items);
   for (const item of items) {
-    const key = showGroupKey(item);
+    const key = showGroupKey(item, aliases);
     if (!key) continue;
     const list = shows.get(key) ?? [];
     list.push(item);
@@ -101,9 +135,10 @@ export function groupShows(items: MediaItem[]): Show[] {
 
 // The episode after this one in its show (next in the season, or the first of the next season).
 export function nextEpisode(item: MediaItem, items: MediaItem[]): MediaItem | null {
-  const key = showGroupKey(item);
+  const aliases = aliasesFor(items);
+  const key = showGroupKey(item, aliases);
   if (!key) return null;
-  const episodes = items.filter((i) => showGroupKey(i) === key).sort(byEpisode);
+  const episodes = items.filter((i) => showGroupKey(i, aliases) === key).sort(byEpisode);
   const index = episodes.findIndex((e) => e.id === item.id);
   return index >= 0 ? (episodes[index + 1] ?? null) : null;
 }
@@ -115,7 +150,7 @@ export function continueWatching(items: MediaItem[]): MediaItem[] {
   for (const item of items) {
     const when = item.progress_updated_at ?? "";
     if (isStarted(item)) {
-      const grouped = showGroupKey(item);
+      const grouped = showGroupKey(item, aliasesFor(items));
       const key = grouped ? `show:${grouped}` : `movie:${item.id}`;
       const current = picks.get(key);
       if (!current || when > current.when) picks.set(key, { item, when });
@@ -197,8 +232,9 @@ export function recentlyAdded(items: MediaItem[], limit = 20): RecentEntry[] {
   }
 
   const shows = new Map<string, MediaItem[]>();
+  const aliases = aliasesFor(items);
   for (const item of items) {
-    const key = showGroupKey(item);
+    const key = showGroupKey(item, aliases);
     if (!key) continue;
     shows.set(key, [...(shows.get(key) ?? []), item]);
   }
@@ -289,11 +325,12 @@ export function allGenres(items: MediaItem[]): string[] {
 export function similarTo(item: MediaItem, items: MediaItem[], limit = 12): MediaItem[] {
   const genres = new Set(item.genres ?? []);
   const cast = new Set(item.cast_names ?? []);
-  const seenShows = new Set<string>([showGroupKey(item) ?? ""]);
+  const aliases = aliasesFor(items);
+  const seenShows = new Set<string>([showGroupKey(item, aliases) ?? ""]);
   const scored: { item: MediaItem; score: number }[] = [];
   for (const other of items) {
     if (other.id === item.id) continue;
-    const otherShow = showGroupKey(other);
+    const otherShow = showGroupKey(other, aliases);
     if (otherShow) {
       if (seenShows.has(otherShow)) continue;
       seenShows.add(otherShow);
@@ -401,15 +438,18 @@ const INTRO_NAME = /\b(intro|opening|op|title sequence|recap|cold open|theme)\b/
 const INTRO_MIN_SECONDS = 12;
 const INTRO_MAX_SECONDS = 180;
 
+const TIMESTAMP_TITLE = /^\s*(\d{1,2}:)?\d{1,2}:\d{2}([.,]\d+)?\s*$/;
+
 // The chapter to skip when "Skip intro" is pressed: a chapter named like an
 // intro/opening, or (when titles are only timestamps) a short first chapter
-// at the start of the file — common on Blu-ray rips.
+// at the start of the file — common on Blu-ray rips. A first chapter with a
+// real name ("Part 1") is never skipped (CodeRabbit).
 export function introChapter(chapters: Chapter[]) {
   const named = chapters.find((c) => INTRO_NAME.test(c.title) && c.end != null && c.end > c.start);
   if (named) return named;
 
   const first = chapters[0];
-  if (!first || first.end == null || first.start > 2) return null;
+  if (!first || first.end == null || first.start > 2 || !TIMESTAMP_TITLE.test(first.title)) return null;
   const length = first.end - first.start;
   if (length < INTRO_MIN_SECONDS || length > INTRO_MAX_SECONDS) return null;
   return first;

@@ -16,11 +16,18 @@
 @theme inline {
   --color-canvas: #141416;
   --color-field: #1c1c1e;
-  --color-row: #3a3a3c;
   --color-poster: #2c2c2e;
   --color-line: rgb(255 255 255 / 0.09);
   --color-surface: rgb(255 255 255 / 0.06);
   --color-surface-strong: rgb(255 255 255 / 0.12);
+}
+
+/* Not inline: bg-row reads var(--color-row), so .room can rebind it to the
+   clock. Inline, the utility kept the fixed dark value, and the guide's
+   programme titles (text that follows the clock) went dark on dark by day
+   (CodeRabbit). Pictures and video (.stage) keep the dark value. */
+@theme {
+  --color-row: #3a3a3c;
 }
 
 @property --bg-canvas {
@@ -684,6 +691,10 @@ body > :not(.day-sky) {
   --color-line: var(--border-subtle);
   --color-surface: var(--bg-surface);
   --color-surface-strong: var(--bg-surface-elevated);
+}
+
+.room .stage {
+  --color-row: #3a3a3c;
 }
 
 /* Menus that sit on the page, such as the profile popup. A plain background

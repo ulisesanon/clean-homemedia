@@ -1197,18 +1197,27 @@ async def open_stream(
     headers = {"Accept-Encoding": "identity"}
     if range_header and _RANGE.fullmatch(range_header.strip()):
         headers["Range"] = range_header.strip()
+    # An HLS playlist gets 15 s in all, waiting for the answer's headers
+    # included (a server that connects and then says nothing used to hold it
+    # for the stream's 60 s read limit; CodeRabbit). Continuous streams keep
+    # their longer limits.
+    deadline = time.monotonic() + PLAYLIST_DEADLINE_SECONDS
+    header_limit = PLAYLIST_DEADLINE_SECONDS if is_hls_url(stream_url) else None
     try:
-        upstream, final_url = await _send_relayed(client, stream_url, headers, channel_host)
+        with anyio.fail_after(header_limit):
+            upstream, final_url = await _send_relayed(client, stream_url, headers, channel_host)
     except LiveTvError:
         await client.aclose()
         raise
-    except httpx.TimeoutException as error:
+    except (httpx.TimeoutException, TimeoutError) as error:
         await client.aclose()
         raise LiveTvError(504, "The channel didn't answer in time; it may be offline.") from error
     except (httpx.HTTPError, OSError) as error:
         await client.aclose()
         raise LiveTvError(502, f"Couldn't reach the channel ({type(error).__name__}); it may be offline.") from error
 
+    if header_limit is None:  # not expected to be a playlist: its 15 s start now
+        deadline = time.monotonic() + PLAYLIST_DEADLINE_SECONDS
     if upstream.status_code >= 400:
         status = upstream.status_code
         await upstream.aclose()
@@ -1218,7 +1227,7 @@ async def open_stream(
     media_type = upstream.headers.get("content-type", "application/octet-stream").split(";")[0].strip().lower()
     if "mpegurl" in media_type or is_hls_url(final_url):
         try:
-            with anyio.fail_after(PLAYLIST_DEADLINE_SECONDS):
+            with anyio.fail_after(max(0.1, deadline - time.monotonic())):
                 raw = bytearray()
                 async for chunk in upstream.aiter_bytes():
                     raw.extend(chunk)

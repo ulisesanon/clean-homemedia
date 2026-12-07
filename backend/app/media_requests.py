@@ -199,6 +199,11 @@ def search(db: Session, user: CurrentUser, query: str, *, admin_unlocked: bool =
             library_results.append(
                 {
                     "kind": "show",
+                    # The page's key for the show (showGroupKey in lib/library.ts):
+                    # two shows with one title (two "The Office"s) open the right one.
+                    "show_key": f"tmdb:{item.tmdb_id}"
+                    if identity[0] == "tmdb"
+                    else "name:" + " ".join(item.show_title.lower().split()),
                     "show_title": item.metadata_title or item.show_title,
                     "title": item.metadata_title or item.show_title,
                 }

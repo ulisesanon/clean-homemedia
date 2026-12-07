@@ -15,8 +15,9 @@
 // providers allow only one connection per account).
 //
 // A "Next channel" overlay (like Next episode) lets you skip ahead. Auto-skip
-// only runs after a real playback failure — not while a channel is still
-// tuning in (slow IPTV feeds often take longer than a short timer).
+// only runs after a real playback failure (also one after the channel had
+// started), or when a channel sends no signal at all for 45 s — not while a
+// channel is still tuning in (slow IPTV feeds often take longer).
 
 import type Hls from "hls.js";
 import { AlertTriangle, Info, Radio, SkipForward, X } from "lucide-react";
@@ -36,6 +37,8 @@ type Props = {
   docked?: boolean;
   /** Back to the full player (from the corner). */
   onExpand?: () => void;
+  /** Changes on every channel pick, so picking the playing one scrolls to it too. */
+  scrollRequest?: number;
 };
 
 // Seconds before auto-skipping after a hard playback failure.
@@ -50,6 +53,7 @@ export function LivePlayer({
   onClose,
   docked = false,
   onExpand,
+  scrollRequest = 0,
 }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const onSkipRef = useRef(onSkipChannel);
@@ -70,8 +74,13 @@ export function LivePlayer({
     if (!video) return;
     let hls: Hls | null = null;
     let cancelled = false; // set when another channel is picked meanwhile
-    let hasPlayed = false; // real frames played — don't auto-skip a working channel
+    // Three separate facts (CodeRabbit: one flag for all of them broke slow
+    // channels, Safari, and errors after the channel had started):
+    let hasSignal = false; // a playlist or the video's details arrived: it's tuning, not dead
+    let hasPlayed = false; // real frames played
+    let failed = false; // this attempt has already failed (the no-signal timer is retired)
     let usingHls = false; // native <video> errors are ignored; hls.js owns recovery
+    let noSignalTimer = 0;
     setError(null);
     setSkipCountdown(null);
     setStatus("Tuning in…");
@@ -85,14 +94,12 @@ export function LivePlayer({
       video.load();
     }
 
+    // A real failure: before or after the channel started (hls.js has already
+    // used its own retries by then), so stop, say why, and offer the next channel.
     function fail(message: string) {
-      if (cancelled) return;
-      // Once this channel has actually played, leave it alone (manual Next still works).
-      if (hasPlayed) {
-        setError(message);
-        setStatus(null);
-        return;
-      }
+      if (cancelled || failed) return;
+      failed = true;
+      window.clearTimeout(noSignalTimer); // it must not start a second countdown after "Stay"
       stopPlayer();
       setError(message);
       setStatus(null);
@@ -101,17 +108,21 @@ export function LivePlayer({
     }
 
     // Playback failed: show the backend's reason if it has one, else `fallback`.
-    async function explain(fallback: string) {
+    // A "never started" timeout is dropped if a signal arrived while asking;
+    // a real playback error is still reported.
+    async function explain(fallback: string, fromTimeout = false) {
       const problem = await liveStreamProblem(channelId);
-      // Re-check after the await: the channel may have started while we asked.
-      if (!cancelled && !hasPlayed) fail(problem ?? fallback);
-      else if (!cancelled && hasPlayed) {
-        // Late "never started" reply — ignore; playback won the race.
-      }
+      if (cancelled || (fromTimeout && hasSignal)) return;
+      fail(problem ?? fallback);
+    }
+
+    function markSignal() {
+      hasSignal = true;
     }
 
     function markLive(note = "Live") {
-      if (cancelled) return;
+      if (cancelled || failed) return;
+      hasSignal = true;
       hasPlayed = true;
       setStatus(note);
       setError(null);
@@ -145,10 +156,12 @@ export function LivePlayer({
         });
         hls = player;
         let lastMediaRecovery = 0;
+        let recoveryQueued = false;
         let networkRetries = 0;
         let mediaRetries = 0;
         player.on(HlsLibrary.Events.MANIFEST_PARSED, () => {
-          if (!cancelled) setStatus("Tuning in…");
+          markSignal();
+          if (!cancelled && !hasPlayed) setStatus("Tuning in…");
         });
         player.on(HlsLibrary.Events.FRAG_BUFFERED, () => {
           if (!cancelled) networkRetries = 0;
@@ -165,15 +178,20 @@ export function LivePlayer({
             }, 400 * networkRetries);
             return;
           }
-          if (
-            data.type === HlsLibrary.ErrorTypes.MEDIA_ERROR &&
-            mediaRetries < 5 &&
-            Date.now() - lastMediaRecovery > 3000
-          ) {
+          if (data.type === HlsLibrary.ErrorTypes.MEDIA_ERROR && mediaRetries < 5) {
+            // At most one recovery per 3 s: an error inside that time waits
+            // for it instead of ending playback with retries left (CodeRabbit).
+            if (recoveryQueued) return;
             mediaRetries += 1;
-            lastMediaRecovery = Date.now();
+            recoveryQueued = true;
             setStatus("Recovering…");
-            player.recoverMediaError();
+            const wait = Math.max(0, lastMediaRecovery + 3000 - Date.now());
+            window.setTimeout(() => {
+              recoveryQueued = false;
+              if (cancelled || hls !== player) return;
+              lastMediaRecovery = Date.now();
+              player.recoverMediaError();
+            }, wait);
             return;
           }
           player.destroy();
@@ -208,24 +226,33 @@ export function LivePlayer({
     // starting with sound until you've clicked play; then say so instead of
     // showing "Tuning in…" for ever.
     const handleCanPlay = () => {
+      markSignal();
+      if (failed) return;
       setSkipCountdown(null);
       if (!video.paused) return;
-      video.play().catch(() => {
-        if (!cancelled) {
-          // Browser needs a tap — not a dead channel; don't auto-skip.
-          hasPlayed = true;
-          setSkipCountdown(null);
-          setStatus("Ready: press play ▶ to start (your browser didn't allow it to start by itself).");
-        }
+      video.play().catch((reason: unknown) => {
+        // Only the browser's autoplay block means "press play". An AbortError
+        // is the player being emptied after a failure: keep that failure's
+        // countdown (CodeRabbit).
+        const blocked = reason instanceof DOMException && reason.name === "NotAllowedError";
+        if (cancelled || failed || !blocked) return;
+        hasPlayed = true;
+        setError(null);
+        setSkipCountdown(null);
+        setStatus("Ready: press play ▶ to start (your browser didn't allow it to start by itself).");
       });
     };
     video.addEventListener("error", handleError);
     video.addEventListener("playing", handlePlaying);
     video.addEventListener("canplay", handleCanPlay);
+    // Safari's own HLS player: the video's details arriving is a signal too.
+    video.addEventListener("loadedmetadata", markSignal);
 
-    const noSignalTimer = window.setTimeout(() => {
-      if (!cancelled && !hasPlayed) {
-        void explain("This channel never started. Trying the next one…");
+    // Only for channels that get no signal at all: a slow channel whose
+    // playlist arrived keeps tuning however long it takes.
+    noSignalTimer = window.setTimeout(() => {
+      if (!cancelled && !hasSignal && !failed) {
+        void explain("This channel never started. Trying the next one…", true);
       }
     }, NO_SIGNAL_TIMEOUT_MS);
 
@@ -237,6 +264,7 @@ export function LivePlayer({
       video.removeEventListener("error", handleError);
       video.removeEventListener("playing", handlePlaying);
       video.removeEventListener("canplay", handleCanPlay);
+      video.removeEventListener("loadedmetadata", markSignal);
       hls?.destroy();
       video.removeAttribute("src");
       video.load();
@@ -264,7 +292,7 @@ export function LivePlayer({
       node.scrollIntoView({ behavior: "smooth", block: "start", inline: "nearest" });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [channelId, docked]);
+  }, [channelId, docked, scrollRequest]);
 
   return (
     <section

@@ -213,17 +213,25 @@ const REGION_KEYS: { region: Exclude<LiveRegion, "all" | "other">; keys: string[
   },
 ];
 
-function haystack(channel: LiveChannel): string {
-  return `${channel.group_title ?? ""} ${channel.name}`.toLowerCase();
+// Short Latin keys ("uk", "us", "nz") must be whole words, or "uk" matched
+// inside "Fukushima". Longer keys and other scripts (日本) match anywhere.
+const SHORT_KEY = /^[a-z]{1,3}$/;
+const matchers = REGION_KEYS.map(({ region, keys }) => {
+  const short = keys.filter((key) => SHORT_KEY.test(key));
+  const words = short.length ? new RegExp(`(^|[^\\p{L}\\p{N}])(${short.join("|")})($|[^\\p{L}\\p{N}])`, "u") : null;
+  const anywhere = keys.filter((key) => !SHORT_KEY.test(key));
+  return { region, test: (text: string) => Boolean(words?.test(text)) || anywhere.some((key) => text.includes(key)) };
+});
+
+function regionIn(text: string): Exclude<LiveRegion, "all"> | null {
+  if (!text.trim()) return null;
+  return matchers.find((matcher) => matcher.test(text))?.region ?? null;
 }
 
+// The group decides first; the channel's name only when the group says
+// nothing (a "Mexico" group's "USA Network" is Latin American) (CodeRabbit).
 export function regionForChannel(channel: LiveChannel): Exclude<LiveRegion, "all"> {
-  const text = haystack(channel);
-  if (!text.trim()) return "other";
-  for (const { region, keys } of REGION_KEYS) {
-    if (keys.some((key) => text.includes(key))) return region;
-  }
-  return "other";
+  return regionIn((channel.group_title ?? "").toLowerCase()) ?? regionIn(channel.name.toLowerCase()) ?? "other";
 }
 
 export function filterChannelsByRegion(channels: LiveChannel[], region: LiveRegion): LiveChannel[] {

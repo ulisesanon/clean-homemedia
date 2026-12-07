@@ -288,3 +288,23 @@ describe("introChapter", () => {
     expect(introChapter([{ title: "00:00:00.000", start: 0, end: 400 }])).toBeNull();
   });
 });
+
+describe("review fixes (PR #32)", () => {
+  it("keeps an unmatched episode in its matched show", () => {
+    const e1 = item({ media_type: "episode", show_title: "Show", season_number: 1, episode_number: 1, tmdb_id: 9, tmdb_type: "tv" });
+    const e2 = item({ media_type: "episode", show_title: "show ", season_number: 1, episode_number: 2 });
+    expect(groupShows([e1, e2])).toHaveLength(1);
+    expect(nextEpisode(e1, [e1, e2])?.id).toBe(e2.id);
+  });
+
+  it("keeps shows apart when a name belongs to two TMDB shows", () => {
+    const us = item({ media_type: "episode", show_title: "The Office", season_number: 1, episode_number: 1, tmdb_id: 1, tmdb_type: "tv" });
+    const uk = item({ media_type: "episode", show_title: "The Office", season_number: 1, episode_number: 1, tmdb_id: 2, tmdb_type: "tv" });
+    const loose = item({ media_type: "episode", show_title: "The Office", season_number: 1, episode_number: 2 });
+    expect(groupShows([us, uk, loose])).toHaveLength(3);
+  });
+
+  it("never skips a named first chapter as the intro", () => {
+    expect(introChapter([{ title: "Part 1", start: 0, end: 90 }, { title: "Part 2", start: 90, end: 900 }])).toBeNull();
+  });
+});

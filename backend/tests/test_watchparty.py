@@ -457,7 +457,12 @@ def test_next_episode_groups_the_show_like_the_page(admin):
     first = _show_episode(1, show_title="The  Show")
     second = _show_episode(2, show_title="the show", tmdb_id=77, tmdb_type="tv")
     other = add_video(
-        "Other S01E03", media_type="episode", show_title="Other", season_number=1, episode_number=3, certification="TV-Y"
+        "Other S01E03",
+        media_type="episode",
+        show_title="Other",
+        season_number=1,
+        episode_number=3,
+        certification="TV-Y",
     )
     code = _new_room(admin, first)["room"]["room_code"]
     with SessionLocal() as db, pytest.raises(watchparty.WatchPartyError):
@@ -475,7 +480,9 @@ def test_controls_for_an_old_episode_are_refused(admin):
     with SessionLocal() as db:
         watchparty.apply_event(db, code, "media", None, None, None, set(), second)
     late = admin.post(
-        f"/api/watchparty/rooms/{code}/state", json={"event_type": "seek", "position_seconds": 50, "media_id": first}, headers=HEADERS
+        f"/api/watchparty/rooms/{code}/state",
+        json={"event_type": "seek", "position_seconds": 50, "media_id": first},
+        headers=HEADERS,
     )
     assert late.status_code == 409
     with SessionLocal() as db:
