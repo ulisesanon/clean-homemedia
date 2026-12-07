@@ -668,10 +668,15 @@ body {
   }
 }
 
-/* Keep page content above the sky layer. */
-body > :not(.day-sky) {
-  position: relative;
-  z-index: 1;
+/* Keep page content above the sky layer. In the base layer, so an element's
+   own position and z-index classes still win: unlayered, this rule beat
+   Tailwind's `fixed z-50` on the task bar, which then sat under the page
+   (search results hidden behind the posters). */
+@layer base {
+  body > :not(.day-sky) {
+    position: relative;
+    z-index: 1;
+  }
 }
 
 /* Shelves follow the phase. The task bar is a sibling of .room, so it is unchanged. */
