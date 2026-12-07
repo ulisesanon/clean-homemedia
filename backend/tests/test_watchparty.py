@@ -154,6 +154,30 @@ def test_kids_cant_see_a_party_for_a_video_above_their_level(admin):
     assert closed.value.code == watchparty.CLOSE_ROOM_NOT_FOUND
 
 
+def test_a_kid_whose_level_is_lowered_loses_the_controls(admin):
+    """Controls use the kid's level as it is now, not as it was at joining."""
+    from app.models import User
+
+    code = _new_room(admin, add_video("Family film", certification="PG"))["room"]["room_code"]
+    kid = admin.post(
+        "/api/users",
+        json={"username": "kid", "display_name": "kid", "is_kid": True, "max_rating_level": 2},
+        headers=HEADERS,
+    ).json()
+    admin.post("/api/auth/logout", headers=HEADERS)
+    assert sign_in(admin, kid["id"]).status_code == 200
+    with _socket(admin, code) as ws:
+        assert ws.receive_json()["type"] == "snapshot"
+        with SessionLocal() as db:
+            db.execute(User.__table__.update().where(User.id == kid["id"]).values(max_rating_level=1))
+            db.commit()
+        ws.send_json({"type": "seek", "position_seconds": 5})
+        assert ws.receive_json() == {"type": "error", "detail": watchparty.ROOM_NOT_FOUND}
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+    assert closed.value.code == watchparty.CLOSE_ROOM_NOT_FOUND
+
+
 # ---------------------------------------------------------------------------
 # Members
 # ---------------------------------------------------------------------------

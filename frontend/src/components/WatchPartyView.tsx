@@ -110,8 +110,10 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
   // The newest room state and when it arrived, to queue again when the video
   // is reloaded (switching to the converted copy starts it at 0:00).
   const latest = useRef<{ state: PartyRoom; receivedAt: number } | null>(null);
-  // This page's last play/pause/seek until the server answers it.
-  const unanswered = useRef<{ type: VideoEvent; position: number; at: number } | null>(null);
+  // This page's last play/pause/seek while any of its controls is still
+  // unanswered: which episode, where, and whether it was then playing.
+  const unanswered = useRef<{ mediaId: number; position: number; playing: boolean; at: number } | null>(null);
+  const awaitingAnswers = useRef(0);
   const [room, setRoom] = useState<PartyRoom | null>(null);
   const [connection, setConnection] = useState<"connecting" | "connected" | "closed">("connecting");
   const [notice, setNotice] = useState<string | null>(null);
@@ -170,6 +172,8 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
     let closedByUs = false;
     const ws = new WebSocket(partySocketUrl(code, memberId, clientId.current));
     socket.current = ws;
+    awaitingAnswers.current = 0;
+    unanswered.current = null;
     ws.onopen = () => setConnection("connected");
     ws.onclose = (event) => {
       // A connection this page closed itself (leaving, or React's development
@@ -217,16 +221,26 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
       if (message.type === "state" || message.type === "sync") {
         // Our own change coming back is never re-applied.
         if (message.source_member_id === me.current && message.client_id === clientId.current) return;
+        if (message.type === "state") {
+          // Someone else's newer change: the server may drop the answers to
+          // ours it overtook, so ours no longer stand in for the room.
+          awaitingAnswers.current = 0;
+          unanswered.current = null;
+        }
         apply(message.room, receivedAt);
       } else if (message.type === "ack" && message.room) {
         version.current = Math.max(version.current, message.room.state_version);
-        unanswered.current = null;
+        // Only the last answer clears it: an earlier pause's answer must not
+        // drop a later play still on its way (CodeRabbit).
+        awaitingAnswers.current = Math.max(0, awaitingAnswers.current - 1);
+        if (awaitingAnswers.current === 0) unanswered.current = null;
         // A reload waiting for the room's state gets the answered one.
         if (pending.current && latest.current && pending.current.state.media.id === latest.current.state.media.id) {
           pending.current = latest.current;
         }
       } else if (message.type === "error") {
-        unanswered.current = null;
+        awaitingAnswers.current = Math.max(0, awaitingAnswers.current - 1);
+        if (awaitingAnswers.current === 0) unanswered.current = null;
         setNotice(message.detail);
       }
     };
@@ -319,7 +333,16 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
       socket.current.send(
         JSON.stringify({ type, position_seconds: video.currentTime, client_id: clientId.current, media_id: loadedMedia.current }),
       );
-      unanswered.current = { type, position: video.currentTime, at: performance.now() };
+      if (loadedMedia.current !== null) {
+        awaitingAnswers.current += 1;
+        unanswered.current = {
+          mediaId: loadedMedia.current,
+          position: video.currentTime,
+          // What the viewer sees after this control (a jump keeps it as it is).
+          playing: type === "seek" ? !video.paused : type === "play",
+          at: performance.now(),
+        };
+      }
     }
   };
 
@@ -331,14 +354,11 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
     if (latest.current && latest.current.state.media.id === id) {
       // A pause (or play, or jump) of ours not answered yet counts: the room
       // state we have is from before it (CodeRabbit).
-      const mine = unanswered.current;
+      // Only one for this episode: the party may have moved on since.
+      const mine = unanswered.current?.mediaId === id ? unanswered.current : null;
       pending.current = mine
         ? {
-            state: {
-              ...latest.current.state,
-              current_position_seconds: mine.position,
-              is_playing: mine.type === "seek" ? latest.current.state.is_playing : mine.type === "play",
-            },
+            state: { ...latest.current.state, current_position_seconds: mine.position, is_playing: mine.playing },
             receivedAt: mine.at,
           }
         : latest.current;

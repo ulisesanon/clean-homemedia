@@ -885,6 +885,12 @@ async def _conversation(code: str, connection: Connection) -> None:
             if not _within_rate_limit(connection):
                 raise WatchPartyError(429, "Too many messages; slow down (send seeks when dragging stops).")
             event_type, position, is_playing, client_id, media_id = _read_event(text)
+            if connection.user_id is not None:
+                # The kids' lock as it is now, not as it was when they joined:
+                # an adult may have lowered it since (CodeRabbit). Heartbeats
+                # come here too, so deliveries use a level at most one
+                # heartbeat old.
+                connection.allowed = await run_db(_current_allowed, connection.user_id)
             state, changed = await run_db(
                 apply_event,
                 code,
