@@ -462,7 +462,8 @@ def apply_event(
         if playing is None or (playing.certification or "").upper() not in allowed:
             db.rollback()
             raise WatchPartyError(404, ROOM_NOT_FOUND)
-    if event_type != "media" and media_id is not None and media_id != room.media_id:
+    # Heartbeats always get a sync, whatever episode they name.
+    if event_type not in ("media", "heartbeat") and media_id is not None and media_id != room.media_id:
         db.rollback()
         raise WatchPartyError(409, EPISODE_CHANGED)
     if member_id is not None:

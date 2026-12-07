@@ -154,6 +154,14 @@ def test_kids_cant_see_a_party_for_a_video_above_their_level(admin):
     assert closed.value.code == watchparty.CLOSE_ROOM_NOT_FOUND
 
 
+def test_a_heartbeat_naming_an_old_episode_still_gets_a_sync(admin):
+    first = _show_episode(1)
+    code = _new_room(admin, first)["room"]["room_code"]
+    with SessionLocal() as db:
+        state, changed = watchparty.apply_event(db, code, "heartbeat", None, None, None, set(), first + 999)
+    assert not changed and state["media"]["id"] == first
+
+
 def test_a_kid_whose_level_is_lowered_loses_the_controls(admin):
     """Controls use the kid's level as it is now, not as it was at joining."""
     from app.models import User

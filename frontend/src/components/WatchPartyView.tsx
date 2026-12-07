@@ -263,6 +263,10 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
       } else if (message.type === "error") {
         awaitingAnswers.current = Math.max(0, awaitingAnswers.current - 1);
         if (awaitingAnswers.current === 0) unanswered.current = null;
+        // A refused control must not stay in a reload's queued state.
+        if (pending.current && latest.current && pending.current.state.media.id === latest.current.state.media.id) {
+          pending.current = withUnanswered(latest.current, unanswered.current);
+        }
         setNotice(message.detail);
       }
     };
