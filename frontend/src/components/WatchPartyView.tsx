@@ -241,6 +241,12 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
           awaitingAnswers.current = 0;
           unanswered.current = null;
         }
+        if (pending.current && latest.current && pending.current.state.media.id === latest.current.state.media.id) {
+          // The video is reloading: this newer state replaces the queued one
+          // and is applied at canplay, not lost to the new source (CodeRabbit).
+          pending.current = withUnanswered(latest.current, unanswered.current);
+          return;
+        }
         apply(message.room, receivedAt);
       } else if (message.type === "ack" && message.room) {
         version.current = Math.max(version.current, message.room.state_version);
