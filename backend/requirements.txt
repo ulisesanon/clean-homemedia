@@ -2,7 +2,7 @@ fastapi>=0.163.2
 uvicorn[standard]>=0.55.0
 sqlalchemy>=2.0.36
 psycopg[binary]>=3.3.9
-alembic>=1.13.0
+alembic>=1.20.1
 # Fetches Live TV playlists/guides and relays live streams (with timeouts).
 # Kept below 0.29 until that release has been out a little longer.
 httpx>=0.28.1,<0.29
