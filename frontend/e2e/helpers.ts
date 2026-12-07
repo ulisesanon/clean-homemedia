@@ -24,7 +24,7 @@ export async function waitFor<T>(what: string, check: () => Promise<T | undefine
 
 /** The test videos, by title ("Alpha Test", "Beta Test"). */
 export async function videos(api: APIRequestContext): Promise<Record<string, MediaItem>> {
-  const response = await api.get(`${API}/api/media`);
+  const response = await api.get(`${API}/api/media?version=2`);
   expect(response.ok()).toBe(true);
   const list = (await response.json()) as MediaItem[];
   return Object.fromEntries(list.map((item) => [item.title, item]));

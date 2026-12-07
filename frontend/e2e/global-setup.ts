@@ -26,7 +26,7 @@ export default async function globalSetup() {
   if (!setup.ok()) throw new Error(`creating the test account failed: ${setup.status()} ${await setup.text()}`);
 
   await waitFor("the library scan to find both test videos", async () => {
-    const media = await api.get("/api/media");
+    const media = await api.get("/api/media?version=2");
     return media.ok() && (await media.json()).length === 2 ? true : undefined;
   });
 

@@ -29,7 +29,7 @@ export function RequestsView() {
         {data && `Radarr (movies): ${data.radarr ? "connected" : "not connected"} · Sonarr (shows): ${data.sonarr ? "connected" : "not connected"}`}
       </p>
       {error && <p className="text-rose-300">{error}</p>}
-      {data?.requests.length === 0 && <p className="text-white/50">No requests yet.</p>}
+      {data?.requests.length === 0 && <p className="text-white/60">No requests yet.</p>}
       <ul className="space-y-2">
         {data?.requests.map((r) => (
           <li key={r.id} data-testid="request-row" className="flex items-center gap-3 rounded-2xl bg-surface p-3 ring-1 ring-white/10">
@@ -38,9 +38,9 @@ export function RequestsView() {
               </span>
             <span className="flex-1">
               <span className="block font-semibold text-white">
-                {r.title} {r.year && <span className="text-white/40">({r.year})</span>}
+                {r.title} {r.year && <span className="text-white/60">({r.year})</span>}
               </span>
-              <span className="block text-xs text-white/50">{r.detail}</span>
+              <span className="block text-xs text-white/60">{r.detail}</span>
             </span>
             <span className={r.status === "failed" ? "text-sm text-rose-300" : r.status === "available" ? "text-sm text-emerald-300" : "text-sm text-white/70"}>
               {LABEL[r.status]}

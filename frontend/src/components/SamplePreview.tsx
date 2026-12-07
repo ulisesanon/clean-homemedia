@@ -6,22 +6,25 @@
 
 import { Info, X } from "lucide-react";
 import type { SamplePoster } from "@/lib/samples";
+import { usePanelFocus } from "@/lib/usePanelFocus";
 
 type Props = { sample: SamplePoster; onClose: () => void };
 
 export function SamplePreview({ sample, onClose }: Props) {
+  const panel = usePanelFocus<HTMLElement>({ focusKey: sample.id, onClose });
   return (
     <section
+      {...panel}
       aria-label={`Sample: ${sample.title}`}
       data-testid="sample-preview"
-      className="grid gap-6 rounded-3xl bg-field/80 p-6 ring-1 ring-line sm:grid-cols-[minmax(0,1.4fr)_minmax(14rem,1fr)]"
+      className="grid gap-6 rounded-3xl bg-field/80 p-6 ring-1 ring-line outline-none sm:grid-cols-[minmax(0,1.4fr)_minmax(14rem,1fr)]"
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={sample.poster} alt="" className="aspect-video w-full rounded-2xl object-cover" />
       <div className="space-y-3">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <p className="text-xs font-semibold tracking-widest text-white/40 uppercase">Sample poster</p>
+            <p className="text-xs font-semibold tracking-widest text-white/60 uppercase">Sample poster</p>
             <h2 className="text-3xl font-bold tracking-tight text-balance text-white">{sample.title}</h2>
           </div>
           <button

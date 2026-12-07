@@ -695,13 +695,13 @@ def _set_current(video_dir: Path, version: str, fingerprint: dict, profile: Prof
     # Guard against path traversal: the temporary file must resolve to a
     # location within the video directory before it is written.
     if os.path.commonpath([base_real, temporary_real]) != base_real:
-        raise Exception("Invalid file path")
+        raise StreamError(500, "Refusing to write a conversion record outside the cache folder.")
     record_path = video_dir / profile.record
     record_real = os.path.realpath(record_path)
     # Same check for the final record path, which the temporary file is
     # renamed onto, so neither the write nor the rename can escape video_dir.
     if os.path.commonpath([base_real, record_real]) != base_real:
-        raise Exception("Invalid file path")
+        raise StreamError(500, "Refusing to write a conversion record outside the cache folder.")
     temporary.write_text(json.dumps({"version": version, "source": fingerprint}))
     os.replace(temporary, record_path)
 
@@ -1181,6 +1181,11 @@ def hls_file(media_id: int, file_name: str, version: str | None = None) -> Path:
 # file, "x0" = first subtitle file next to it.
 SUBTITLE_ID = re.compile(r"^[ex]\d{1,3}$", re.ASCII)
 SUBTITLE_TIMEOUT_SECONDS = 120
+# At most this many subtitle conversions at once (each is an FFmpeg process
+# that may read the whole film). More is refused straight away (503) rather
+# than queued, so no request thread waits (see the HLS notes in CLAUDE.md).
+MAX_SUBTITLE_CONVERSIONS = 4
+_subtitle_slots = threading.BoundedSemaphore(MAX_SUBTITLE_CONVERSIONS)
 
 
 def subtitle_file(db: Session, media_id: int, track_id: str) -> Path:
@@ -1216,6 +1221,16 @@ def subtitle_file(db: Session, media_id: int, track_id: str) -> Path:
     cached = cache_dir / f"{track_id}-{stat.st_size}-{int(stat.st_mtime)}.vtt"
     if cached.is_file():
         return cached
+    if not _subtitle_slots.acquire(blocking=False):
+        raise StreamError(503, "Several subtitles are being prepared already. Try again in a moment.")
+    try:
+        return _convert_subtitles(input_path, selector, cache_dir, cached)
+    finally:
+        _subtitle_slots.release()
+
+
+def _convert_subtitles(input_path: Path, selector: list[str], cache_dir: Path, cached: Path) -> Path:
+    """Run FFmpeg to turn one subtitle track into the cached WebVTT file."""
     cache_dir.mkdir(parents=True, exist_ok=True)
     temporary = cache_dir / f".{uuid.uuid4().hex}.vtt"
     try:

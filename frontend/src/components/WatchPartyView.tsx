@@ -67,7 +67,11 @@ export function WatchPartyView({ library, started }: Props) {
           <p className="w-full text-sm text-white/60">
             To start one, open a video and press &quot;Watch Party&quot;. To join, type the code someone shared with you.
           </p>
+          <label htmlFor="party-code" className="sr-only">
+            Party code
+          </label>
           <input
+            id="party-code"
             data-testid="party-code"
             value={code}
             onChange={(e) => setCode(e.target.value.toUpperCase())}
@@ -78,7 +82,11 @@ export function WatchPartyView({ library, started }: Props) {
           <button type="submit" className="flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-semibold text-black">
             <LogIn size={16} /> Join
           </button>
-          {error && <p className="w-full text-sm text-rose-300">{error}</p>}
+          {error && (
+            <p role="alert" className="w-full text-sm text-rose-300">
+              {error}
+            </p>
+          )}
         </form>
       )}
     </section>
@@ -149,7 +157,14 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
     };
     ws.onmessage = (event) => {
       const receivedAt = performance.now();
-      const message = JSON.parse(event.data as string);
+      let message;
+      try {
+        message = JSON.parse(event.data as string);
+      } catch {
+        // Not JSON (say, a proxy's error page): say so instead of getting stuck.
+        setNotice("The party sent something unreadable. If playback stops following, leave and join again.");
+        return;
+      }
       if (message.room) setRoom(message.room);
       if (message.type === "snapshot") {
         me.current = message.you.id;
@@ -285,12 +300,16 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
         )}
       </div>
 
-      {notice && <p className="text-sm text-white/60" data-testid="party-notice">{notice}</p>}
+      <p role="status" className="text-sm text-white/60 empty:sr-only" data-testid="party-notice">
+        {notice}
+      </p>
       <ul className="flex flex-wrap gap-2" aria-label="In this party" data-testid="party-members">
         {room?.members.map((m) => (
-          <li key={m.id} className={cn("rounded-full px-3 py-1 text-sm", m.connected ? "bg-emerald-400/20 text-emerald-100" : "bg-white/10 text-white/50")}>
+          <li key={m.id} className={cn("rounded-full px-3 py-1 text-sm", m.connected ? "bg-emerald-400/20 text-emerald-100" : "bg-white/10 text-white/60")}>
             {m.display_name}
             {m.id === me.current ? " (you)" : ""}
+            {/* Not by colour alone (WCAG 1.4.1). */}
+            {m.connected ? "" : " (away)"}
           </li>
         ))}
       </ul>

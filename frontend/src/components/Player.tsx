@@ -28,17 +28,21 @@ import type Hls from "hls.js";
 import { AlertTriangle, Info, ListVideo, Loader2, SkipForward, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   directStreamUrl,
+  getTracks,
   nextSaveSeq,
   startPlaybackSession,
   saveProgress,
   subtitleUrl,
   type MediaItem,
+  type MediaTracks,
   type Progress,
   type Quality,
 } from "@/lib/api";
 import { displayTitle, introChapter, languageName } from "@/lib/library";
 import { attachHls, autoQuality, canPlayDirect, subtitleBlobUrl, tooBigForHere } from "@/lib/playback";
+import { usePanelFocus } from "@/lib/usePanelFocus";
 import { cn, formatDuration } from "@/lib/utils";
 import { DOCKED_FRAME, DockedBar } from "@/components/DockedBar";
 
@@ -115,6 +119,11 @@ function pickAutomaticPlayback(item: MediaItem): { mediaId: number; mode: Mode; 
 export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, docked = false, onExpand }: Props) {
   const mediaId = item.id;
   const videoRef = useRef<HTMLVideoElement>(null);
+  // Focus moves to the player when it opens (or is brought back from the
+  // corner) and back to the Play button when it closes. No Escape-to-close
+  // here: Escape is how you leave full screen, and the film must keep going.
+  // Not moved again for the next episode, which can start while full screen.
+  const panel = usePanelFocus<HTMLElement>({ enabled: !docked });
   // Snapshot the automatic choices for this video. A catalog refresh can
   // change the bitrate estimate, but only picking another video should reset it.
   const [automatic, setAutomatic] = useState(() => pickAutomaticPlayback(item));
@@ -139,7 +148,11 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
   const [subtitleError, setSubtitleError] = useState<string | null>(null);
   const [inIntro, setInIntro] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
-  const intro = introChapter(item);
+  // This video's chapters and audio/subtitle tracks, fetched when it opens
+  // (the library list leaves them out). Until they arrive, the menus are empty.
+  const [trackLists, setTrackLists] = useState<MediaTracks | null>(null);
+  const tracks = trackLists?.media_id === mediaId ? trackLists : null;
+  const intro = introChapter(tracks?.chapters ?? []);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -353,6 +366,26 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mediaId, mode, audio, quality]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    // A failed request is tried again while this video is open (5 s, then
+    // 10, 20, 40, then every 60 s), so the menus fill in once the server is
+    // back. Playback works meanwhile. Not for "not found"/"not allowed".
+    const load = (wait: number) => {
+      getTracks(mediaId, controller.signal).then(setTrackLists, (err: unknown) => {
+        if (controller.signal.aborted) return;
+        if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429) return;
+        retry = setTimeout(() => load(Math.min(wait * 2, 60_000)), wait);
+      });
+    };
+    load(5000);
+    return () => {
+      controller.abort();
+      clearTimeout(retry);
+    };
+  }, [mediaId]);
+
   // Subtitles: fetch the chosen track (WebVTT) and give it to the <track>.
   useEffect(() => {
     setSubtitleError(null);
@@ -509,18 +542,23 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
     if (video) video.currentTime = seconds;
   };
 
-  const subtitles = (item.subtitle_tracks ?? []).filter((t) => t.supported);
-  const audioTracks = item.audio_tracks ?? [];
-  const chapters = item.chapters ?? [];
+  const subtitles = (tracks?.subtitle_tracks ?? []).filter((t) => t.supported);
+  const audioTracks = tracks?.audio_tracks ?? [];
+  const chapters = tracks?.chapters ?? [];
 
   return (
-    <section id="player" className={docked ? DOCKED_FRAME : "space-y-4"} aria-label="Player">
+    <section
+      {...panel}
+      id="player"
+      className={cn(docked ? DOCKED_FRAME : "space-y-4", "outline-none")}
+      aria-label={`Player: ${displayTitle(item)}`}
+    >
       {docked ? (
         <DockedBar label="Now playing" title={`${item.media_type === "episode" && item.show_title ? `${item.metadata_title ?? item.show_title} · ` : ""}${displayTitle(item)}`} onExpand={onExpand} onClose={onClose} />
       ) : (
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <p className="text-xs font-semibold tracking-widest text-white/40 uppercase">Now playing</p>
+            <p className="text-xs font-semibold tracking-widest text-white/60 uppercase">Now playing</p>
             <h2 className="text-3xl font-bold tracking-tight text-white">
               {item.media_type === "episode" && item.show_title ? `${item.metadata_title ?? item.show_title} · ` : ""}
               {displayTitle(item)}
@@ -632,7 +670,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
           </div>
         )}
         {busy && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/70 text-white/80 backdrop-blur-sm">
+          <div role="status" className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/70 text-white/80 backdrop-blur-sm">
             <Loader2 className="animate-spin" size={32} />
             <span className="text-sm">Preparing the video…</span>
           </div>
@@ -641,18 +679,21 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
 
       {!docked && (
         <>
-          {status && !error && (
-            <p data-testid="player-status" className="flex items-center gap-2 text-sm text-white/50">
-              <Info size={14} /> {status}
-            </p>
-          )}
+          {/* Always present, so screen readers announce each new status (role="status" is polite). */}
+          <div role="status" className="empty:sr-only">
+            {status && !error && (
+              <p data-testid="player-status" className="flex items-center gap-2 text-sm text-white/60">
+                <Info size={14} aria-hidden /> {status}
+              </p>
+            )}
+          </div>
           {error && (
             <p role="alert" data-testid="player-error" className="flex items-center gap-2 text-sm text-rose-300">
               <AlertTriangle size={16} /> {error}
             </p>
           )}
           {modeNote && (
-            <p data-testid="mode-note" className="text-xs text-white/50">
+            <p data-testid="mode-note" className="text-xs text-white/60">
               {modeNote}
             </p>
           )}
@@ -714,7 +755,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
                   ))}
                 </select>
                 {qualityPick === null && autoPicked !== "original" && (
-                  <span data-testid="quality-auto-note" className="text-xs text-white/40">
+                  <span data-testid="quality-auto-note" className="text-xs text-white/60">
                     chosen for watching away from home
                   </span>
                 )}
@@ -743,7 +784,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
                       onClick={() => seekTo(chapter.start)}
                       className="w-full rounded-lg px-2 py-1 text-left text-white/80 hover:bg-white/10"
                     >
-                      <span className="mr-2 font-mono text-xs text-white/40">{formatDuration(chapter.start)}</span>
+                      <span className="mr-2 font-mono text-xs text-white/60">{formatDuration(chapter.start)}</span>
                       {chapter.title}
                     </button>
                   </li>

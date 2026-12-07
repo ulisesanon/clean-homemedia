@@ -38,7 +38,7 @@ def _finishes(media_id) -> int:
 
 
 def _entry(client, media_id) -> dict:
-    return next(i for i in client.get("/api/media").json() if i["id"] == media_id)
+    return next(i for i in client.get("/api/media?version=2").json() if i["id"] == media_id)
 
 
 def _age_finishes(media_id, by: timedelta) -> None:

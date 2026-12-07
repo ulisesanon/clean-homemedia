@@ -275,8 +275,10 @@ def _forget_idle_rooms(db: Session, now: datetime) -> None:
     )
 
 
-def create_room(db: Session, media_id: int, host_label: str | None, display_name: str | None) -> tuple[dict, dict]:
-    """Make a room (and its first member). Returns (room state, that member)."""
+def create_room(
+    db: Session, media_id: int, host_label: str | None, display_name: str | None, user_id: int | None = None
+) -> tuple[dict, dict]:
+    """Make a room (and its first member, owned by user_id). Returns (room state, that member)."""
     media = db.get(MediaItem, media_id)
     if media is None:
         raise WatchPartyError(404, "No video with that id in the catalog.")
@@ -303,7 +305,7 @@ def create_room(db: Session, media_id: int, host_label: str | None, display_name
             continue  # someone else has this code (very unlikely); pick another
     else:
         raise WatchPartyError(503, "Couldn't find a free room code. Try again.")
-    member = WatchPartyMember(room_id=room.id, display_name=name, last_seen_at=now)
+    member = WatchPartyMember(room_id=room.id, user_id=user_id, display_name=name, last_seen_at=now)
     db.add(member)
     db.commit()
     return room_state(db, room, set()), {"id": member.id, "display_name": member.display_name}
@@ -377,26 +379,49 @@ def touch_member(db: Session, room_code: str, member_id: int) -> None:
 
 
 def join_room(
-    db: Session, code: str | None, display_name: str | None, member_id: int | None, connected: set[int]
+    db: Session,
+    code: str | None,
+    display_name: str | None,
+    member_id: int | None,
+    connected: set[int],
+    user_id: int | None = None,
 ) -> dict:
     """Add someone to a room (or welcome back an existing member). Returns the member.
 
-    An existing member id is only reused if no open connection is using it.
-    Otherwise (say, the same link open in two tabs) the newcomer gets their
-    own member: two connections sharing one would delete it when the first
-    one left, removing the other, still-connected one from the room.
+    An existing member id is only reused if no open connection is using it,
+    and only by the person it belongs to (user_id), so nobody can take over
+    someone else's place in the room. Otherwise (say, the same link open in
+    two tabs) the newcomer gets their own member: two connections sharing one
+    would delete it when the first one left, removing the other,
+    still-connected one from the room.
     """
     room = _find_room(db, code)
     now = utcnow()
     member = db.get(WatchPartyMember, member_id) if member_id and member_id not in connected else None
-    if member is None or member.room_id != room.id:
-        member = WatchPartyMember(room_id=room.id, display_name=clean_name(display_name, "Guest"), last_seen_at=now)
+    if member is None or member.room_id != room.id or member.user_id != user_id:
+        member = WatchPartyMember(
+            room_id=room.id, user_id=user_id, display_name=clean_name(display_name, "Guest"), last_seen_at=now
+        )
         db.add(member)
     else:
         member.last_seen_at = now
         member.display_name = clean_name(display_name, member.display_name)
     db.commit()
     return {"id": member.id, "display_name": member.display_name}
+
+
+def own_member(db: Session, code: str | None, member_id: int, user_id: int) -> int | None:
+    """member_id if it's this person's own member of this room, else None.
+
+    A playback change sent over HTTP names its member id in the request, so
+    it's checked here: nobody can act in someone else's name (the id is used
+    to tell who made a change, and for each player's echo guard).
+    """
+    member = db.get(WatchPartyMember, member_id)
+    if member is None or member.user_id != user_id:
+        return None
+    room = db.scalar(select(WatchPartyRoom.id).where(WatchPartyRoom.room_code == code))
+    return member_id if room is not None and member.room_id == room else None
 
 
 def leave_room(db: Session, member_id: int) -> None:
@@ -552,7 +577,12 @@ def _read_event(text: str) -> tuple[str, float | None, bool | None, str | None]:
 
 
 async def handle_websocket(
-    websocket: WebSocket, room_code: str, display_name: str | None, member_id: int | None, client_id: str | None
+    websocket: WebSocket,
+    room_code: str,
+    display_name: str | None,
+    member_id: int | None,
+    client_id: str | None,
+    user_id: int | None = None,
 ) -> None:
     """Look after one viewer's live connection, from joining until leaving.
 
@@ -574,7 +604,7 @@ async def handle_websocket(
     refused: WatchPartyError | None = None
     async with hub.membership(code or ""):
         try:
-            member = await run_db(join_room, code, display_name, member_id, hub.connected_member_ids(code))
+            member = await run_db(join_room, code, display_name, member_id, hub.connected_member_ids(code), user_id)
         except WatchPartyError as error:
             refused = error
         else:

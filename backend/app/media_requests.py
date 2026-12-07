@@ -205,49 +205,70 @@ def search(db: Session, user: CurrentUser, query: str) -> dict:
             online_error = str(error)
     return {
         "library": library_results,
-        "online": [_online_entry(db, result) for result in online],
+        "online": _online_entries(db, online),
         "online_error": online_error,
         "can_request": not user.is_kid,
         **downloaders_status(),
     }
 
 
-def _online_entry(db: Session, result: dict) -> dict:
-    media_type = result["media_type"]
-    title = result.get("title") or result.get("name") or "Untitled"
-    year = _year(result.get("release_date") or result.get("first_air_date"))
+def _online_entries(db: Session, results: list[dict]) -> list[dict]:
+    """TMDB search results, each marked with whether it's in the library or already requested.
+
+    Three queries for the whole list (not two or three per result): with a
+    big library the title comparison reads every row, so it runs once.
+    """
+    if not results:
+        return []
+    ids = {result["id"] for result in results}
     # A video whose file is missing doesn't count as "in the library": it can be requested again.
     present = MediaItem.missing_since.is_(None)
-    in_library = db.scalar(
-        select(MediaItem.id)
-        .where(MediaItem.tmdb_id == result["id"], MediaItem.tmdb_type == media_type, present)
-        .limit(1)
+    matched = set(
+        db.execute(select(MediaItem.tmdb_id, MediaItem.tmdb_type).where(MediaItem.tmdb_id.in_(ids), present).distinct())
     )
-    if in_library is None and media_type == "movie":
-        # Not matched to TMDB yet (no details fetched): compare title and year.
-        in_library = db.scalar(
-            select(MediaItem.id)
-            .where(
-                MediaItem.tmdb_id.is_(None),
-                present,
-                func.lower(MediaItem.title) == title.lower(),
-                or_(MediaItem.year.is_(None), MediaItem.year == year),
+    # Movies not matched to TMDB yet (no details fetched) are compared by title and year.
+    titles = {_title(result).lower() for result in results if result["media_type"] == "movie"}
+    unmatched_movies: dict[str, set[int | None]] = {}
+    if titles:
+        rows = db.execute(
+            select(func.lower(MediaItem.title), MediaItem.year).where(
+                MediaItem.tmdb_id.is_(None), present, func.lower(MediaItem.title).in_(titles)
             )
-            .limit(1)
         )
-    request = db.scalar(
-        select(MediaRequest).where(MediaRequest.tmdb_id == result["id"], MediaRequest.media_type == media_type)
-    )
-    return {
-        "tmdb_id": result["id"],
-        "media_type": media_type,
-        "title": title,
-        "year": year,
-        "overview": result.get("overview") or None,
-        "poster_path": result.get("poster_path"),
-        "in_library": in_library is not None,
-        "request": _request_dict(request) if request else None,
+        for title, year in rows:
+            unmatched_movies.setdefault(title, set()).add(year)
+    requests = {
+        (row.tmdb_id, row.media_type): row
+        for row in db.scalars(select(MediaRequest).where(MediaRequest.tmdb_id.in_(ids)))
     }
+
+    entries = []
+    for result in results:
+        media_type = result["media_type"]
+        title = _title(result)
+        year = _year(result.get("release_date") or result.get("first_air_date"))
+        in_library = (result["id"], media_type) in matched
+        if not in_library and media_type == "movie":
+            years = unmatched_movies.get(title.lower(), set())
+            in_library = None in years or year in years
+        request = requests.get((result["id"], media_type))
+        entries.append(
+            {
+                "tmdb_id": result["id"],
+                "media_type": media_type,
+                "title": title,
+                "year": year,
+                "overview": result.get("overview") or None,
+                "poster_path": result.get("poster_path"),
+                "in_library": in_library,
+                "request": _request_dict(request) if request else None,
+            }
+        )
+    return entries
+
+
+def _title(result: dict) -> str:
+    return result.get("title") or result.get("name") or "Untitled"
 
 
 # ---------------------------------------------------------------------------

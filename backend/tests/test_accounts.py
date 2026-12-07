@@ -120,7 +120,7 @@ def test_a_password_reset_by_an_administrator_signs_that_person_out(admin):
     answer = admin.patch(f"/api/users/{other['id']}", json={"password": "a brand new password"}, headers=HEADERS)
     assert answer.status_code == 200
     assert their_browser.get("/api/auth/status").json()["user"] is None
-    assert their_browser.get("/api/media").status_code == 401
+    assert their_browser.get("/api/media?version=2").status_code == 401
 
 
 def test_deleting_someone_signs_them_out(admin):
@@ -132,7 +132,7 @@ def test_deleting_someone_signs_them_out(admin):
     their_browser = TestClient(app, base_url="http://localhost")
     _sign_in_as(their_browser, "other")
     admin.delete(f"/api/users/{other['id']}", headers=HEADERS)
-    assert their_browser.get("/api/media").status_code == 401
+    assert their_browser.get("/api/media?version=2").status_code == 401
 
 
 def test_sign_out_and_expiry_end_a_session(admin):
@@ -145,20 +145,20 @@ def test_sign_out_and_expiry_end_a_session(admin):
     with SessionLocal() as db:
         db.execute(update(UserSession).values(expires_at=datetime.now(UTC) - timedelta(seconds=1)))
         db.commit()
-    assert admin.get("/api/media").status_code == 401
+    assert admin.get("/api/media?version=2").status_code == 401
 
     answer = admin.post(
         "/api/auth/login", json={"username": "ulises", "password": "correct horse battery"}, headers=HEADERS
     )
     assert answer.status_code == 200
-    assert admin.get("/api/media").status_code == 200
+    assert admin.get("/api/media?version=2").status_code == 200
     admin.post("/api/auth/logout", headers=HEADERS)
     admin.cookies.set(auth.SESSION_COOKIE, answer.cookies.get(auth.SESSION_COOKIE) or "")
-    assert admin.get("/api/media").status_code == 401  # the old cookie no longer works
+    assert admin.get("/api/media?version=2").status_code == 401  # the old cookie no longer works
 
 
 def test_overlong_or_unknown_tokens_are_ignored(client):
     client.cookies.set(auth.SESSION_COOKIE, "x" * 101)
-    assert client.get("/api/media").status_code == 401
+    assert client.get("/api/media?version=2").status_code == 401
     client.cookies.set(auth.SESSION_COOKIE, "made-up-token")
     assert client.get("/api/auth/status").json()["user"] is None
