@@ -169,6 +169,12 @@ jobs:
           shopt -s nullglob
           for f in install.sh scripts/*.sh backup/*.sh frontend/e2e/*.sh; do bash -n "$f"; done
           shellcheck install.sh
+      - name: Windows installer parses
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD/install-windows.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors | ForEach-Object { $_.ToString() }; exit 1 }
       - name: Compose files are valid
         run: |
           docker compose -f docker-compose.yml config -q

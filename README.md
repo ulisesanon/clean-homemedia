@@ -4,7 +4,7 @@ A self-hosted media server with its own web player, built step by step in
 small working pieces ("slices"). Free and open-source tools only, no subscriptions.
 
 👉 **New here? Follow the [installation guide](docs/install.md)** to run it on your Mac.
-On the Razer with Fedora, `./install.sh` sets everything up in one step
+On the Razer (Windows 11), `install-windows.ps1` sets everything up in one step
 ([docs/install-razer.md](docs/install-razer.md)).
 
 ## What's in it

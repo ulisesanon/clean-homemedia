@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# One-step installer for the media server on a Fedora computer (the Razer).
+# One-step installer for the media server.
 #
 #   ./install.sh
+#
+# On the Razer (Windows 11), you don't run this yourself: install-windows.ps1
+# sets up WSL and Docker Desktop and then runs it inside WSL. It also works
+# directly on a Fedora computer, on a Mac with OrbStack, and in an OrbStack
+# Fedora machine.
 #
 # Run it from the clean-homemedia folder as your normal user (it asks for your
 # password with sudo when it needs to install something). It is safe to run
@@ -9,16 +14,18 @@
 # database password once it exists, and never deletes anything.
 #
 # What it does, in order:
-#   1. Installs Docker and Docker Compose (from Docker's own Fedora repository).
-#   2. If there is an NVIDIA graphics card: installs the NVIDIA driver (RPM
-#      Fusion) and the NVIDIA Container Toolkit, so video conversion runs on
-#      the card. A new driver needs one restart; the script says when, and you
-#      run it again afterwards.
+#   1. Windows (WSL) and Mac: checks Docker Desktop / OrbStack answers.
+#      Fedora: installs Docker and Docker Compose (Docker's own repository).
+#   2. NVIDIA graphics card: checks containers can use it (Windows: the
+#      Windows driver is used as it is). Fedora: installs the NVIDIA driver
+#      (RPM Fusion) and the NVIDIA Container Toolkit; a new driver needs one
+#      restart, the script says when, and you run it again afterwards.
 #   3. Writes .env with a generated database password and webhook password,
 #      your media folder, your home-network address, and production settings.
 #   4. Makes the backups folder (owned by user 1000, like the containers).
-#   5. Optionally installs Tailscale and serves the site over HTTPS on your
-#      Tailscale address (docs/security.md, step 2).
+#   5. Optionally serves the site over HTTPS on your Tailscale address
+#      (docs/security.md, step 2); installs Tailscale on Fedora, and uses the
+#      Windows Tailscale app from WSL.
 #   6. Builds and starts everything, waits until the page answers, and prints
 #      the address and the setup code for the first account.
 #
@@ -31,9 +38,6 @@
 #   --no-lan          only this computer and Tailscale can open it
 #   --yes             don't ask; take the defaults (or the options above)
 #   --help            show this text
-#
-# Also works on a Mac (uses OrbStack's Docker, no package installs) and in a
-# Fedora machine inside OrbStack, both without the graphics card.
 
 set -euo pipefail
 
@@ -126,14 +130,33 @@ add_hostnames() {
     if [ "$list" != "$current" ]; then env_set PUBLIC_HOSTNAMES "$list"; fi
 }
 
+# windows_to_wsl_path 'D:\Media' -> /mnt/d/Media (only inside WSL; other
+# paths are returned as they are).
+windows_to_wsl_path() {
+    local p=$1 drive rest
+    if [ "$PLATFORM" = wsl ] && printf '%s' "$p" | grep -Eq '^[A-Za-z]:([\\/]|$)'; then
+        drive=$(printf '%s' "${p:0:1}" | tr '[:upper:]' '[:lower:]')
+        rest=${p:2}
+        rest=${rest//\\//}
+        p="/mnt/$drive${rest}"
+        p=${p%/}
+    fi
+    printf '%s\n' "$p"
+}
+
 # ------------------------------------------------------------- platform ---
 
-PLATFORM=""     # fedora, orbstack-fedora, mac, other-linux
+PLATFORM=""     # wsl, fedora, orbstack-fedora, mac, other-linux
 FEDORA_VERSION=""
 
 detect_platform() {
     if [ "$(uname -s)" = Darwin ]; then
         PLATFORM=mac
+        return
+    fi
+    # WSL 2 on Windows (any distribution), with Docker Desktop.
+    if grep -qi microsoft /proc/version 2>/dev/null || [ -n "${WSL_DISTRO_NAME:-}" ]; then
+        PLATFORM=wsl
         return
     fi
     if [ -r /etc/os-release ]; then
@@ -179,6 +202,12 @@ docker_repo_version() {
 
 install_docker() {
     say "1. Docker"
+    if [ "$PLATFORM" = wsl ]; then
+        if ! docker_works && sudo -n true 2>/dev/null; then DOCKER=(sudo docker); fi
+        docker_works || die "Docker isn't answering here. Open Docker Desktop on Windows, and in Settings → Resources → WSL integration turn it on for '${WSL_DISTRO_NAME:-this distribution}'. Then run this again."
+        info "Using Docker Desktop: $("${DOCKER[@]}" compose version)"
+        return
+    fi
     if [ "$PLATFORM" = mac ]; then
         command -v docker >/dev/null || die "the docker command isn't installed. Install OrbStack (docs/install.md, step 1) and open it, then run this again."
         docker_works || die "Docker isn't answering. Open OrbStack (its icon should be in the menu bar), then run this again."
@@ -246,6 +275,14 @@ install_nvidia() {
         return
     fi
     case "$PLATFORM" in
+        wsl)
+            if [ ! -e /usr/lib/wsl/lib/nvidia-smi ] && ! command -v nvidia-smi >/dev/null; then
+                info "No NVIDIA driver visible from Windows: video conversion uses the processor."
+                info "(If the Razer's card should be used, update the NVIDIA driver in Windows and run this again.)"
+                return
+            fi
+            gpu_container_check
+            return ;;
         mac | orbstack-fedora)
             info "Running on a Mac (OrbStack): containers can't use a graphics card here, so"
             info "video conversion uses the processor. That's expected; on the Razer with"
@@ -320,6 +357,10 @@ install_nvidia() {
         as_root systemctl restart docker
     fi
 
+    gpu_container_check
+}
+
+gpu_container_check() {
     info "Checking that containers can see the card…"
     if "${DOCKER[@]}" run --rm --gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,video,utility \
         fedora:45 nvidia-smi -L; then
@@ -336,7 +377,13 @@ install_nvidia() {
 LAN_ADDRESS=""
 
 detect_lan_address() {
-    if [ "$PLATFORM" = mac ]; then
+    if [ "$PLATFORM" = wsl ]; then
+        # WSL has its own internal address; other devices use Windows' one.
+        # shellcheck disable=SC2016  # PowerShell's $_, not the shell's
+        LAN_ADDRESS=$(powershell.exe -NoProfile -Command \
+            '(Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq "Up" } | Select-Object -First 1).IPv4Address.IPAddress' \
+            2>/dev/null | tr -d '\r' | head -n 1 || true)
+    elif [ "$PLATFORM" = mac ]; then
         LAN_ADDRESS=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true)
     else
         # The address used to reach the internet = the home-network address.
@@ -373,6 +420,7 @@ write_settings() {
         fi
         media=${media%/}
         case "$media" in "~"/*) media="$HOME/${media#\~/}" ;; esac
+        media=$(windows_to_wsl_path "$media")
         if [ -d "$media" ]; then break; fi
         if [ "$ASSUME_YES" = 1 ] || [ ! -t 0 ] || [ -n "$MEDIA_ARG" ]; then
             die "the media folder '$media' doesn't exist. Run again with --media /path/to/your/videos"
@@ -382,7 +430,14 @@ write_settings() {
     media=$(cd "$media" && pwd -P)
     env_set MEDIA_HOST_PATH "$media"
     info "Videos: $media (read-only for the server)"
-    if [ "$PLATFORM" != mac ] && [ "$(id -u)" != 1000 ]; then
+    case "$media" in
+        /mnt/[a-z]/*)
+            # Windows doesn't tell Linux when files change on its drives, so
+            # new videos are found by the regular re-check: make it 2 minutes.
+            env_default LIBRARY_RESCAN_SECONDS 120
+            info "Windows drive: new videos appear within 2 minutes (or at once via the Sonarr/Radarr webhook)." ;;
+    esac
+    if [ "$PLATFORM" != mac ] && [ "$PLATFORM" != wsl ] && [ "$(id -u)" != 1000 ]; then
         warn "The server reads your videos as user number 1000; make sure that user can read $media."
     fi
 
@@ -456,18 +511,44 @@ setup_tailscale() {
         info "On this computer, follow docs/security.md step 2 to set up Tailscale by hand."
         return
     fi
+    if [ "$PLATFORM" = wsl ]; then
+        # Tailscale runs in Windows (Docker Desktop's ports are on Windows'
+        # localhost); WSL can start Windows programs directly.
+        local ts=""
+        if command -v tailscale.exe >/dev/null; then ts=tailscale.exe
+        elif [ -x "/mnt/c/Program Files/Tailscale/tailscale.exe" ]; then ts="/mnt/c/Program Files/Tailscale/tailscale.exe"
+        fi
+        if [ -z "$ts" ]; then
+            warn "Tailscale isn't installed in Windows. install-windows.ps1 can install it, or get it"
+            warn "from tailscale.com/download, sign in, and run ./install.sh --tailscale again."
+            return
+        fi
+        TS=("$ts")
+    else
+        TS=(as_root tailscale)
+        install_tailscale_fedora
+    fi
+    tailscale_serve
+}
+
+TS=()
+
+install_tailscale_fedora() {
     if ! command -v tailscale >/dev/null; then
         info "Installing Tailscale…"
         as_root curl -fsSL -o /etc/yum.repos.d/tailscale.repo https://pkgs.tailscale.com/stable/fedora/tailscale.repo
         as_root dnf -y install tailscale
     fi
     as_root systemctl enable --now tailscaled >/dev/null
-    if ! as_root tailscale status >/dev/null 2>&1; then
+}
+
+tailscale_serve() {
+    if ! "${TS[@]}" status >/dev/null 2>&1; then
         info "Sign in to Tailscale: open the link below on any device."
-        as_root tailscale up
+        "${TS[@]}" up
     fi
 
-    TAILSCALE_NAME=$(as_root tailscale status --json | sed -n 's/^ *"DNSName": *"\([^"]*\)\.*".*/\1/p' | head -n 1)
+    TAILSCALE_NAME=$("${TS[@]}" status --json | tr -d '\r' | sed -n 's/^ *"DNSName": *"\([^"]*\)\.*".*/\1/p' | head -n 1)
     TAILSCALE_NAME=${TAILSCALE_NAME%.}
     if [ -z "$TAILSCALE_NAME" ]; then
         warn "Couldn't read this computer's Tailscale name; finish with docs/security.md step 2."
@@ -475,7 +556,7 @@ setup_tailscale() {
     fi
     # The page on https://NAME and the backend on https://NAME:8000
     # (the page always looks for the backend on port 8000 of its own name).
-    if as_root tailscale serve --bg 3000 >/dev/null && as_root tailscale serve --bg --https=8000 8000 >/dev/null; then
+    if "${TS[@]}" serve --bg 3000 >/dev/null && "${TS[@]}" serve --bg --https=8000 8000 >/dev/null; then
         add_hostnames "$TAILSCALE_NAME"
         info "Away from home: https://$TAILSCALE_NAME (on devices signed in to your Tailscale)."
         if [ "$(env_get BIND_ADDRESS)" = 127.0.0.1 ]; then
@@ -536,7 +617,10 @@ print_summary() {
     fi
     printf '\n'
     info "Keep a copy of .env in your password manager (backups need its password)."
-    info "Everyday commands (run in this folder; use sudo docker until you log in again):"
+    if [ "$PLATFORM" = wsl ]; then
+        info "Docker Desktop must be running (set it to start when you sign in to Windows)."
+    fi
+    info "Everyday commands (run in this folder; on Fedora use sudo docker until you log in again):"
     info "  stop: docker compose down     start: docker compose up -d"
     info "  update: git pull && ./install.sh --yes"
 }
@@ -567,11 +651,18 @@ main() {
 
     detect_platform
     case "$PLATFORM" in
+        wsl) say "Installing in WSL on Windows, with Docker Desktop" ;;
         fedora) say "Installing on Fedora $FEDORA_VERSION" ;;
         orbstack-fedora) say "Installing in a Fedora $FEDORA_VERSION machine inside OrbStack (no graphics card here)" ;;
         mac) say "Installing on this Mac with OrbStack (no graphics card here)" ;;
         other-linux) say "Installing on Linux (not Fedora: Docker must already be installed)" ;;
     esac
+    if [ "$PLATFORM" = wsl ]; then
+        case "$(pwd -P)" in /mnt/[a-z]/*)
+            warn "This folder is on a Windows drive, which makes the server slow to build and"
+            warn "start. Better: clone it inside WSL (for example in ~/clean-homemedia)." ;;
+        esac
+    fi
     if [ "$PLATFORM" != mac ] && [ "$(id -u)" = 0 ]; then
         warn "Running as root. It works, but running as your normal user is better."
     fi
