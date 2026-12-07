@@ -1,6 +1,9 @@
 services:
   db:
     image: postgres:19-alpine
+    # Start again by itself after a restart of the computer or of Docker
+    # (unless you stopped it with "docker compose stop/down"). Same below.
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-mediaserver}
       POSTGRES_USER: ${POSTGRES_USER:-mediauser}
@@ -23,6 +26,7 @@ services:
       start_period: 15s
 
   backend:
+    restart: unless-stopped
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -95,6 +99,11 @@ services:
     # Linux powers ("capabilities") containers get by default, so all are
     # removed, and it can't gain new rights later. If ffprobe/FFmpeg were ever
     # tricked by a booby-trapped video file, this limits what it could do.
+    # Radarr/Sonarr on the same computer are at host.docker.internal. Docker
+    # Desktop and OrbStack know that name by themselves; plain Docker on Linux
+    # (the Razer with Fedora) needs this line.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     cap_drop:
       - ALL
     security_opt:
@@ -110,6 +119,7 @@ services:
         condition: service_healthy
 
   frontend:
+    restart: unless-stopped
     image: node:25-alpine
     working_dir: /app
     environment:
@@ -150,6 +160,7 @@ services:
   # BACKUP_HOST_PATH) and the newest 14 are kept. To make one right now:
   #   docker compose run --rm backup once
   backup:
+    restart: unless-stopped
     image: postgres:19-alpine
     # The script is the entrypoint, so "docker compose run --rm backup once"
     # replaces only the word "nightly".
