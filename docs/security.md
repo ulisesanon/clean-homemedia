@@ -76,7 +76,9 @@ its own host name), so Tailscale is told to serve both.
    (If you already list home addresses there, separate them with commas.)
    `BIND_ADDRESS` can stay at `127.0.0.1`: Tailscale talks to the server on
    the same computer, so nothing needs to be opened to the home network.
-4. Apply it: `docker compose up -d` (with the NVIDIA file too on the Razer).
+4. Apply it: `docker compose up -d` (on the Razer, in the Ubuntu window in
+   `~/clean-homemedia`). The installers can do steps 2 to 4 for you on
+   Windows and Fedora: answer yes to Tailscale.
 5. On your phone or laptop, with Tailscale on, open
    `https://razer.tail1234.ts.net`. Sign in, play something, and if you use
    Watch Party, check that joining a room works too.
@@ -89,7 +91,7 @@ status`. To turn it off: `tailscale serve --https=443 off` and
 address on every device, phones and TVs included (install Tailscale on
 them). Then nothing is ever opened on the home network. If you'd rather
 open it to the home Wi-Fi as well (`BIND_ADDRESS=0.0.0.0`, see
-[install-razer.md](install-razer.md)), remember that then anyone on your
+[install.md](install.md)), remember that then anyone on your
 Wi-Fi can reach the sign-in page, and that connection is plain `http`.
 
 ### 3. When family members join

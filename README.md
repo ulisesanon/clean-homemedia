@@ -3,21 +3,24 @@
 A self-hosted media server with its own web player, built step by step in
 small working pieces ("slices"). Free and open-source tools only, no subscriptions.
 
-👉 **New here? Follow the [installation guide](docs/install.md)** to run it on your Mac.
-On the Razer (Windows 11), `install-windows.ps1` sets everything up in one step
-([docs/install-razer.md](docs/install-razer.md)).
+👉 **New here? Start with the [installation guide](docs/install.md).** There's a
+one-step installer for each system: [Windows 11](docs/install-windows.md) (the
+Razer), [Linux](docs/install-linux.md) and [Mac](docs/install-mac.md). No
+graphics card? It still works: see [docs/no-gpu.md](docs/no-gpu.md).
 
 ## What's in it
 
 | Part | What it is |
 |---|---|
-| `db` | PostgreSQL database (the catalog and watch progress will live here) |
+| `db` | PostgreSQL database (accounts, the catalog and watch progress) |
 | `backend/` | Python (FastAPI) server, with FFmpeg for video |
 | `frontend/` | Web page (Next.js) at <http://localhost:3000> |
 | `test-media/` | Drop short test videos here; they're never uploaded to GitHub |
 | `livetv/` | Optional Live TV playlist and guide files (see [livetv/README.md](livetv/README.md)) |
+| `backup/` | Nightly database backup (see [docs/backups.md](docs/backups.md)) |
+| `install.sh`, `install-windows.ps1` | The installers (see [docs/install.md](docs/install.md)) |
 
-All three run together with `docker compose up --build`.
+The database, backend, web page and backup run together with `docker compose up -d`.
 
 ## Status
 
@@ -42,8 +45,9 @@ What it does now:
 - **Live TV** from your own channel playlist (M3U) and guide (XMLTV).
 - **Watch Party:** watch together in step, with a 6-letter invite code.
 - **Phones and tablets:** works in their browser and can be installed like an
-  app ("Add to Home Screen"). On the Razer it can use the NVIDIA graphics card
-  for conversions: see [docs/install-razer.md](docs/install-razer.md).
+  app ("Add to Home Screen"). With an NVIDIA graphics card (the Razer) conversions
+  use the card; elsewhere they use the processor
+  ([docs/no-gpu.md](docs/no-gpu.md)).
 
 Not built yet: Chromecast, native phone/TV apps, Infuse handoff, chat in
 Watch Party, and automatic quality switching while playing (you pick the
@@ -53,8 +57,8 @@ The full build order is in [CLAUDE.md](CLAUDE.md).
 
 ## Docs
 
-- [Installation guide](docs/install.md)
-- [Installing on the Razer](docs/install-razer.md)
+- [Installation guide](docs/install.md): [Windows](docs/install-windows.md), [Linux](docs/install-linux.md), [Mac](docs/install-mac.md)
+- [Running without a graphics card](docs/no-gpu.md)
 - [Workflow guide](docs/workflow-guide.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Keeping it secure](docs/security.md)
