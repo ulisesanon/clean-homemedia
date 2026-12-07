@@ -213,6 +213,13 @@ export const signInProfile = (profileId: number, pin?: string, password?: string
     "/api/auth/login",
     json("POST", { profile_id: profileId, ...(pin ? { pin } : {}), ...(password ? { password } : {}) }),
   );
+// An administrator left without a PIN (early test versions) sets one with
+// the setup code from the server's log; an admin tile never opens with a tap.
+export const setAdminPinWithSetupCode = (adminProfileId: number, setupCode: string, pin: string) =>
+  call<{ user: User; must_set_pin: boolean }>(
+    "/api/auth/admin-pin",
+    json("POST", { admin_profile_id: adminProfileId, setup_code: setupCode, pin }),
+  );
 export const signOut = () => call<{ signed_out: boolean }>("/api/auth/logout", { method: "POST" });
 // Changing or clearing your own PIN needs your current PIN (or old password)
 // when you have one; leave it null on an open profile.

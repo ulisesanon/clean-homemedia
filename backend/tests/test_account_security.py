@@ -43,13 +43,15 @@ def test_own_pin_change_needs_the_current_pin(admin):
 
 
 def test_removing_your_own_pin_needs_it_too(admin):
+    ana = _add(admin, "ana", pin="1111")
+    assert sign_in(admin, ana["id"], "1111").status_code == 200
     body = {"current_pin": "0000", "clear_pin": True}
     assert admin.post("/api/auth/password", json=body, headers=ORIGIN).status_code == 403
-    body = {"current_pin": ADMIN_PIN, "clear_pin": True}
+    body = {"current_pin": "1111", "clear_pin": True}
     answer = admin.post("/api/auth/password", json=body, headers=ORIGIN)
     assert answer.status_code == 200
     assert answer.json()["uses_pin"] is False
-    assert sign_in(admin, 1).status_code == 200  # opens with a tap now
+    assert sign_in(admin, ana["id"]).status_code == 200  # opens with a tap now
 
 
 def test_an_open_profile_sets_its_first_pin_without_one(admin):

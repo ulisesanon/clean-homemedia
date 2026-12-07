@@ -146,7 +146,8 @@ export function ProfileMenu({ user, onSignedOut, adminSearchUnlocked = false, on
               <KeyRound size={16} aria-hidden="true" /> {hasSecret && !user.password_login ? "Change my PIN" : "Set a PIN"}
             </button>
           )}
-          {!user.is_kid && hasSecret && (
+          {/* The administrator's PIN can be changed, never removed. */}
+          {!user.is_kid && !user.is_admin && hasSecret && (
             <button type="button" data-testid="remove-pin" className={item} onClick={() => startTask("remove")}>
               <KeyRound size={16} aria-hidden="true" /> {user.password_login ? "Remove my password" : "Remove my PIN"}
             </button>

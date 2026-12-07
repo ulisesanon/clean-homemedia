@@ -261,9 +261,18 @@ def _pin_or_open(pin: str | None) -> tuple[str, bool]:
     return hash_password(check_new_pin(cleaned)), True
 
 
+# The administrator's profile always has a secret (Ulises, 2026-12-07): an
+# open admin tile would make anyone on the network an administrator. So the
+# first account needs a PIN, the admin's PIN can't be removed, and only a
+# profile with a PIN (or its password from before PINs) can be made admin.
+ADMIN_NEEDS_PIN = "The administrator's profile needs a PIN."
+
+
 def _set_pin(user: User, pin: str | None) -> None:
     """Give an account a new PIN, or make it open (None/empty). Either way any
     old password is gone, so its tile asks for a PIN (or nothing) from now on."""
+    if user.is_admin and not (pin or "").strip():
+        raise AuthError(409, ADMIN_NEEDS_PIN + " Set a new one instead of removing it.")
     user.password_hash, user.uses_pin = _pin_or_open(pin)
     user.password_login = False
 
@@ -275,6 +284,28 @@ def _forget_sign_ins(db: Session, user_id: int) -> None:
     db.execute(delete(KnownDevice).where(KnownDevice.user_id == user_id))
 
 
+def set_admin_pin_with_setup_code(
+    db: Session, admin_profile_id: int, setup_code: str, pin: str | None, address: str
+) -> CurrentUser:
+    """Give an administrator who has no PIN one, proven by the setup code from
+    the backend's log (only whoever runs the server can read it). Only for an
+    admin left without a secret by an early test version of PINs: such a
+    profile can't be opened with a tap, so this is the way back in."""
+    _check_setup_code(setup_code, address)
+    admin = _locked_user(db, admin_profile_id)
+    if admin is None or not admin.is_admin:
+        raise AuthError(404, "No such administrator.")
+    if admin.uses_pin:
+        db.rollback()
+        raise AuthError(409, "This administrator already has a PIN. Use it, or Forgot PIN.")
+    if not (pin or "").strip():
+        raise AuthError(422, ADMIN_NEEDS_PIN)
+    _set_pin(admin, pin)
+    _forget_sign_ins(db, admin.id)
+    db.commit()
+    return _snapshot(admin)
+
+
 def create_first_admin(
     db: Session,
     pin: str | None,
@@ -283,10 +314,13 @@ def create_first_admin(
     address: str,
     username: str | None = None,
 ) -> CurrentUser:
-    """Create the very first account (an administrator). PIN is optional."""
+    """Create the very first account (an administrator). It needs a PIN
+    (see ADMIN_NEEDS_PIN)."""
     if has_users(db):
         raise AuthError(409, "The first account has already been created. Sign in instead.")
     _check_setup_code(setup_code, address)
+    if not (pin or "").strip():
+        raise AuthError(422, ADMIN_NEEDS_PIN)
     password_hash, uses_pin = _pin_or_open(pin)
     db.execute(text("SELECT pg_advisory_xact_lock(726354)"))
     if has_users(db):
@@ -470,6 +504,8 @@ def transfer_admin(db: Session, actor: CurrentUser, new_admin_id: int) -> Curren
         raise AuthError(404, "No such account.")
     if target.is_kid:
         raise AuthError(409, "A kids' profile can't be the administrator.")
+    if not target.uses_pin:
+        raise AuthError(409, f"Give {target.display_name} a PIN first: " + ADMIN_NEEDS_PIN.lower())
     if target.id == actor.id:
         return _snapshot(target)
     for admin in db.scalars(select(User).where(User.is_admin.is_(True))):
@@ -621,6 +657,8 @@ def login(
     the person, and a new known-device token for this browser (None if it
     already had one; it's renewed instead)."""
     user = db.get(User, profile_id)
+    if user is not None and user.is_admin and not user.uses_pin:
+        raise AuthError(409, ADMIN_NEEDS_PIN + " Set one with the setup code from the server's log.")
     device = _check_secret(db, user, profile_id, pin or password, device_tokens)
     assert user is not None  # _check_secret refuses missing profiles
     # The PIN may have been changed while it was being checked. Read it
