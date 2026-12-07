@@ -550,6 +550,27 @@ def test_an_overtaken_room_state_is_dropped_not_held_against_a_kid():
     assert socket.sent[-1]["type"] == "error"
 
 
+def test_a_kid_whose_level_was_raised_is_not_let_go(admin):
+    """The level read at connection time is out of date once an adult raises
+    it: the hub reads it again before closing the kid's connection."""
+    kid_user = admin.post(
+        "/api/users",
+        json={"username": "kid", "display_name": "kid", "is_kid": True, "max_rating_level": 1},
+        headers=HEADERS,
+    ).json()
+    assert admin.patch(f"/api/users/{kid_user['id']}", json={"max_rating_level": 2}, headers=HEADERS).status_code == 200
+    socket = _RecordingSocket()
+    kid = watchparty.Connection(
+        websocket=socket, member_id=9, display_name="Kid", allowed=["TV-Y"], user_id=kid_user["id"]
+    )
+    hub = watchparty.RoomHub()
+    hub.join("ROOM", kid)
+    message = {"type": "state", "room": {"state_version": 1, "media": {"certification": "PG"}}}
+    assert anyio.run(hub.send, "ROOM", kid, message) is True
+    assert socket.closed is None and socket.sent == [message]
+    assert "PG" in kid.allowed
+
+
 def test_next_episode_counts_on_from_a_missing_current_episode(admin):
     from datetime import UTC, datetime
 

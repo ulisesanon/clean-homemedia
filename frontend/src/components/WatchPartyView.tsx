@@ -110,6 +110,8 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
   // The newest room state and when it arrived, to queue again when the video
   // is reloaded (switching to the converted copy starts it at 0:00).
   const latest = useRef<{ state: PartyRoom; receivedAt: number } | null>(null);
+  // This page's last play/pause/seek until the server answers it.
+  const unanswered = useRef<{ type: VideoEvent; position: number; at: number } | null>(null);
   const [room, setRoom] = useState<PartyRoom | null>(null);
   const [connection, setConnection] = useState<"connecting" | "connected" | "closed">("connecting");
   const [notice, setNotice] = useState<string | null>(null);
@@ -218,7 +220,13 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
         apply(message.room, receivedAt);
       } else if (message.type === "ack" && message.room) {
         version.current = Math.max(version.current, message.room.state_version);
+        unanswered.current = null;
+        // A reload waiting for the room's state gets the answered one.
+        if (pending.current && latest.current && pending.current.state.media.id === latest.current.state.media.id) {
+          pending.current = latest.current;
+        }
       } else if (message.type === "error") {
+        unanswered.current = null;
         setNotice(message.detail);
       }
     };
@@ -311,6 +319,7 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
       socket.current.send(
         JSON.stringify({ type, position_seconds: video.currentTime, client_id: clientId.current, media_id: loadedMedia.current }),
       );
+      unanswered.current = { type, position: video.currentTime, at: performance.now() };
     }
   };
 
@@ -320,7 +329,19 @@ function PartyRoomView({ code, memberId, library, onLeave }: { code: string; mem
   // party (CodeRabbit).
   const switchMode = (id: number, next: "direct" | "hls") => {
     if (latest.current && latest.current.state.media.id === id) {
-      pending.current = latest.current;
+      // A pause (or play, or jump) of ours not answered yet counts: the room
+      // state we have is from before it (CodeRabbit).
+      const mine = unanswered.current;
+      pending.current = mine
+        ? {
+            state: {
+              ...latest.current.state,
+              current_position_seconds: mine.position,
+              is_playing: mine.type === "seek" ? latest.current.state.is_playing : mine.type === "play",
+            },
+            receivedAt: mine.at,
+          }
+        : latest.current;
       holdEvents.current = true;
     }
     setPickedMode({ id, mode: next });

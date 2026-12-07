@@ -571,6 +571,12 @@ def _in_session(work, *args):
         return work(db, *args)
 
 
+def _current_allowed(db: Session, user_id: int) -> list[str] | None:
+    """This account's kids' lock as it is now (nothing allowed if it's gone)."""
+    user = db.get(User, user_id)
+    return [] if user is None else auth.allowed_certifications(auth.snapshot(user))
+
+
 async def run_db(work, *args):
     """Run database work in a worker thread, so the server keeps answering meanwhile."""
     return await anyio.to_thread.run_sync(_in_session, work, *args)
@@ -591,6 +597,9 @@ class Connection:
     client_id: str | None = None
     # This viewer's kids' lock: allowed certifications, None = everything.
     allowed: list[str] | None = None
+    # Whose connection this is, to read their kids' lock again (it can change
+    # while they're connected).
+    user_id: int | None = None
     last_seen_written: float = field(default_factory=time.monotonic)
     recent_messages: deque = field(default_factory=deque)
     # Only one message is written to a connection at a time (a broadcast and
@@ -679,6 +688,13 @@ class RoomHub:
                         if version < connection.delivered_version:
                             return True
                         forbidden = not connection.may_see(message)
+                        if forbidden and connection.user_id is not None:
+                            # The episode was approved with every viewer's
+                            # current level: read this viewer's again before
+                            # letting them go, in case it was raised since
+                            # they connected (CodeRabbit).
+                            connection.allowed = await run_db(_current_allowed, connection.user_id)
+                            forbidden = not connection.may_see(message)
                         if not forbidden:
                             connection.delivered_version = version
                     if not forbidden:
@@ -789,7 +805,7 @@ async def handle_websocket(
             refused = error
         else:
             connection = Connection(
-                websocket, member["id"], member["display_name"], (client_id or "")[:64] or None, allowed
+                websocket, member["id"], member["display_name"], (client_id or "")[:64] or None, allowed, user_id
             )
             hub.join(code, connection)
     if refused is not None:
