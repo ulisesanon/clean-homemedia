@@ -479,7 +479,7 @@ def _current_admin(db: Session, actor: CurrentUser) -> User:
 
 
 def update_user(db: Session, actor: CurrentUser, user_id: int, changes: dict) -> CurrentUser:
-    pin = changes.get("pin") or changes.get("password")
+    pin = changes.get("pin")
     changes_secret = bool(pin or changes.get("clear_pin") or changes.get("is_kid"))
     if user_id != actor.id:
         # Editing someone else is an administrator's job: take the roles lock

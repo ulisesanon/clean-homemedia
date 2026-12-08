@@ -203,20 +203,20 @@ export const addHouseholdProfile = (profile: {
 }) =>
   call<User>("/api/auth/profiles", json("POST", { ...profile, pin: profile.pin || null }));
 export const setupFirstAccount = (displayName: string, pin: string | null, setupCode: string) =>
-  call<{ user: User; must_set_pin: boolean }>(
+  call<{ user: User }>(
     "/api/auth/setup",
     json("POST", { display_name: displayName, pin: pin || null, setup_code: setupCode }),
   );
 // password: only for profiles that still use their password from before PINs.
 export const signInProfile = (profileId: number, pin?: string, password?: string) =>
-  call<{ user: User; must_set_pin: boolean }>(
+  call<{ user: User }>(
     "/api/auth/login",
     json("POST", { profile_id: profileId, ...(pin ? { pin } : {}), ...(password ? { password } : {}) }),
   );
 // An administrator left without a PIN (early test versions) sets one with
 // the setup code from the server's log; an admin tile never opens with a tap.
 export const setAdminPinWithSetupCode = (adminProfileId: number, setupCode: string, pin: string) =>
-  call<{ user: User; must_set_pin: boolean }>(
+  call<{ user: User }>(
     "/api/auth/admin-pin",
     json("POST", { admin_profile_id: adminProfileId, setup_code: setupCode, pin }),
   );
@@ -336,8 +336,6 @@ export const listRequests = () =>
 export const tmdbImage = (path: string | null, size: "w185" | "w342" | "w780" | "w1280" = "w342") =>
   path ? `${apiUrl()}/api/images/${size}/${encodeURIComponent(path.replace(/^\//, ""))}` : null;
 
-export const getProgress = (id: number) => call<Progress>(`/api/progress/${id}`);
-
 // Save ordering: when the player starts, this page asks the server for a
 // playback session number (always increasing), and it numbers its own saves
 // 1, 2, 3, ... The server keeps only the newest save: a higher session
@@ -450,7 +448,6 @@ export type LiveTvRefreshSummary = {
 
 export const getLiveChannels = (signal?: AbortSignal) =>
   call<LiveChannelList>("/api/livetv/channels", { signal });
-export const refreshLiveTv = () => call<LiveTvRefreshSummary>("/api/livetv/refresh", { method: "POST" });
 // Where the channel list comes from: a link or file added on the Live TV
 // page, the .env file's LIVE_TV_M3U_URL, or nothing yet. Administrators only.
 // The address is shortened by the backend (no login), never shown in full.
