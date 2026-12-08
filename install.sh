@@ -637,13 +637,16 @@ make_backups_folder() {
     say "4. Backups folder"
     local dir
     dir=$(env_get BACKUP_HOST_PATH)
-    [ -n "$dir" ] || dir=./backups
-    # A saved BACKUP_HOST_PATH may be on a drive that isn't plugged in, or
-    # somewhere only root can write: say so instead of a bare mkdir error.
-    # (No retry as root: on an unplugged drive that would quietly put the
-    # backups on the system disk instead.)
-    mkdir -p "$dir" 2>/dev/null \
-        || die "can't create the backups folder $dir (BACKUP_HOST_PATH in .env). Plug in that drive, or change BACKUP_HOST_PATH in .env to a folder you can write to, and run this again."
+    if [ -z "$dir" ]; then
+        dir=./backups
+        mkdir -p "$dir" 2>/dev/null \
+            || die "can't create the backups folder $dir. Check that you can write to this folder and run this again."
+    elif [ ! -d "$dir" ]; then
+        # A folder you chose (often on another drive) is never created here:
+        # if that drive isn't plugged in, creating it would quietly put the
+        # backups on the system disk instead.
+        die "the backups folder $dir (BACKUP_HOST_PATH in .env) doesn't exist. If it's on a drive, plug the drive in. Otherwise create the folder yourself (mkdir -p \"$dir\"), or remove BACKUP_HOST_PATH from .env to use ./backups, and run this again."
+    fi
     # The backup container runs as user 1000 (see docker-compose.yml).
     if [ "$PLATFORM" != mac ] && [ "$(stat -c %u "$dir")" != 1000 ]; then
         as_root chown 1000:1000 "$dir" \

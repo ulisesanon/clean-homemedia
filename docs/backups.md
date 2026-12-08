@@ -42,7 +42,7 @@ backups/mediaserver-20261204-033000.dump
 ```
 
 The name is the date and time it was made. They're never uploaded to GitHub.
-To put them somewhere else, add `BACKUP_HOST_PATH=/path/to/folder` to `.env`.
+To put them somewhere else, create the folder (for example on another drive) and add `BACKUP_HOST_PATH=/path/to/folder` to `.env`. The installer never creates that folder itself: if the drive is unplugged it stops, so backups never land on the system disk by mistake.
 
 To see them and check the nightly run is working:
 
