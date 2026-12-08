@@ -167,11 +167,21 @@ def test_an_unlock_remembers_the_pin_it_was_checked_against(admin):
         assert auth.admin_unlock_active(db, token, kid_user) is False
 
 
-def test_a_reset_waits_for_the_admins_own_pin_change(admin):
+def test_a_reset_waits_for_the_admins_own_pin_change(admin, monkeypatch):
     """A reset approved with the old admin PIN can't land after the admin's own
     PIN change that was being saved at the same moment."""
     adult = admin.post("/api/users", json={"display_name": "Ana", "pin": "1111"}, headers=ORIGIN).json()
     result: dict = {}
+    approved = threading.Event()
+    real_lock_roles = auth._lock_admin_roles
+
+    def lock_roles_then_signal(db):
+        # Reached after the admin PIN was checked, just before the reset
+        # reads the admin's row again.
+        real_lock_roles(db)
+        approved.set()
+
+    monkeypatch.setattr(auth, "_lock_admin_roles", lock_roles_then_signal)
 
     def reset():
         with SessionLocal() as db:
@@ -186,7 +196,8 @@ def test_a_reset_waits_for_the_admins_own_pin_change(admin):
         auth._locked_user(changing, 1)
         worker = threading.Thread(target=reset)
         worker.start()
-        time.sleep(1.5)  # the reset checks the PIN, then waits for the row
+        assert approved.wait(30)
+        time.sleep(0.3)  # let the reset reach the row lock (it can only wait there)
         changing.execute(update(User).where(User.id == 1).values(password_hash=new_hash))
         changing.commit()
     worker.join(30)
