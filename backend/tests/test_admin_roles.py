@@ -147,17 +147,17 @@ def test_an_unlock_remembers_the_pin_it_was_checked_against(admin):
     new_hash = auth.hash_password("9999")
     with SessionLocal() as db:
         kid_user = auth._snapshot(db.get(User, kid_id))
-        real_rollback = db.rollback
+        real_commit = db.commit
 
-        def rollback_then_change_pin():
-            # The PIN changes in the window right after the check's rollback,
+        def commit_then_change_pin():
+            # The PIN changes in the window right after the check's commit,
             # when a later read of the admin row would fetch the new hash.
-            real_rollback()
+            real_commit()
             with SessionLocal() as other:
                 other.execute(update(User).where(User.id == 1).values(password_hash=new_hash))
                 other.commit()
 
-        db.rollback = rollback_then_change_pin
+        db.commit = commit_then_change_pin
         token = auth.create_admin_unlock(db, kid_user, 1, ADMIN_PIN)
     with SessionLocal() as db:
         assert db.get(User, 1).password_hash == new_hash

@@ -237,3 +237,9 @@ def test_admin_dashboard_sees_a_page_playlist_and_skips_missing_files(admin):
         db.add(LiveTvPlaylist(id=1, kind="url", url="https://example.com/list.m3u", updated_at=datetime.now(UTC)))
         db.commit()
     assert admin.get("/api/admin/analytics").json()["live_tv"]["configured"] is True
+
+
+def test_the_old_password_field_is_refused_not_ignored(admin):
+    other = _add_user(admin, "other")
+    answer = admin.patch(f"/api/users/{other['id']}", json={"password": "2222"}, headers=HEADERS)
+    assert answer.status_code == 422

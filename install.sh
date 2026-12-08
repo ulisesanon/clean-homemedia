@@ -311,7 +311,7 @@ install_docker() {
 # ----------------------------------------------------- 2. NVIDIA graphics ---
 
 USE_GPU=0
-GPU_CHECK_FAILED=0
+GPU_CHECK_UNKNOWN=0   # 1 = the test couldn't run (its image didn't download)
 
 has_nvidia_card() {
     if command -v lspci >/dev/null; then
@@ -428,12 +428,20 @@ install_nvidia() {
 
 gpu_container_check() {
     info "Checking that containers can see the card…"
+    # The test image is downloaded first, on its own: a failed download
+    # (Docker Hub refusing for a while) says nothing about the card, while a
+    # test that runs and fails means the card really can't be used.
+    if ! "${DOCKER[@]}" image inspect fedora:45 >/dev/null 2>&1 \
+        && ! "${DOCKER[@]}" pull -q fedora:45 >/dev/null; then
+        GPU_CHECK_UNKNOWN=1
+        warn "Couldn't download the small test image (fedora:45), so the card couldn't be checked."
+        return
+    fi
     if "${DOCKER[@]}" run --rm --gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,video,utility \
         fedora:45 nvidia-smi -L; then
         USE_GPU=1
         info "Yes: video conversion will use the graphics card (NVENC)."
     else
-        GPU_CHECK_FAILED=1
         warn "Containers can't reach the card, so video conversion uses the processor."
         warn "Everything else works. docs/troubleshooting.md explains how to check this."
     fi
@@ -609,12 +617,12 @@ write_settings() {
     # "docker compose up -d" later includes the NVIDIA add-on too.
     if [ "$USE_GPU" = 1 ]; then
         env_set COMPOSE_FILE "docker-compose.yml:docker-compose.nvidia.yml"
-    elif [ "$GPU_CHECK_FAILED" = 1 ] && case "$(env_get COMPOSE_FILE)" in *nvidia*) true ;; *) false ;; esac; then
-        # The card worked on an earlier run. The check can fail for reasons
-        # that have nothing to do with the card (Docker Hub refusing the test
-        # image's download for a while), so keep using it; conversions fall
-        # back to the processor by themselves if the card really is gone.
-        warn "Keeping the graphics card setting from the last run. Use ./install.sh --cpu to switch it off."
+    elif [ "$GPU_CHECK_UNKNOWN" = 1 ] && case "$(env_get COMPOSE_FILE)" in *nvidia*) true ;; *) false ;; esac; then
+        # The card worked on an earlier run and only the test's download
+        # failed, so keep using it. (A test that ran and failed switches to
+        # the processor below: the backend couldn't start while asking
+        # Docker for a card it can't give.)
+        warn "Keeping the graphics card from the last run. Use ./install.sh --cpu to switch it off."
     else
         env_set COMPOSE_FILE "docker-compose.yml"
     fi
