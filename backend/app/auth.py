@@ -1072,8 +1072,11 @@ def reset_pin_with_admin(
     # waiting for an account row could deadlock with it (CodeRabbit).
     db.commit()
     _lock_admin_roles(db)
-    admin = _admin_or_none(db, admin_profile_id)
-    if admin is None or not admin.uses_pin or _pin_fingerprint(admin) != fingerprint:
+    # The administrator's row stays locked until the reset is saved, so their
+    # own PIN change (which locks that row but not the roles) can't slip in
+    # between this check and the reset (CodeRabbit).
+    admin = _locked_user(db, admin_profile_id)
+    if admin is None or not admin.is_admin or not admin.uses_pin or _pin_fingerprint(admin) != fingerprint:
         db.rollback()
         raise AuthError(403, "That administrator's approval no longer holds. Try again.")
     target = _locked_user(db, profile_id)

@@ -1,5 +1,8 @@
 """Administrator roles and approvals (CodeRabbit review of PR #32)."""
 
+import threading
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
@@ -162,3 +165,30 @@ def test_an_unlock_remembers_the_pin_it_was_checked_against(admin):
     with SessionLocal() as db:
         assert db.get(User, 1).password_hash == new_hash
         assert auth.admin_unlock_active(db, token, kid_user) is False
+
+
+def test_a_reset_waits_for_the_admins_own_pin_change(admin):
+    """A reset approved with the old admin PIN can't land after the admin's own
+    PIN change that was being saved at the same moment."""
+    adult = admin.post("/api/users", json={"display_name": "Ana", "pin": "1111"}, headers=ORIGIN).json()
+    result: dict = {}
+
+    def reset():
+        with SessionLocal() as db:
+            try:
+                auth.reset_pin_with_admin(db, adult["id"], 1, ADMIN_PIN, "2222")
+                result["status"] = 200
+            except auth.AuthError as error:
+                result["status"] = error.status_code
+
+    new_hash = auth.hash_password("9999")
+    with SessionLocal() as changing:  # the admin's PIN change, holding their row
+        auth._locked_user(changing, 1)
+        worker = threading.Thread(target=reset)
+        worker.start()
+        time.sleep(1.5)  # the reset checks the PIN, then waits for the row
+        changing.execute(update(User).where(User.id == 1).values(password_hash=new_hash))
+        changing.commit()
+    worker.join(30)
+    assert result["status"] == 403
+    assert sign_in(admin, adult["id"], "1111").status_code == 200  # unchanged
