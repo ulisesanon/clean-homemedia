@@ -171,7 +171,7 @@ compose_files() {
     [ "$1" = 1 ] && list="$list:docker-compose.nvidia.yml"
     local IFS=':'
     for f in $(env_get COMPOSE_FILE); do
-        case "$f" in "" | docker-compose.yml | docker-compose.nvidia.yml) ;; *) list="$list:$f" ;; esac
+        case "${f#./}" in "" | docker-compose.yml | docker-compose.nvidia.yml) ;; *) list="$list:$f" ;; esac
     done
     printf '%s' "$list"
 }
