@@ -324,8 +324,9 @@ def test_occasional_typos_never_lock_and_old_lockouts_are_forgotten():
     from datetime import UTC, datetime, timedelta
 
     t0 = datetime(2026, 12, 1, tzinfo=UTC)
-    # One wrong PIN every 20 minutes, all day: never 10 within 15 minutes.
-    assert auth._lock_end(_tries(t0, 72, every_seconds=20 * 60)) is None
+    # A wrong PIN every 20 minutes for most of a day: never 10 within 15
+    # minutes, and fewer than the daily limit.
+    assert auth._lock_end(_tries(t0, auth.MAX_FAILED_PER_DAY - 1, every_seconds=20 * 60)) is None
     # A lockout more than a week ago doesn't make a new one longer.
     old = _tries(t0, auth.MAX_FAILED_LOGINS)
     new = _tries(t0 + auth.LOCKOUT_MEMORY + timedelta(hours=1), auth.MAX_FAILED_LOGINS)
@@ -358,3 +359,35 @@ def test_guesses_at_made_up_profiles_share_one_count(client, admin):
         assert _login(client, "0000", profile_id=profile_id).status_code == 401
     assert _login(client, "0000", profile_id=5000).status_code == 429
     assert _login(client, ADMIN_PIN).status_code == 200  # the real account isn't locked
+
+
+def test_slow_steady_guessing_is_caught_by_the_daily_limit():
+    from datetime import UTC, datetime, timedelta
+
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    # 9 wrong PINs every 15 minutes and a second never make 10 in a window...
+    paced = [t0 + timedelta(seconds=n // 9 * 901 + n % 9) for n in range(auth.MAX_FAILED_PER_DAY)]
+    assert auth._lock_end(paced[:-1]) is None
+    # ...but the 30th in a day starts a lockout.
+    assert auth._lock_end(paced) == paced[-1] + timedelta(minutes=15)
+
+
+def test_a_new_setup_code_after_a_restart_starts_a_fresh_count(client, monkeypatch):
+    wrong = {"setup_code": "WRONG", "pin": "1234"}
+    for _ in range(auth.MAX_FAILED_LOGINS):
+        assert client.post("/api/auth/setup", json=wrong, headers=ORIGIN).status_code == 403
+    assert client.post("/api/auth/setup", json=wrong, headers=ORIGIN).status_code == 429
+    monkeypatch.setattr(auth, "SETUP_CODE", "NEWCODE2")  # what a restart does
+    answer = client.post("/api/auth/setup", json={"setup_code": "NEWCODE2", "pin": "1234"}, headers=ORIGIN)
+    assert answer.status_code == 201, answer.text
+
+
+def test_a_wrong_admin_pin_on_reset_takes_no_lock_and_one_connection(client, admin):
+    # Many wrong guesses in a row each give a clear answer (no pool stall),
+    # and the right PIN still works for a reset afterwards.
+    kid = admin.post("/api/users", json={"display_name": "kid", "is_kid": True}, headers=ORIGIN).json()
+    body = {"profile_id": kid["id"], "admin_profile_id": 1, "admin_pin": "0000", "clear_pin": True}
+    for _ in range(3):
+        assert client.post("/api/auth/reset-pin", json=body, headers=ORIGIN).status_code == 401
+    body["admin_pin"] = ADMIN_PIN
+    assert client.post("/api/auth/reset-pin", json=body, headers=ORIGIN).status_code == 200
