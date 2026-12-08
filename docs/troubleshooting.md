@@ -68,7 +68,7 @@ Use this guide when something fails to build, start, or connect, on a Mac (OrbSt
      ```
 
      (If you set `COMPOSE_PROJECT_NAME`, use that instead of the folder name.)
-  2. **Get a backup made by the old version.** The newest file in `backups/` from before the update is one. Copy it to your home folder (`cp -p backups/<file> ~/`), outside this folder: `backups/` only keeps 14 nights, and a file in your home folder can't end up in Git by accident. No backup? Start the old version on its own for a moment, cut off from the network, and save one:
+  2. **Make a backup with the old version.** Start it on its own for a moment, cut off from the network, and save everything up to now (a nightly backup would miss whatever changed since it ran):
 
      ```bash
      DUMP=~/before-upgrade-$(date +%Y%m%d-%H%M%S).dump
@@ -80,7 +80,7 @@ Use this guide when something fails to build, start, or connect, on a Mac (OrbSt
      docker logs --tail 5 old-db; docker rm -f old-db
      ```
 
-     Go on only if it printed `Backup OK`. If it didn't, the log lines show why (for example `old-db` already exists from an earlier try: remove it with `docker rm -f old-db` and run the block again). Use the user and database names your old database was created with instead of `mediauser` and `mediaserver` if you changed them (in `.env`, or in your terminal with `export POSTGRES_USER=…`).
+     Go on only if it printed `Backup OK`. If it didn't, the log lines show why (for example `old-db` already exists from an earlier try: remove it with `docker rm -f old-db` and run the block again). If the old version won't start at all, use the newest nightly backup from before the update instead (in `backups/`, or the `BACKUP_HOST_PATH` folder if `.env` sets one; copy it to your home folder with `cp -p`): anything changed after it ran won't come back. Use the user and database names your old database was created with instead of `mediauser` and `mediaserver` if you changed them (in `.env`, or in your terminal with `export POSTGRES_USER=…`).
   3. **Move the old files aside** inside the same volume, so the new version sees an empty folder. Nothing is deleted, and it's safe to run again if it gets interrupted:
 
      ```bash
@@ -89,7 +89,7 @@ Use this guide when something fails to build, start, or connect, on a Mac (OrbSt
 
   4. **Start only the database** (`docker compose up -d --wait db`). The new version makes a fresh, empty database. Don't start the rest yet: the backend would create empty tables that get in the restore's way.
   5. **Restore the backup into it**, following "Restore a backup" in [backups.md](backups.md) from step 4, with the file from step 2 (`$DUMP`, or your copied nightly file). Backups are plain `pg_dump` files, so they load into the newer version. That guide ends by starting everything.
-  6. Once everyone's accounts and watch history are back, the old files can go: `docker run --rm -v "$VOL":/v alpine rm -rf /v/old-postgres-17`. Keep them until then.
+  6. Once everyone's accounts and watch history are back, and nothing newer is missing, the old files can go: `docker run --rm -v "$VOL":/v alpine rm -rf /v/old-postgres-17`. Keep them until then.
 
 ### Port Already in Use (`5432`, `8000`, `3000`)
 - **Issue:** If something on your Mac already uses one of these ports (for example a PostgreSQL installed with Homebrew on `5432`), Docker fails with `port is already allocated` / `address already in use`.
