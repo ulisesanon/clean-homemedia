@@ -1,0 +1,10 @@
+{
+  "plugins": {
+    "neon-postgres": {
+      "enabled": true
+    },
+    "nvidia-skills": {
+      "enabled": true
+    }
+  }
+}

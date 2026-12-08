@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "appRoot": "/Users/ulises/Documents/clean-homemedia repo/clean-homemedia/frontend",
+  "repoRoot": "/Users/ulises/Documents/clean-homemedia repo/clean-homemedia",
+  "contextRoot": "/Users/ulises/Documents/clean-homemedia repo/clean-homemedia",
+  "sessionRoot": "/Users/ulises/Documents/clean-homemedia repo/clean-homemedia/frontend/.impeccable/live",
+  "productPath": "/Users/ulises/Documents/clean-homemedia repo/clean-homemedia/PRODUCT.md",
+  "designPath": null,
+  "resolvedFrom": "target:frontend"
+}

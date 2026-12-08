@@ -1,0 +1,33 @@
+---
+description: Living-room UI polish for the media page.
+globs: frontend/**/*
+alwaysApply: false
+---
+
+# Living-room UI
+
+The page should feel like a quiet TV across the room, not a marketing site.
+This rule applies only while `frontend/` files are in context.
+
+- Do not edit `frontend/src/components/ui/tubelight-navbar.tsx`.
+- Do not edit backend routes, database models, or `docker-compose.yml` for a visual change.
+- Use the `data-dayphase` tokens (`--bg-canvas`, `--text-primary`, `--focus-ring`, and the rest). Playback stays on the night `stage` tokens.
+- Cards stay scannable: picture, title, and one short fact. Use a native `<button>` with a `:focus-visible` ring. Do not nest a button or link inside another control.
+- Loading uses `DotLoader` and a plain sentence. Empty and error states say what happened in plain English.
+
+## Live TV
+
+- Channels come from `LIVE_TV_M3U_URL` (and optional `LIVE_TV_XMLTV_URL`) in `.env`, read when the backend container starts.
+- The harmless demo is already in the repo: `/livetv/sample.m3u` and `/livetv/sample.xmltv` ("Demo One" / "Demo Two").
+- Do not paste scraped IPTV dumps into `.env` or `livetv/`. Docker treats `$…` in `.env` as variables and will break startup.
+- Guide times for the sample are fixed (see `livetv/README.md`); real provider guides refresh on their own.
+
+```tsx
+// ❌ a control inside a control
+<button><a href="/movie">Play</a></button>
+
+// ✅ one button, ring comes from :focus-visible
+<button type="button" className="focus-visible:ring-2">Play</button>
+```
+
+Do not add purple-to-pink or neon SaaS gradients, glowing marketing banners, fake metrics, or badge walls.
