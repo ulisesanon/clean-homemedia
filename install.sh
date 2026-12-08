@@ -164,6 +164,18 @@ env_set() {
 }
 
 # env_default KEY VALUE: only set it if .env doesn't have it yet.
+# The COMPOSE_FILE list with the NVIDIA add-on on ($1 = 1) or off, keeping
+# any other files someone added (an override file, say) in their order.
+compose_files() {
+    local list="docker-compose.yml" f
+    [ "$1" = 1 ] && list="$list:docker-compose.nvidia.yml"
+    local IFS=':'
+    for f in $(env_get COMPOSE_FILE); do
+        case "$f" in "" | docker-compose.yml | docker-compose.nvidia.yml) ;; *) list="$list:$f" ;; esac
+    done
+    printf '%s' "$list"
+}
+
 env_default() {
     if [ -z "$(env_get "$1")" ]; then env_set "$1" "$2"; fi
 }
@@ -616,7 +628,7 @@ write_settings() {
     # Graphics card: Compose reads COMPOSE_FILE from .env, so a plain
     # "docker compose up -d" later includes the NVIDIA add-on too.
     if [ "$USE_GPU" = 1 ]; then
-        env_set COMPOSE_FILE "docker-compose.yml:docker-compose.nvidia.yml"
+        env_set COMPOSE_FILE "$(compose_files 1)"
     elif [ "$GPU_CHECK_UNKNOWN" = 1 ] && case "$(env_get COMPOSE_FILE)" in *nvidia*) true ;; *) false ;; esac; then
         # The card worked on an earlier run and only the test's download
         # failed, so keep using it. (A test that ran and failed switches to
@@ -624,7 +636,7 @@ write_settings() {
         # Docker for a card it can't give.)
         warn "Keeping the graphics card from the last run. Use ./install.sh --cpu to switch it off."
     else
-        env_set COMPOSE_FILE "docker-compose.yml"
+        env_set COMPOSE_FILE "$(compose_files 0)"
     fi
 
     # Home network.

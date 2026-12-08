@@ -392,6 +392,7 @@ def create_first_admin(
 # (code review, 2026-12-08): a loop could otherwise fill the screen with tiles.
 MAX_PROFILES = 50
 _NEW_PROFILE_LOCK = 0x686D70726F66  # "hmprof"
+_FAILURE_LOCK_SPACE = 0x686D6669  # "hmfi": one guess per wrong-try count at a time
 PUBLIC_PROFILES_PER_WINDOW = 10
 PUBLIC_PROFILE_WINDOW_SECONDS = 10 * 60
 _public_profile_times: list[float] = []
@@ -714,7 +715,19 @@ def _locked_for(db: Session, key: tuple[str, str]) -> str | None:
 
     Read with the request's own session: opening a second connection here
     let ~15 simultaneous sign-ins each hold one connection while waiting for
-    another, which emptied the pool for everyone (CodeRabbit)."""
+    another, which emptied the pool for everyone (CodeRabbit).
+
+    Only one guess per count is checked at a time (a lock held until the
+    guess is counted or the request ends), so a burst of simultaneous
+    guesses can't all read the same count before any is saved. A guess that
+    finds another one being checked is turned away at once rather than
+    waiting, since waiting would hold a connection."""
+    got_turn = db.scalar(
+        text("SELECT pg_try_advisory_xact_lock(:space, hashtext(:key))"),
+        {"space": _FAILURE_LOCK_SPACE, "key": _key_text(key)},
+    )
+    if not got_turn:
+        return "a moment"
     now = datetime.now(UTC)
     times = list(
         db.scalars(
@@ -732,9 +745,9 @@ def _record_failure(db: Session, key: tuple[str, str]) -> None:
 
     Every caller raises right after, and none has a change waiting to be
     saved at that point (approvals are checked before taking any lock), so
-    the rollback here only drops the request's reads."""
+    nothing else is saved with it. Saving also ends the turn taken in
+    _locked_for, only once the guess is counted."""
     now = datetime.now(UTC)
-    db.rollback()
     db.add(SignInFailure(key=_key_text(key), failed_at=now))
     db.execute(delete(SignInFailure).where(SignInFailure.failed_at < now - FAILURE_KEEP))
     db.commit()

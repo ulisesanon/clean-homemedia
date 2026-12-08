@@ -391,3 +391,23 @@ def test_a_wrong_admin_pin_on_reset_takes_no_lock_and_one_connection(client, adm
         assert client.post("/api/auth/reset-pin", json=body, headers=ORIGIN).status_code == 401
     body["admin_pin"] = ADMIN_PIN
     assert client.post("/api/auth/reset-pin", json=body, headers=ORIGIN).status_code == 200
+
+
+def test_one_guess_per_count_at_a_time(admin):
+    """A guess that finds another one for the same count being checked is
+    turned away at once, so a burst can't all read the same count."""
+    from fastapi.testclient import TestClient
+    from sqlalchemy import text
+
+    from app.db import SessionLocal
+    from app.main import app
+
+    stranger = TestClient(app, base_url="http://localhost")  # no known-device cookie
+    with SessionLocal() as other:  # another guess for profile 1 is being checked
+        other.execute(
+            text("SELECT pg_advisory_xact_lock(:space, hashtext(:key))"),
+            {"space": auth._FAILURE_LOCK_SPACE, "key": auth._key_text(("account", "1"))},
+        )
+        answer = _login(stranger, "0000")
+        assert answer.status_code == 429
+    assert _login(stranger, "0000").status_code == 401  # its turn now: counted as wrong
