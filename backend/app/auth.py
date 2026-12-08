@@ -11,7 +11,9 @@ How it works:
   is stored.
 - PINs: never stored. Only a scrypt hash is kept (OWASP settings). Wrong
   guesses are slowed: after 10 failures in 15 minutes, that profile has to
-  wait (counted per profile, see MAX_FAILED_LOGINS).
+  wait 15 minutes; each further lockout within a week lasts longer (1 hour,
+  then 1 day). Counted per profile and kept in the database (see
+  MAX_FAILED_LOGINS and LOCKOUT_STEPS).
 - Accounts from before PINs keep their password (password_login): their tile
   asks for it until someone sets a PIN. Upgrading never opens an account.
 - Profiles: every person has their own account, with their own watch
@@ -36,7 +38,8 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
 
-from app.models import KnownDevice, User, UserSession, WatchProgress
+from app.db import SessionLocal
+from app.models import KnownDevice, SignInFailure, User, UserSession, WatchProgress
 
 SESSION_COOKIE = "hm_session"
 SESSION_LIFETIME = timedelta(days=30)
@@ -96,8 +99,20 @@ class _HashSlot:
 # signed in to the account before ("known devices", OWASP's device-cookie
 # defence) are counted separately: each gets its own limit and ignores the
 # account-wide one. A stranger's guesses only lock out other strangers.
+#
+# Lockouts grow (code review, 2026-12-08; Ulises chose it): with a fixed 15
+# minute wait, 10 guesses every 15 minutes is about 960 a day, so a 4-digit
+# PIN (10,000 possibilities) fell in about 5 days on average. Now each
+# lockout that starts within LOCKOUT_MEMORY of an earlier one lasts the next
+# step longer, so a determined guesser gets about 10 tries a day (a 4-digit
+# PIN then takes well over a year on average).
+# Typing a PIN wrong now and then never locks anything (10 within 15
+# minutes are needed), and the right PIN clears the count.
 MAX_FAILED_LOGINS = 10
-FAILED_LOGIN_WINDOW_SECONDS = 15 * 60
+FAILED_LOGIN_WINDOW = timedelta(minutes=15)
+LOCKOUT_STEPS = (timedelta(minutes=15), timedelta(hours=1), timedelta(days=1))
+LOCKOUT_MEMORY = timedelta(days=7)
+FAILURE_KEEP = LOCKOUT_MEMORY + timedelta(days=1)
 
 RATING_LEVELS = {
     "G": 1, "TV-Y": 1, "TV-Y7": 1, "TV-Y7-FV": 1, "TV-G": 1,
@@ -244,17 +259,17 @@ SETUP_CODE = "".join(secrets.choice(SETUP_CODE_ALPHABET) for _ in range(8))
 
 def _check_setup_code(code: str, address: str) -> None:
     key = ("setup code", address)
-    with _failures_lock:
-        if len(_recent_failures(key)) >= MAX_FAILED_LOGINS:
-            raise AuthError(429, "Too many wrong setup codes. Wait 15 minutes and try again.")
-        cleaned = re.sub(r"[\s-]", "", code).upper()
-        if not hmac.compare_digest(cleaned.encode(), SETUP_CODE.encode()):
-            _failures[key] = [*_recent_failures(key), time.monotonic()]
-            raise AuthError(
-                403,
-                "Wrong setup code. Find it in the server's log: run "
-                '"docker compose logs backend" on the server and look for "setup code".',
-            )
+    wait = _locked_for(key)
+    if wait:
+        raise AuthError(429, f"Too many wrong setup codes. Try again in {wait}.")
+    cleaned = re.sub(r"[\s-]", "", code).upper()
+    if not hmac.compare_digest(cleaned.encode(), SETUP_CODE.encode()):
+        _record_failure(key)
+        raise AuthError(
+            403,
+            "Wrong setup code. Find it in the server's log: run "
+            '"docker compose logs backend" on the server and look for "setup code".',
+        )
 
 
 def _pin_or_open(pin: str | None) -> tuple[str, bool]:
@@ -640,25 +655,80 @@ def _ensure_an_admin(db: Session) -> None:
 # Signing in and out
 # ---------------------------------------------------------------------------
 
-_failures: dict[tuple[str, str], list[float]] = {}
-_failures_lock = threading.Lock()
 
 # token_hash -> (kid_user_id, admin_user_id, fingerprint of the admin's PIN, expires_at UTC)
 _admin_unlocks: dict[str, tuple[int, int, str, datetime]] = {}
 _admin_unlocks_lock = threading.Lock()
 
 
-def _recent_failures(key: tuple[str, str]) -> list[float]:
-    cutoff = time.monotonic() - FAILED_LOGIN_WINDOW_SECONDS
-    attempts = [t for t in _failures.get(key, []) if t > cutoff]
-    if attempts:
-        _failures[key] = attempts
-    else:
-        _failures.pop(key, None)
-    if len(_failures) > 10_000:
-        for other in [k for k, times in _failures.items() if not times or times[-1] <= cutoff]:
-            del _failures[other]
-    return attempts
+def _key_text(key: tuple[str, str]) -> str:
+    return f"{key[0]}:{key[1]}"[:120]
+
+
+def _lock_end(times: list[datetime]) -> datetime | None:
+    """When the latest lockout ends, worked out from the wrong tries (oldest
+    first): MAX_FAILED_LOGINS of them within FAILED_LOGIN_WINDOW start a
+    lockout, and each one that starts within LOCKOUT_MEMORY of earlier ones
+    lasts one step longer (LOCKOUT_STEPS). None if there was no lockout."""
+    window: list[datetime] = []
+    starts: list[datetime] = []
+    end = None
+    for t in times:
+        window = [w for w in window if w > t - FAILED_LOGIN_WINDOW]
+        window.append(t)
+        if len(window) >= MAX_FAILED_LOGINS:
+            earlier = sum(1 for start in starts if start > t - LOCKOUT_MEMORY)
+            starts.append(t)
+            end = t + LOCKOUT_STEPS[min(earlier, len(LOCKOUT_STEPS) - 1)]
+            window = []
+    return end
+
+
+def _wait_text(left: timedelta) -> str:
+    minutes = max(1, -(-int(left.total_seconds()) // 60))  # rounded up
+    if minutes < 90:
+        return f"{minutes} minute{'s' if minutes != 1 else ''}"
+    hours = -(-minutes // 60)
+    return f"{hours} hours"
+
+
+def _locked_for(key: tuple[str, str]) -> str | None:
+    """How long this count is still locked, in words, or None if it isn't.
+
+    The count is read in its own short session: a wrong guess must stay
+    counted even when the request's own transaction is rolled back."""
+    now = datetime.now(UTC)
+    with SessionLocal() as session:
+        times = list(
+            session.scalars(
+                select(SignInFailure.failed_at)
+                .where(SignInFailure.key == _key_text(key), SignInFailure.failed_at > now - FAILURE_KEEP)
+                .order_by(SignInFailure.failed_at)
+            )
+        )
+    end = _lock_end(times)
+    return _wait_text(end - now) if end is not None and end > now else None
+
+
+def _record_failure(key: tuple[str, str]) -> None:
+    now = datetime.now(UTC)
+    with SessionLocal() as session:
+        session.add(SignInFailure(key=_key_text(key), failed_at=now))
+        session.execute(delete(SignInFailure).where(SignInFailure.failed_at < now - FAILURE_KEEP))
+        session.commit()
+
+
+def _clear_failures(key: tuple[str, str]) -> None:
+    with SessionLocal() as session:
+        session.execute(delete(SignInFailure).where(SignInFailure.key == _key_text(key)))
+        session.commit()
+
+
+def forget_failures() -> None:
+    """Forget every wrong try (for tests)."""
+    with SessionLocal() as session:
+        session.execute(delete(SignInFailure))
+        session.commit()
 
 
 def _token_hash(token: str) -> str:
@@ -681,10 +751,14 @@ def _known_device(db: Session, user: User | None, device_tokens: list[str]) -> K
     )
 
 
-def _failure_key(account_id: int, device: KnownDevice | None) -> tuple[str, str]:
+def _failure_key(account_id: int, device: KnownDevice | None, exists: bool = True) -> tuple[str, str]:
     """Whose count a wrong guess goes on: this browser's own if it's a known
-    device of the account, otherwise the account's one shared count."""
-    return ("device", str(device.id)) if device else ("account", str(account_id))
+    device of the account, otherwise the account's one shared count. Guesses
+    at profiles that don't exist share one count, so made-up ids can't add
+    rows without end."""
+    if device:
+        return ("device", str(device.id))
+    return ("account", str(account_id) if exists else "unknown")
 
 
 def _check_secret(
@@ -697,24 +771,22 @@ def _check_secret(
     real hash is still checked then, so both take as long). Returns the
     browser's known-device entry for the account, if any."""
     device = _known_device(db, user, device_tokens or [])
-    key = _failure_key(account_id, device)
-    with _failures_lock:
-        if len(_recent_failures(key)) >= MAX_FAILED_LOGINS:
-            raise AuthError(
-                429,
-                "Too many wrong tries for this profile. Wait 15 minutes, or use a device "
-                "that has signed in to it before.",
-            )
+    key = _failure_key(account_id, device, exists=user is not None)
+    wait = _locked_for(key)
+    if wait:
+        raise AuthError(
+            429,
+            f"Too many wrong tries for this profile. Try again in {wait}, or use a device "
+            "that has signed in to it before.",
+        )
     if user is not None and not user.uses_pin:
         return device
     cleaned = (secret or "").strip()[:PASSWORD_MAX_LENGTH]
     valid = verify_password(cleaned or "x", user.password_hash if user else _DUMMY_HASH)
     if user is None or not valid or not cleaned:
-        with _failures_lock:
-            _failures[key] = [*_recent_failures(key), time.monotonic()]
+        _record_failure(key)
         raise AuthError(401, "Wrong password." if user is not None and user.password_login else "Wrong PIN.")
-    with _failures_lock:
-        _failures.pop(key, None)
+    _clear_failures(key)
     return device
 
 

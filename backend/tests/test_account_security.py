@@ -10,10 +10,10 @@ NEW_PIN = "135790"
 
 
 @pytest.fixture(autouse=True)
-def forget_failures():
-    auth._failures.clear()
+def forget_failures(empty_db):
+    # Wrong tries are kept in the database, which empty_db starts empty.
+    auth.forget_failures()
     yield
-    auth._failures.clear()
 
 
 def _login(client, pin: str, profile_id: int = 1):
@@ -296,3 +296,65 @@ def test_someone_made_a_kid_meanwhile_cannot_change_their_pin(admin):
     db.commit()
     db.close()
     assert _change(admin, ADMIN_PIN).status_code == 403
+
+
+def _tries(start, count: int, every_seconds: float = 1.0) -> list:
+    from datetime import timedelta
+
+    return [start + timedelta(seconds=n * every_seconds) for n in range(count)]
+
+
+def test_lockouts_grow_longer_each_time():
+    from datetime import UTC, datetime, timedelta
+
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    first = _tries(t0, auth.MAX_FAILED_LOGINS)
+    assert auth._lock_end(first) == first[-1] + timedelta(minutes=15)
+    # Right after the first lockout ends, ten more: an hour this time...
+    second = _tries(first[-1] + timedelta(minutes=15), auth.MAX_FAILED_LOGINS)
+    assert auth._lock_end(first + second) == second[-1] + timedelta(hours=1)
+    # ...then a day, and a day from then on while they keep coming.
+    third = _tries(second[-1] + timedelta(hours=1), auth.MAX_FAILED_LOGINS)
+    assert auth._lock_end(first + second + third) == third[-1] + timedelta(days=1)
+    fourth = _tries(third[-1] + timedelta(days=1), auth.MAX_FAILED_LOGINS)
+    assert auth._lock_end(first + second + third + fourth) == fourth[-1] + timedelta(days=1)
+
+
+def test_occasional_typos_never_lock_and_old_lockouts_are_forgotten():
+    from datetime import UTC, datetime, timedelta
+
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    # One wrong PIN every 20 minutes, all day: never 10 within 15 minutes.
+    assert auth._lock_end(_tries(t0, 72, every_seconds=20 * 60)) is None
+    # A lockout more than a week ago doesn't make a new one longer.
+    old = _tries(t0, auth.MAX_FAILED_LOGINS)
+    new = _tries(t0 + auth.LOCKOUT_MEMORY + timedelta(hours=1), auth.MAX_FAILED_LOGINS)
+    assert auth._lock_end(old + new) == new[-1] + timedelta(minutes=15)
+
+
+def test_a_lockout_survives_a_restart_and_says_how_long(client, admin):
+    stranger = client
+    stranger.post("/api/auth/logout", headers=ORIGIN)
+    stranger.cookies.clear()  # no known-device cookie: the account's shared count
+    for _ in range(auth.MAX_FAILED_LOGINS):
+        assert _login(stranger, "0000").status_code == 401
+    # The count lives in the database, not in the backend's memory.
+    from sqlalchemy import func, select
+
+    from app.db import SessionLocal
+    from app.models import SignInFailure
+
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count()).select_from(SignInFailure)) == auth.MAX_FAILED_LOGINS
+    answer = _login(stranger, ADMIN_PIN)
+    assert answer.status_code == 429
+    assert "15 minutes" in answer.json()["detail"]
+
+
+def test_guesses_at_made_up_profiles_share_one_count(client, admin):
+    client.post("/api/auth/logout", headers=ORIGIN)
+    client.cookies.clear()
+    for profile_id in range(1000, 1000 + auth.MAX_FAILED_LOGINS):
+        assert _login(client, "0000", profile_id=profile_id).status_code == 401
+    assert _login(client, "0000", profile_id=5000).status_code == 429
+    assert _login(client, ADMIN_PIN).status_code == 200  # the real account isn't locked
