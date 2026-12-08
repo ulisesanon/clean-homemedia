@@ -297,7 +297,7 @@ def add_user(body: NewUserIn, _admin: Admin, db: Session = Depends(get_db)) -> d
 
 @router.patch("/api/users/{user_id}")
 def change_user(user_id: UserId, body: UserChangesIn, admin: Admin, db: Session = Depends(get_db)) -> dict:
-    if body.password is not None:
+    if "password" in body.model_fields_set:
         raise auth.AuthError(422, 'Send the new PIN as "pin". Reload the page if it is an old one.')
     if user_id == admin.id and (body.pin or body.clear_pin):
         # Otherwise this would skip the current-PIN check of "Change my PIN".

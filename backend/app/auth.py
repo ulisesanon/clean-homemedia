@@ -828,6 +828,10 @@ def login(
         raise AuthError(409, ADMIN_NEEDS_PIN + " Set one with the setup code from the server's log.")
     device = _check_secret(db, user, profile_id, pin or password, device_tokens)
     assert user is not None  # _check_secret refuses missing profiles
+    # Save the cleared count now, so this transaction holds no failure row
+    # while it waits for the account row below: a PIN change takes them in
+    # the other order (account, then failures), and the two would deadlock.
+    db.commit()
     # The PIN may have been changed while it was being checked. Read it
     # again under a shared lock (which waits for a change being saved): if it
     # differs, this sign-in used the old one and must not leave a session or
