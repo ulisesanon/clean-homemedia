@@ -47,7 +47,7 @@ To put them somewhere else, create the folder and add `BACKUP_HOST_PATH=/path/to
 To see them and check the nightly run is working:
 
 ```bash
-ls -lh backups
+ls -lh backups   # or your BACKUP_HOST_PATH folder, e.g. ls -lh /mnt/backupdrive/media-server-backups
 docker compose logs backup | tail -n 5
 ```
 
