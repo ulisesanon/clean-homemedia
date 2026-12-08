@@ -457,17 +457,44 @@ database_exists() {
         --filter label=com.docker.compose.volume=pgdata 2>/dev/null)" ]
 }
 
-# database_password_works PASSWORD: starts only the database and tries to
-# sign in with PASSWORD over the network, the way the backend does (inside
-# its own container PostgreSQL lets anyone in without a password, so the
-# check runs from a separate one).
+# start_database: starts only the database and waits until it's ready.
+# Stops the install with Compose's own message if it can't start (a busy
+# port, a disk problem, an old PostgreSQL 17 volume), because that isn't a
+# password problem and trying other passwords wouldn't help.
+DATABASE_STARTED=""
+start_database() {
+    [ -z "$DATABASE_STARTED" ] || return 0
+    local out
+    if ! out=$("${DOCKER[@]}" compose up -d --wait db 2>&1); then
+        printf '%s\n' "$out" >&2
+        "${DOCKER[@]}" compose logs --tail 15 db >&2 2>/dev/null || true
+        die "the existing database didn't start (messages above), so its password can't be checked. docs/troubleshooting.md has the usual causes, including an old PostgreSQL 17 database. Nothing was changed."
+    fi
+    DATABASE_STARTED=1
+}
+
+# database_password_works PASSWORD: tries to sign in to the running database
+# with PASSWORD over the network, the way the backend does (inside its own
+# container PostgreSQL lets anyone in without a password, so the check runs
+# from a separate one). The user and database names are read from the
+# running container, so values from .env or the shell both count. The
+# password goes through a private file, not the command line, where other
+# programs on the computer could see it.
 database_password_works() {
-    local user db
-    user=$(env_get POSTGRES_USER); user=${user:-mediauser}
-    db=$(env_get POSTGRES_DB); db=${db:-mediaserver}
-    "${DOCKER[@]}" compose up -d --wait db >/dev/null 2>&1 || return 1
-    "${DOCKER[@]}" run --rm --network "$(compose_project)_default" -e PGPASSWORD="$1" \
-        postgres:19-alpine psql -h db -U "$user" -d "$db" -tAc 'select 1' >/dev/null 2>&1
+    start_database
+    local user db pwfile ok=1
+    user=$("${DOCKER[@]}" compose exec -T db printenv POSTGRES_USER 2>/dev/null | tr -d '\r')
+    db=$("${DOCKER[@]}" compose exec -T db printenv POSTGRES_DB 2>/dev/null | tr -d '\r')
+    user=${user:-postgres}; db=${db:-$user}
+    pwfile=$(mktemp)
+    chmod 600 "$pwfile"
+    printf 'PGPASSWORD=%s\n' "$1" > "$pwfile"
+    if "${DOCKER[@]}" run --rm --network "$(compose_project)_default" --env-file "$pwfile" \
+        postgres:19-alpine psql -h db -U "$user" -d "$db" -tAc 'select 1' >/dev/null 2>&1; then
+        ok=0
+    fi
+    rm -f "$pwfile"
+    return "$ok"
 }
 
 LAN_ADDRESS=""
@@ -610,11 +637,20 @@ make_backups_folder() {
     say "4. Backups folder"
     local dir
     dir=$(env_get BACKUP_HOST_PATH)
-    [ -n "$dir" ] || dir=./backups
-    mkdir -p "$dir"
+    if [ -z "$dir" ]; then
+        dir=./backups
+        mkdir -p "$dir" 2>/dev/null \
+            || die "can't create the backups folder $dir. Check that you can write to this folder and run this again."
+    elif [ ! -d "$dir" ]; then
+        # A folder you chose (often on another drive) is never created here:
+        # if that drive isn't plugged in, creating it would quietly put the
+        # backups on the system disk instead.
+        die "the backups folder $dir (BACKUP_HOST_PATH in .env) doesn't exist. If it's on a drive, plug the drive in. Otherwise create the folder yourself (mkdir -p \"$dir\"), or remove BACKUP_HOST_PATH from .env to use ./backups, and run this again."
+    fi
     # The backup container runs as user 1000 (see docker-compose.yml).
     if [ "$PLATFORM" != mac ] && [ "$(stat -c %u "$dir")" != 1000 ]; then
-        as_root chown 1000:1000 "$dir"
+        as_root chown 1000:1000 "$dir" \
+            || die "can't give the backup container (user 1000) its folder $dir. Change BACKUP_HOST_PATH in .env to a folder on a normal Linux drive and run this again."
     fi
     info "Nightly database backups go to $dir (the newest 14 are kept)."
 }

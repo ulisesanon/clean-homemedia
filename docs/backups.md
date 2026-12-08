@@ -42,12 +42,12 @@ backups/mediaserver-20261204-033000.dump
 ```
 
 The name is the date and time it was made. They're never uploaded to GitHub.
-To put them somewhere else, add `BACKUP_HOST_PATH=/path/to/folder` to `.env`.
+To put them somewhere else, create the folder and add `BACKUP_HOST_PATH=/path/to/folder` to `.env`. On another drive, use a folder *inside* the drive (for example `/mnt/backupdrive/media-server-backups`), never the drive's own mount point. The installer never creates that folder and stops if it's missing, which catches the usual case of an unplugged drive. It can't prove the drive is plugged in, though (a folder of the same name could exist on the system disk), so check after the first night that the backup file shows up on the drive.
 
 To see them and check the nightly run is working:
 
 ```bash
-ls -lh backups
+ls -lh backups   # or your BACKUP_HOST_PATH folder, e.g. ls -lh /mnt/backupdrive/media-server-backups
 docker compose logs backup | tail -n 5
 ```
 
