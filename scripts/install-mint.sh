@@ -43,13 +43,59 @@ install_packages() {
     ca-certificates curl git gnupg lsb-release
 }
 
+ubuntu_codename() {
+  # Linux Mint reports its own name (wilma, xia, …). Docker only publishes
+  # Ubuntu suites (noble, jammy, …). Prefer UBUNTU_CODENAME from os-release.
+  if [ -f /etc/os-release ]; then
+    # shellcheck source=/dev/null
+    . /etc/os-release
+  fi
+  if [ -n "${UBUNTU_CODENAME:-}" ]; then
+    printf '%s\n' "$UBUNTU_CODENAME"
+    return
+  fi
+  case "${VERSION_CODENAME:-}${VERSION_ID:-}" in
+    wilma*|xia*|zara*|22.2*|22.1*|22*) printf 'noble\n' ;;
+    virginia*|victoria*|vera*|vanessa*|21*) printf 'jammy\n' ;;
+    *) printf '%s\n' "${VERSION_CODENAME:-jammy}" ;;
+  esac
+}
+
 install_docker() {
   if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
     say "→ Docker already installed: $(docker --version)"
     return
   fi
-  say "→ Installing Docker Engine (official script)…"
-  curl -fsSL https://get.docker.com | sudo sh
+
+  local codename arch
+  codename="$(ubuntu_codename)"
+  arch="$(dpkg --print-architecture)"
+  say "→ Installing Docker Engine for Ubuntu suite '${codename}' (Mint-safe)…"
+
+  # Drop conflicting distro packages and any half-configured Docker repo
+  # left by get.docker.com (often points at Mint's codename → broken deps).
+  sudo DEBIAN_FRONTEND=noninteractive apt-get remove -y \
+    docker.io docker-doc docker-compose docker-compose-v2 docker-buildx \
+    podman-docker containerd runc 2>/dev/null || true
+  sudo rm -f /etc/apt/sources.list.d/docker.list \
+    /etc/apt/sources.list.d/docker.sources
+
+  sudo install -m 0755 -d /etc/apt/keyrings
+  if [ ! -f /etc/apt/keyrings/docker.asc ]; then
+    sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
+      -o /etc/apt/keyrings/docker.asc
+    sudo chmod a+r /etc/apt/keyrings/docker.asc
+  fi
+
+  printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu %s stable\n' \
+    "$arch" "$codename" | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
+
+  sudo apt-get update -y
+  # Skip docker-model-plugin: get.docker.com includes it and it often breaks
+  # dependency resolution on Mint.
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+    docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+
   sudo systemctl enable --now docker
   if ! groups | grep -qw docker; then
     say "→ Adding $USER to the docker group…"

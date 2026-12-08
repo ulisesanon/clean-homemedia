@@ -34,6 +34,28 @@ If Mint says it cannot find the `gh` package, install the GitHub CLI first
 from <https://github.com/cli/cli/blob/trunk/docs/install_linux.md>, then run
 the same line again (or only from `gh auth login` onward).
 
+### If Docker install says “held broken packages”
+
+Mint’s name (for example `wilma` / `xia`) is not a Docker suite. The
+installer must use the **Ubuntu** name underneath (`noble` on Mint 22,
+`jammy` on Mint 21). Paste this, then re-run `bash scripts/install-mint.sh`
+from `~/clean-homemedia`:
+
+```bash
+# Mint 22 → noble. On Mint 21, change noble to jammy.
+sudo rm -f /etc/apt/sources.list.d/docker.list /etc/apt/sources.list.d/docker.sources
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release; echo ${UBUNTU_CODENAME:-noble}) stable" | sudo tee /etc/apt/sources.list.d/docker.list
+sudo apt-get update -y
+sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo usermod -aG docker "$USER"
+```
+
+Then log out and back in (or reboot) so the `docker` group applies, and
+continue with the Fluker installer.
+
 What that does, in order:
 1. Installs curl, git and the GitHub CLI.
 2. Signs you into GitHub if needed.
