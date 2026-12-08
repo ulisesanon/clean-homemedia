@@ -199,6 +199,20 @@ EOF
   say "  Change MEDIA_HOST_PATH in .env if your library lives elsewhere."
 }
 
+# If Tailscale is already signed in, fold its MagicDNS name into .env.
+sync_tailscale_env_if_present() {
+  if ! command -v tailscale >/dev/null 2>&1 && [ ! -x /usr/bin/tailscale ]; then
+    return
+  fi
+  if ! tailscale status >/dev/null 2>&1; then
+    say "→ Tailscale is installed but not up yet. Later run:"
+    say "    bash scripts/sync-tailscale-env.sh --serve --restart"
+    return
+  fi
+  say "→ Tailscale is up; adding its address to .env…"
+  bash "$(pwd)/scripts/sync-tailscale-env.sh" || say "  (skipped: could not read Tailscale name)"
+}
+
 start_stack() {
   mkdir -p backups
   local uid
@@ -253,6 +267,7 @@ main() {
   ensure_repo
   need_cmd docker
   write_env
+  sync_tailscale_env_if_present
   start_stack
   print_next
 }

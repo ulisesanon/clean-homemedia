@@ -65,18 +65,22 @@ its own host name), so Tailscale is told to serve both.
    The first command prints your address, something like
    `https://razer.tail1234.ts.net`. (On the Mac, if `tailscale` isn't found,
    use `/Applications/Tailscale.app/Contents/MacOS/Tailscale` instead.)
-3. Tell the server its new name. In `.env`, add the host name (without
-   `https://`) to `PUBLIC_HOSTNAMES` and turn on secure cookies:
+3. Put the Tailscale name into `.env` automatically (keeps any LAN addresses
+   you already have, and sets `COOKIE_SECURE=true`):
 
-   ```
-   PUBLIC_HOSTNAMES=razer.tail1234.ts.net
-   COOKIE_SECURE=true
+   ```bash
+   bash scripts/sync-tailscale-env.sh --restart
    ```
 
-   (If you already list home addresses there, separate them with commas.)
+   Or do steps 2 and 3 together: `bash scripts/sync-tailscale-env.sh --serve --restart`.
+
+   To edit by hand instead, add the host name (without `https://`) to
+   `PUBLIC_HOSTNAMES` and set `COOKIE_SECURE=true`. Separate names with commas.
    `BIND_ADDRESS` can stay at `127.0.0.1`: Tailscale talks to the server on
    the same computer, so nothing needs to be opened to the home network.
-4. Apply it: `docker compose up -d` (with the NVIDIA file too on the Razer).
+4. If you didn't pass `--restart`, apply it: `docker compose up -d` (with the
+   NVIDIA file too on the Razer; on Mint use the mint compose file as in
+   [install-mint.md](install-mint.md)).
 5. On your phone or laptop, with Tailscale on, open
    `https://razer.tail1234.ts.net`. Sign in, play something, and if you use
    Watch Party, check that joining a room works too.

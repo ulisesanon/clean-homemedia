@@ -154,9 +154,19 @@ docker compose -f docker-compose.yml -f docker-compose.mint.yml up -d --build
 
 4. **As an app:** iPhone Safari → Share → **Add to Home Screen**; Android
    Chrome → **Install app**.
-5. **Away from home:** install **Tailscale** on the Dell and on phones, then
-   follow [security.md](security.md) (HTTPS with `tailscale serve`). Prefer
-   Tailscale over opening the server to the whole internet.
+5. **Away from home:** install **Tailscale** on the Dell and on their phone,
+   sign both in (invite them from the Tailscale admin if needed), then on the
+   Dell run one command to put the Tailscale address into `.env`, turn on
+   HTTPS serve, and restart Fluker:
+
+   ```bash
+   cd ~/clean-homemedia
+   bash scripts/sync-tailscale-env.sh --serve --restart
+   ```
+
+   It prints a link like `https://dell.tailXXXX.ts.net` — that’s what you
+   send them. Prefer Tailscale over opening the server to the whole internet.
+   More detail: [security.md](security.md).
 
 ---
 
