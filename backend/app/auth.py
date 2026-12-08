@@ -105,7 +105,7 @@ class _HashSlot:
 # PIN (10,000 possibilities) fell in about 5 days on average. Now each
 # lockout that starts within LOCKOUT_MEMORY of an earlier one lasts the next
 # step longer, and at most MAX_FAILED_PER_DAY in a day start one too, so a
-# determined guesser gets at most about 30 tries a day (a 4-digit PIN then
+# determined guesser gets about 30 tries a day once the 1-day pauses start (a 4-digit PIN then
 # takes months on average, a 6-digit one decades).
 # Typing a PIN wrong now and then never locks anything (10 within 15
 # minutes are needed), and the right PIN clears the count.
@@ -1067,6 +1067,10 @@ def reset_pin_with_admin(
     # handing over or changing their PIN can't land afterwards.
     admin = _confirm_admin(db, admin_profile_id, admin_pin, device_tokens)
     fingerprint = _pin_fingerprint(admin)
+    # Save the cleared count before taking any lock: a PIN change holds the
+    # account row and then clears failures, so holding a failure row while
+    # waiting for an account row could deadlock with it (CodeRabbit).
+    db.commit()
     _lock_admin_roles(db)
     admin = _admin_or_none(db, admin_profile_id)
     if admin is None or not admin.uses_pin or _pin_fingerprint(admin) != fingerprint:
