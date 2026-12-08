@@ -1,169 +1,94 @@
-# Installing the media server on your Mac
+# Installing the media server
 
-This guide gets the media server running on your Mac: the database, the
-backend and the web page. You don't need to know how to code. Every command
-is copy and paste.
+The media server runs as four small Linux "containers" (the database, the
+backend that reads and converts videos, the web page, and the nightly
+backup). Docker runs them, so the same server works on a Mac, a Windows PC
+or a Linux computer. You don't need to know how to code: every step is
+copy and paste, and on every system there's an installer that does most of
+it for you.
 
-**Time:** about 20 minutes, most of it waiting for downloads.
+## Pick your computer
 
-**You need:**
-- A Mac with Apple silicon (M1 or newer) and about **10 GB of free disk space**.
-- An internet connection.
-- Your GitHub account (the repository is private).
+| Your server computer | Guide | One-step installer | Graphics card for video conversion |
+|---|---|---|---|
+| **Windows 11** (for example the Razer) | [install-windows.md](install-windows.md) | `install-windows.ps1` | NVIDIA: yes. Intel/AMD: no, uses the processor |
+| **Linux** (Fedora, Ubuntu, Debian…) | [install-linux.md](install-linux.md) | `./install.sh` | NVIDIA: yes. Intel/AMD: not yet, uses the processor |
+| **Mac** (Apple silicon or Intel) | [install-mac.md](install-mac.md) | `./install.sh` | Never: Docker on a Mac can't reach the graphics chip |
 
-When it's running you can browse your library, play videos (with resume),
-watch Live TV, use Pick for Me and start a Watch Party; see the
-[README](../README.md) for the full list.
+**Which is best for a server that's always on?** A computer with an NVIDIA
+graphics card (the Razer) is fastest, because the card converts videos
+while the processor stays free. Any of the three works, though: without a
+usable graphics card the server converts with the processor instead, and
+[no-gpu.md](no-gpu.md) explains how to keep that smooth.
 
----
+## What every computer needs
 
-## Step 1: Install OrbStack
+- **A 64-bit computer**, ideally with **8 GB of memory** or more and **20 GB of free disk space** for the server itself, plus
+  room for converted copies (up to 50 GB by default, see
+  [no-gpu.md](no-gpu.md#4-keep-converted-copies-longer)).
+- **An internet connection** for the install (it downloads Fedora Linux,
+  FFmpeg, PostgreSQL and the web page's parts, a few gigabytes in all).
+- **Your GitHub account**: the code is private, so the installer asks you to
+  sign in to GitHub once.
+- **Your videos** in one folder (subfolders are fine), on this computer or a
+  drive plugged into it. The server only ever reads them; it never changes
+  or deletes a video.
+- Optional: a free **TMDB** key for posters and details, **Tailscale** for
+  watching away from home, and **Radarr/Sonarr** for requesting downloads.
 
-OrbStack runs the server's containers (small self-contained Linux systems) on
-your Mac. It's free for personal use and also installs the `docker` command.
+## What happens during the install (all systems)
 
-1. Download it from <https://orbstack.dev/download> and open the `.dmg`.
-2. Drag **OrbStack** into **Applications**, then open it.
-3. When it asks, choose **Docker** and let it finish setting up.
-4. Check it works. Open **Terminal** (press ⌘ Space, type *Terminal*, press
-   Return) and run:
+1. Docker is installed or checked.
+2. The graphics card is checked: if containers can use an NVIDIA card,
+   conversions use it; otherwise they use the processor.
+3. A settings file called `.env` is written next to `docker-compose.yml`,
+   with a random database password, your videos folder, and whether phones
+   and TVs at home may open the server.
+4. A `backups` folder is made for the nightly database backup.
+5. Optionally, Tailscale is set up so you can watch away from home over
+   HTTPS.
+6. Everything is built and started (10 to 20 minutes the first time), and
+   it prints the address and a **setup code** for the first account.
 
-   ```bash
-   docker compose version
-   ```
+Then open the address, create the first account (you, the administrator)
+with the setup code, and add the rest of the household under **People**.
 
-   You should see a line like `Docker Compose version v2.x.x`.
+**Keep a copy of `.env`** in your password manager: a backup can't be
+restored without its database password.
 
-OrbStack must be running (its icon in the menu bar) whenever you use the server.
+## After installing
 
-## Step 2: Get the code
+| What | Where |
+|---|---|
+| Watch away from home (Tailscale, HTTPS) | [security.md](security.md), step 2 (the installer can do it for you) |
+| No graphics card, or a slow processor | [no-gpu.md](no-gpu.md) |
+| Nightly backups, second copy, restoring | [backups.md](backups.md) |
+| Live TV playlist and guide | [livetv/README.md](../livetv/README.md) |
+| Something doesn't work | [troubleshooting.md](troubleshooting.md) |
 
-1. Download **GitHub Desktop** from <https://desktop.github.com> and sign in
-   with your GitHub account.
-2. Choose **File → Clone Repository**, pick **clean-homemedia**, and click
-   **Clone**. It goes into `Documents/GitHub/clean-homemedia` unless you
-   choose another folder.
-3. In Terminal, go into that folder:
+## Everyday commands (all systems)
 
-   ```bash
-   cd ~/Documents/GitHub/clean-homemedia
-   ```
+Run these in the `clean-homemedia` folder (on Windows: in the **Ubuntu**
+window, in `~/clean-homemedia`). The installer writes which files to use
+into `.env`, so the plain commands below are all you need.
 
-   Every command from here on is run from this folder.
+| What | Command |
+|---|---|
+| Is it running? | `docker compose ps` |
+| Stop it | `docker compose down` |
+| Start it | `docker compose up -d` |
+| See what the backend says | `docker compose logs backend --tail 50` |
+| Find the setup code again | `docker compose logs backend \| grep "setup code"` |
+| Make a backup now | `docker compose run --rm backup once` |
+| Update to the newest version | Windows: run `install-windows.ps1` again. Mac and Linux: `git pull && ./install.sh --yes` |
 
-## Step 3: Add a test video (optional)
+**Updating a server installed before December 2026?** The database moved
+to PostgreSQL 19, which needs a one-time step for an existing database: see
+["Database won't start"](troubleshooting.md#database-wont-start-unused-mountvolume-postgresql-19).
 
-Drag a short `.mp4` or `.mkv` file into the `test-media` folder. A clip of a
-few seconds is plenty. The server can only read this folder, never change it,
-and videos in it are never uploaded to GitHub. See `test-media/README.md` for
-a command that makes a 2-second test clip.
+⚠️ **Never add `-v` to `docker compose down`.** `docker compose down -v`
+erases the database: every account, all watch progress and the catalog.
 
-## Step 4: Start the server
-
-```bash
-docker compose up --build
-```
-
-The **first time takes several minutes**: it downloads Fedora Linux, FFmpeg,
-PostgreSQL and the web page's parts. Later starts take seconds.
-
-Terminal keeps showing messages while the server runs. It's ready when you see
-`Ready in` from `frontend-1` and `GET /health ... 200 OK` lines from `backend-1`.
-
-## Step 5: Check it works
-
-1. Open <http://localhost:8000/health> in your browser. You should see:
-
-   ```
-   {"status":"ok","transcode_hw_accel":"none","media_dir":"/media"}
-   ```
-
-2. Open <http://localhost:3000>. The first time, it asks you to **create the
-   first account**: that's you, the administrator. It also asks for a
-   **setup code**, which only appears in the server's log (so no one else on
-   your network can create this account first). Find it with:
-
-   ```bash
-   docker compose logs backend | grep "setup code"
-   ```
-
-   (Later, add the rest of the household under **People**.)
-3. Your videos appear by themselves. There's no Scan button: the server
-   notices new files in the media folder within seconds (and checks the
-   whole folder again every few minutes). To add your test video, copy it
-   into `test-media` (or your own media folder); to make the server check
-   everything again right away, run `docker compose restart backend`. Then
-   open the **Movies** tab (the film-strip icon in the bar at the top; its
-   name shows when you point at it): your video is there. If you added
-   nothing to `test-media`, the page says there are no videos yet and shows
-   sample posters, which are only pictures.
-4. Open a video and press **Play**. The player picks the mode by itself:
-   **Direct stream** (the original file) when your browser can play it,
-   otherwise **HLS (converted)**, where the server turns it into a format
-   every browser plays. HLS starts within a few seconds and converts the
-   rest while you watch (for most videos it's only repackaged, which takes
-   seconds even for a whole film); after that it's kept for next time. You
-   can still switch between the two by hand.
-5. Watch for a bit, then pause and reload the page. The video's card shows a
-   progress bar, it's in **Continue Watching**, and its details say
-   **Resume from …**; play it again and it picks up where
-   you stopped. Videos watched to the end are marked **Watched** and start
-   from the beginning next time.
-
-**Already ran an earlier version?** Run `docker compose up --build --force-recreate`.
-The web page installs any new parts by itself when it starts (`--force-recreate`
-makes sure it restarts even if it was already running).
-
-If any of these doesn't work, see [troubleshooting.md](troubleshooting.md).
-
-## Everyday use
-
-**Stop the server:** press **Ctrl C** in the Terminal window that's running
-it. Or, from another Terminal window in the same folder:
-
-```bash
-docker compose down
-```
-
-**Start it again later** (OrbStack must be running):
-
-```bash
-docker compose up
-```
-
-**Run it in the background**, so you can close Terminal:
-
-```bash
-docker compose up -d
-```
-
-**Get the latest changes:** in GitHub Desktop click **Fetch origin**, then
-**Pull origin**. Then rebuild and start:
-
-```bash
-docker compose up --build --force-recreate
-```
-
-**Use your real video library** instead of `test-media` (replace the path
-with your own folder, for example an external drive):
-
-```bash
-MEDIA_HOST_PATH=/Volumes/Media docker compose up
-```
-
-**Live TV (optional):** add your channel playlist and programme guide
-addresses to the `.env` file, then restart. The steps are in
-[livetv/README.md](../livetv/README.md).
-
-## Good to know
-
-- **Your data survives restarts.** The database is kept in a Docker storage
-  area, so stopping and starting doesn't lose anything.
-- ⚠️ **`docker compose down -v` erases the database.** The `-v` deletes the
-  stored data too. Only use it if you want to start over from empty.
-- **The database password** is a placeholder (`changeme_local_dev`), fine
-  while the server only runs on your Mac. To set your own, create a file
-  named `.env` in this folder containing `POSTGRES_PASSWORD=your-password`
-  *before the first start*.
-- **Ports used:** 3000 (web page), 8000 (backend) and 5432 (database). If
-  another program already uses one, see [troubleshooting.md](troubleshooting.md).
+The server starts again by itself after the computer restarts, as long as
+Docker starts (on Windows and the Mac, Docker Desktop or OrbStack must be
+set to open when you sign in).
