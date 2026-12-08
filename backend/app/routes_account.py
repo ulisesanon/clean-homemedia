@@ -54,6 +54,9 @@ class OwnChangesIn(BaseModel):
 class UserChangesIn(BaseModel):
     display_name: str | None = Field(default=None, max_length=50)
     pin: str | None = Field(default=None, max_length=6)
+    # The old name for "pin". Refused (not silently ignored), so an old page
+    # that sends it isn't told the PIN changed when it didn't (CodeRabbit).
+    password: str | None = Field(default=None, max_length=256)
     clear_pin: bool | None = None
     is_admin: bool | None = None
     is_kid: bool | None = None
@@ -294,10 +297,12 @@ def add_user(body: NewUserIn, _admin: Admin, db: Session = Depends(get_db)) -> d
 
 @router.patch("/api/users/{user_id}")
 def change_user(user_id: UserId, body: UserChangesIn, admin: Admin, db: Session = Depends(get_db)) -> dict:
+    if "password" in body.model_fields_set:
+        raise auth.AuthError(422, 'Send the new PIN as "pin". Reload the page if it is an old one.')
     if user_id == admin.id and (body.pin or body.clear_pin):
         # Otherwise this would skip the current-PIN check of "Change my PIN".
         raise auth.AuthError(409, 'Change your own PIN with "Change my PIN".')
-    auth.update_user(db, admin, user_id, body.model_dump(exclude_unset=True))
+    auth.update_user(db, admin, user_id, body.model_dump(exclude_unset=True, exclude={"password"}))
     return _with_secret_fields(db, user_id)
 
 

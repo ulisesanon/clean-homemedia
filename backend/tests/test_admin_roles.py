@@ -1,5 +1,8 @@
 """Administrator roles and approvals (CodeRabbit review of PR #32)."""
 
+import threading
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
@@ -147,18 +150,56 @@ def test_an_unlock_remembers_the_pin_it_was_checked_against(admin):
     new_hash = auth.hash_password("9999")
     with SessionLocal() as db:
         kid_user = auth._snapshot(db.get(User, kid_id))
-        real_rollback = db.rollback
+        real_commit = db.commit
 
-        def rollback_then_change_pin():
-            # The PIN changes in the window right after the check's rollback,
+        def commit_then_change_pin():
+            # The PIN changes in the window right after the check's commit,
             # when a later read of the admin row would fetch the new hash.
-            real_rollback()
+            real_commit()
             with SessionLocal() as other:
                 other.execute(update(User).where(User.id == 1).values(password_hash=new_hash))
                 other.commit()
 
-        db.rollback = rollback_then_change_pin
+        db.commit = commit_then_change_pin
         token = auth.create_admin_unlock(db, kid_user, 1, ADMIN_PIN)
     with SessionLocal() as db:
         assert db.get(User, 1).password_hash == new_hash
         assert auth.admin_unlock_active(db, token, kid_user) is False
+
+
+def test_a_reset_waits_for_the_admins_own_pin_change(admin, monkeypatch):
+    """A reset approved with the old admin PIN can't land after the admin's own
+    PIN change that was being saved at the same moment."""
+    adult = admin.post("/api/users", json={"display_name": "Ana", "pin": "1111"}, headers=ORIGIN).json()
+    result: dict = {}
+    approved = threading.Event()
+    real_lock_roles = auth._lock_admin_roles
+
+    def lock_roles_then_signal(db):
+        # Reached after the admin PIN was checked, just before the reset
+        # reads the admin's row again.
+        real_lock_roles(db)
+        approved.set()
+
+    monkeypatch.setattr(auth, "_lock_admin_roles", lock_roles_then_signal)
+
+    def reset():
+        with SessionLocal() as db:
+            try:
+                auth.reset_pin_with_admin(db, adult["id"], 1, ADMIN_PIN, "2222")
+                result["status"] = 200
+            except auth.AuthError as error:
+                result["status"] = error.status_code
+
+    new_hash = auth.hash_password("9999")
+    with SessionLocal() as changing:  # the admin's PIN change, holding their row
+        auth._locked_user(changing, 1)
+        worker = threading.Thread(target=reset)
+        worker.start()
+        assert approved.wait(30)
+        time.sleep(0.3)  # let the reset reach the row lock (it can only wait there)
+        changing.execute(update(User).where(User.id == 1).values(password_hash=new_hash))
+        changing.commit()
+    worker.join(30)
+    assert result["status"] == 403
+    assert sign_in(admin, adult["id"], "1111").status_code == 200  # unchanged

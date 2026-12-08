@@ -104,12 +104,16 @@ class _HashSlot:
 # minute wait, 10 guesses every 15 minutes is about 960 a day, so a 4-digit
 # PIN (10,000 possibilities) fell in about 5 days on average. Now each
 # lockout that starts within LOCKOUT_MEMORY of an earlier one lasts the next
-# step longer, so a determined guesser gets about 10 tries a day (a 4-digit
-# PIN then takes well over a year on average).
+# step longer, and at most MAX_FAILED_PER_DAY in a day start one too, so a
+# determined guesser gets about 30 tries a day once the 1-day pauses start (a 4-digit PIN then
+# takes months on average, a 6-digit one decades).
 # Typing a PIN wrong now and then never locks anything (10 within 15
 # minutes are needed), and the right PIN clears the count.
 MAX_FAILED_LOGINS = 10
 FAILED_LOGIN_WINDOW = timedelta(minutes=15)
+# Slow, paced guessing (9 every 15 minutes never makes 10 in a window) is
+# caught by a daily count too (CodeRabbit).
+MAX_FAILED_PER_DAY = 30
 LOCKOUT_STEPS = (timedelta(minutes=15), timedelta(hours=1), timedelta(days=1))
 LOCKOUT_MEMORY = timedelta(days=7)
 FAILURE_KEEP = LOCKOUT_MEMORY + timedelta(days=1)
@@ -257,14 +261,19 @@ SETUP_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I/L mix-u
 SETUP_CODE = "".join(secrets.choice(SETUP_CODE_ALPHABET) for _ in range(8))
 
 
-def _check_setup_code(code: str, address: str) -> None:
-    key = ("setup code", address)
-    wait = _locked_for(key)
+def _check_setup_code(db: Session, code: str, address: str) -> None:
+    # Counted per address and per code: restarting the backend makes a new
+    # code and so a fresh count. The documented way back in after a lockout
+    # is a restart, and the address may be shared by the whole household
+    # behind Docker, so a stranger mustn't be able to block it for a day
+    # (CodeRabbit).
+    key = ("setup code", f"{address}:{_token_hash(SETUP_CODE)[:12]}")
+    wait = _locked_for(db, key)
     if wait:
-        raise AuthError(429, f"Too many wrong setup codes. Try again in {wait}.")
+        raise AuthError(429, f"Too many wrong setup codes. Try again in {wait}, or restart the backend for a new code.")
     cleaned = re.sub(r"[\s-]", "", code).upper()
     if not hmac.compare_digest(cleaned.encode(), SETUP_CODE.encode()):
-        _record_failure(key)
+        _record_failure(db, key)
         raise AuthError(
             403,
             "Wrong setup code. Find it in the server's log: run "
@@ -315,7 +324,7 @@ def set_admin_pin_with_setup_code(
     the backend's log (only whoever runs the server can read it). Only for an
     admin left without a secret by an early test version of PINs: such a
     profile can't be opened with a tap, so this is the way back in."""
-    _check_setup_code(setup_code, address)
+    _check_setup_code(db, setup_code, address)
     admin = _locked_user(db, admin_profile_id)
     if admin is None or not admin.is_admin:
         raise AuthError(404, "No such administrator.")
@@ -342,7 +351,7 @@ def create_first_admin(
     (see ADMIN_NEEDS_PIN)."""
     if has_users(db):
         raise AuthError(409, "The first account has already been created. Sign in instead.")
-    _check_setup_code(setup_code, address)
+    _check_setup_code(db, setup_code, address)
     if not (pin or "").strip():
         raise AuthError(422, ADMIN_NEEDS_PIN)
     password_hash, uses_pin = _pin_or_open(pin)
@@ -382,6 +391,8 @@ def create_first_admin(
 # is a ceiling on how many exist, and on how fast they can be added there
 # (code review, 2026-12-08): a loop could otherwise fill the screen with tiles.
 MAX_PROFILES = 50
+_NEW_PROFILE_LOCK = 0x686D70726F66  # "hmprof"
+_FAILURE_LOCK_SPACE = 0x686D6669  # "hmfi": one guess per wrong-try count at a time
 PUBLIC_PROFILES_PER_WINDOW = 10
 PUBLIC_PROFILE_WINDOW_SECONDS = 10 * 60
 _public_profile_times: list[float] = []
@@ -407,6 +418,9 @@ def create_user(
     max_rating_level: int,
     username: str | None = None,
 ) -> CurrentUser:
+    # One profile is added at a time (held until commit), so two requests
+    # can't both take the last free place (CodeRabbit).
+    db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _NEW_PROFILE_LOCK})
     if db.scalar(select(func.count()).select_from(User)) >= MAX_PROFILES:
         raise AuthError(409, f"There can be at most {MAX_PROFILES} profiles. Remove one in People first.")
     # Kids' profiles are always open (tap to enter) — no PIN.
@@ -667,20 +681,24 @@ def _key_text(key: tuple[str, str]) -> str:
 
 def _lock_end(times: list[datetime]) -> datetime | None:
     """When the latest lockout ends, worked out from the wrong tries (oldest
-    first): MAX_FAILED_LOGINS of them within FAILED_LOGIN_WINDOW start a
-    lockout, and each one that starts within LOCKOUT_MEMORY of earlier ones
-    lasts one step longer (LOCKOUT_STEPS). None if there was no lockout."""
+    first): MAX_FAILED_LOGINS of them within FAILED_LOGIN_WINDOW, or
+    MAX_FAILED_PER_DAY within a day, start a lockout, and each one that
+    starts within LOCKOUT_MEMORY of earlier ones lasts one step longer
+    (LOCKOUT_STEPS). None if there was no lockout."""
     window: list[datetime] = []
+    day: list[datetime] = []
     starts: list[datetime] = []
     end = None
     for t in times:
         window = [w for w in window if w > t - FAILED_LOGIN_WINDOW]
         window.append(t)
-        if len(window) >= MAX_FAILED_LOGINS:
+        day = [d for d in day if d > t - timedelta(days=1)]
+        day.append(t)
+        if len(window) >= MAX_FAILED_LOGINS or len(day) >= MAX_FAILED_PER_DAY:
             earlier = sum(1 for start in starts if start > t - LOCKOUT_MEMORY)
             starts.append(t)
             end = t + LOCKOUT_STEPS[min(earlier, len(LOCKOUT_STEPS) - 1)]
-            window = []
+            window, day = [], []
     return end
 
 
@@ -692,36 +710,52 @@ def _wait_text(left: timedelta) -> str:
     return f"{hours} hours"
 
 
-def _locked_for(key: tuple[str, str]) -> str | None:
+def _locked_for(db: Session, key: tuple[str, str]) -> str | None:
     """How long this count is still locked, in words, or None if it isn't.
 
-    The count is read in its own short session: a wrong guess must stay
-    counted even when the request's own transaction is rolled back."""
+    Read with the request's own session: opening a second connection here
+    let ~15 simultaneous sign-ins each hold one connection while waiting for
+    another, which emptied the pool for everyone (CodeRabbit).
+
+    Only one guess per count is checked at a time (a lock held until the
+    guess is counted or the request ends), so a burst of simultaneous
+    guesses can't all read the same count before any is saved. A guess that
+    finds another one being checked is turned away at once rather than
+    waiting, since waiting would hold a connection."""
+    got_turn = db.scalar(
+        text("SELECT pg_try_advisory_xact_lock(:space, hashtext(:key))"),
+        {"space": _FAILURE_LOCK_SPACE, "key": _key_text(key)},
+    )
+    if not got_turn:
+        return "a moment"
     now = datetime.now(UTC)
-    with SessionLocal() as session:
-        times = list(
-            session.scalars(
-                select(SignInFailure.failed_at)
-                .where(SignInFailure.key == _key_text(key), SignInFailure.failed_at > now - FAILURE_KEEP)
-                .order_by(SignInFailure.failed_at)
-            )
+    times = list(
+        db.scalars(
+            select(SignInFailure.failed_at)
+            .where(SignInFailure.key == _key_text(key), SignInFailure.failed_at > now - FAILURE_KEEP)
+            .order_by(SignInFailure.failed_at)
         )
+    )
     end = _lock_end(times)
     return _wait_text(end - now) if end is not None and end > now else None
 
 
-def _record_failure(key: tuple[str, str]) -> None:
+def _record_failure(db: Session, key: tuple[str, str]) -> None:
+    """Count a wrong guess, saved at once with the request's own session.
+
+    Every caller raises right after, and none has a change waiting to be
+    saved at that point (approvals are checked before taking any lock), so
+    nothing else is saved with it. Saving also ends the turn taken in
+    _locked_for, only once the guess is counted."""
     now = datetime.now(UTC)
-    with SessionLocal() as session:
-        session.add(SignInFailure(key=_key_text(key), failed_at=now))
-        session.execute(delete(SignInFailure).where(SignInFailure.failed_at < now - FAILURE_KEEP))
-        session.commit()
+    db.add(SignInFailure(key=_key_text(key), failed_at=now))
+    db.execute(delete(SignInFailure).where(SignInFailure.failed_at < now - FAILURE_KEEP))
+    db.commit()
 
 
-def _clear_failures(key: tuple[str, str]) -> None:
-    with SessionLocal() as session:
-        session.execute(delete(SignInFailure).where(SignInFailure.key == _key_text(key)))
-        session.commit()
+def _clear_failures(db: Session, key: tuple[str, str]) -> None:
+    """The right secret clears the count; saved with the caller's change."""
+    db.execute(delete(SignInFailure).where(SignInFailure.key == _key_text(key)))
 
 
 def forget_failures() -> None:
@@ -772,7 +806,7 @@ def _check_secret(
     browser's known-device entry for the account, if any."""
     device = _known_device(db, user, device_tokens or [])
     key = _failure_key(account_id, device, exists=user is not None)
-    wait = _locked_for(key)
+    wait = _locked_for(db, key)
     if wait:
         raise AuthError(
             429,
@@ -784,9 +818,9 @@ def _check_secret(
     cleaned = (secret or "").strip()[:PASSWORD_MAX_LENGTH]
     valid = verify_password(cleaned or "x", user.password_hash if user else _DUMMY_HASH)
     if user is None or not valid or not cleaned:
-        _record_failure(key)
+        _record_failure(db, key)
         raise AuthError(401, "Wrong password." if user is not None and user.password_login else "Wrong PIN.")
-    _clear_failures(key)
+    _clear_failures(db, key)
     return device
 
 
@@ -807,6 +841,10 @@ def login(
         raise AuthError(409, ADMIN_NEEDS_PIN + " Set one with the setup code from the server's log.")
     device = _check_secret(db, user, profile_id, pin or password, device_tokens)
     assert user is not None  # _check_secret refuses missing profiles
+    # Save the cleared count now, so this transaction holds no failure row
+    # while it waits for the account row below: a PIN change takes them in
+    # the other order (account, then failures), and the two would deadlock.
+    db.commit()
     # The PIN may have been changed while it was being checked. Read it
     # again under a shared lock (which waits for a change being saved): if it
     # differs, this sign-in used the old one and must not leave a session or
@@ -977,7 +1015,7 @@ def create_admin_unlock(
     # Taken from the row whose PIN was just checked, before the rollback
     # (which would make the next read fetch it again, maybe with a new PIN).
     admin_id, fingerprint = admin.id, _pin_fingerprint(admin)
-    db.rollback()
+    db.commit()  # saves the cleared wrong-PIN count; nothing else is pending
     token = secrets.token_urlsafe(32)
     expires = datetime.now(UTC) + ADMIN_UNLOCK_LIFETIME
     with _admin_unlocks_lock:
@@ -1034,14 +1072,26 @@ def reset_pin_with_admin(
         if not (new_pin or "").strip():
             raise AuthError(422, "Enter the new PIN, or choose Remove PIN.")
         check_new_pin(new_pin or "")
-    # The approval is checked and the change saved under the roles lock, so a
-    # reset approved by an admin who is handing over can't land afterwards.
+    # The administrator's PIN is checked first, without any lock: this path
+    # is public, and waiting for the roles lock while holding a database
+    # connection let a flood of wrong guesses fill the pool (CodeRabbit).
+    # Then, under the roles lock, the approval is checked again (still the
+    # administrator, same PIN), so a reset approved by an admin who is
+    # handing over or changing their PIN can't land afterwards.
+    admin = _confirm_admin(db, admin_profile_id, admin_pin, device_tokens)
+    fingerprint = _pin_fingerprint(admin)
+    # Save the cleared count before taking any lock: a PIN change holds the
+    # account row and then clears failures, so holding a failure row while
+    # waiting for an account row could deadlock with it (CodeRabbit).
+    db.commit()
     _lock_admin_roles(db)
-    try:
-        _confirm_admin(db, admin_profile_id, admin_pin, device_tokens)
-    except AuthError:
+    # The administrator's row stays locked until the reset is saved, so their
+    # own PIN change (which locks that row but not the roles) can't slip in
+    # between this check and the reset (CodeRabbit).
+    admin = _locked_user(db, admin_profile_id)
+    if admin is None or not admin.is_admin or not admin.uses_pin or _pin_fingerprint(admin) != fingerprint:
         db.rollback()
-        raise
+        raise AuthError(403, "That administrator's approval no longer holds. Try again.")
     target = _locked_user(db, profile_id)
     if target is None:
         db.rollback()
