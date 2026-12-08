@@ -6,7 +6,10 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-mediauser}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme_local_dev}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # Postgres 18+ stores data under /var/lib/postgresql/<major>/docker.
+      # Mount the parent directory (not the old …/data path), or a fresh
+      # container stays unhealthy and never finishes setup.
+      - pgdata:/var/lib/postgresql
     # "127.0.0.1:" = reachable only from this computer, not from other
     # devices on your network.
     ports:

@@ -185,4 +185,21 @@ keys as in [install-razer.md](install-razer.md). Live TV:
 [livetv/README.md](../livetv/README.md). Backups: [backups.md](backups.md)
 (make sure `id -u` is `1000` for the first account on Mint).
 
-If something fails, see [troubleshooting.md](troubleshooting.md).
+### If the database container is “unhealthy”
+
+Postgres 18+ needs its volume at `/var/lib/postgresql` (this repo’s
+`docker-compose.yml` already does that). On a **brand-new** Dell install with
+no library data in the database yet, remove the empty broken volume and
+start again:
+
+```bash
+cd ~/clean-homemedia
+git pull
+docker compose -f docker-compose.yml -f docker-compose.mint.yml down
+docker volume rm clean-homemedia_pgdata
+docker compose -f docker-compose.yml -f docker-compose.mint.yml up -d --build
+```
+
+To see why it failed: `docker compose logs db`.
+
+If something else fails, see [troubleshooting.md](troubleshooting.md).
