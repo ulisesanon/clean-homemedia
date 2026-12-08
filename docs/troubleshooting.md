@@ -72,15 +72,15 @@ Use this guide when something fails to build, start, or connect, on a Mac (OrbSt
 
      ```bash
      DUMP=~/before-upgrade-$(date +%Y%m%d-%H%M%S).dump
-     docker run -d --name old-db --network none -v "$VOL":/var/lib/postgresql/data postgres:17-alpine \
+     ID=$(docker run -d --name old-db --network none -v "$VOL":/var/lib/postgresql/data postgres:17-alpine) \
        && sh -c 'for i in $(seq 60); do docker exec old-db pg_isready -q -U mediauser && exit 0; sleep 2; done; exit 1' \
        && (umask 077; set -C; docker exec old-db pg_dump -U mediauser -d mediaserver -Fc > "$DUMP") \
        && docker exec -i old-db pg_restore --list < "$DUMP" > /dev/null \
        && echo "Backup OK: $DUMP"
-     docker logs --tail 5 old-db; docker rm -f old-db
+     [ -n "$ID" ] && { docker logs --tail 5 "$ID"; docker rm -f "$ID"; }
      ```
 
-     Go on only if it printed `Backup OK`. If it didn't, the log lines show why (for example `old-db` already exists from an earlier try: remove it with `docker rm -f old-db` and run the block again). If the old version won't start at all, use the newest nightly backup from before the update instead (in `backups/`, or the `BACKUP_HOST_PATH` folder if `.env` sets one; copy it to your home folder with `cp -p`): anything changed after it ran won't come back. Use the user and database names your old database was created with instead of `mediauser` and `mediaserver` if you changed them (in `.env`, or in your terminal with `export POSTGRES_USER=…`).
+     Go on only if it printed `Backup OK`. If it didn't, the log lines show why (if it says the name `old-db` is already in use, an earlier try left it behind: check with `docker ps -a --filter name=old-db`, remove it with `docker rm -f old-db`, and run the block again). If the old version won't start at all, use the newest nightly backup from before the update instead (in `backups/`, or the `BACKUP_HOST_PATH` folder if `.env` sets one; copy it to your home folder with `cp -p`): anything changed after it ran won't come back. Use the user and database names your old database was created with instead of `mediauser` and `mediaserver` if you changed them (in `.env`, or in your terminal with `export POSTGRES_USER=…`).
   3. **Move the old files aside** inside the same volume, so the new version sees an empty folder. Nothing is deleted, and it's safe to run again if it gets interrupted:
 
      ```bash
