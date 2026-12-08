@@ -261,8 +261,12 @@ def _pin_or_open(pin: str | None) -> tuple[str, bool]:
     """Return (password_hash, uses_pin). Empty/None pin means open profile (tap to enter)."""
     cleaned = (pin or "").strip()
     if not cleaned:
-        # Unusable random hash; login skips checking when uses_pin is False.
-        return hash_password(secrets.token_urlsafe(32)), False
+        # Not a scrypt hash, so it can never match anything (verify_password
+        # refuses other schemes); sign-in skips the check for open profiles
+        # anyway. Not hashed: hashing is slow on purpose and only 2 run at
+        # once, so making open profiles hash let a loop of "add profile"
+        # requests hold up everyone's sign-in (code review, 2026-12-08).
+        return f"open${secrets.token_urlsafe(16)}", False
     return hash_password(check_new_pin(cleaned)), True
 
 
@@ -359,6 +363,26 @@ def create_first_admin(
     return _snapshot(user)
 
 
+# Anyone may add a profile from Who's watching (Ulises, 2026-12-07), so there
+# is a ceiling on how many exist, and on how fast they can be added there
+# (code review, 2026-12-08): a loop could otherwise fill the screen with tiles.
+MAX_PROFILES = 50
+PUBLIC_PROFILES_PER_WINDOW = 10
+PUBLIC_PROFILE_WINDOW_SECONDS = 10 * 60
+_public_profile_times: list[float] = []
+_public_profile_lock = threading.Lock()
+
+
+def allow_public_profile() -> None:
+    """Count one profile added from Who's watching; 429 past the limit."""
+    with _public_profile_lock:
+        cutoff = time.monotonic() - PUBLIC_PROFILE_WINDOW_SECONDS
+        _public_profile_times[:] = [t for t in _public_profile_times if t > cutoff]
+        if len(_public_profile_times) >= PUBLIC_PROFILES_PER_WINDOW:
+            raise AuthError(429, "Too many new profiles just now. Wait a few minutes and try again.")
+        _public_profile_times.append(time.monotonic())
+
+
 def create_user(
     db: Session,
     pin: str | None,
@@ -368,6 +392,8 @@ def create_user(
     max_rating_level: int,
     username: str | None = None,
 ) -> CurrentUser:
+    if db.scalar(select(func.count()).select_from(User)) >= MAX_PROFILES:
+        raise AuthError(409, f"There can be at most {MAX_PROFILES} profiles. Remove one in People first.")
     # Kids' profiles are always open (tap to enter) — no PIN.
     password_hash, uses_pin = _pin_or_open(None if is_kid else pin)
     shown = _clean_display_name(display_name, "Profile")
@@ -585,10 +611,14 @@ def revoke_admin(db: Session, actor: CurrentUser, user_id: int) -> CurrentUser:
 def delete_user(db: Session, actor: CurrentUser, user_id: int) -> None:
     if user_id == actor.id:
         raise AuthError(409, "You can't delete your own account.")
-    user = db.get(User, user_id)
+    # Under the roles lock like every other admin action, so a removal that
+    # waited behind a handoff can't apply with rights the actor just lost.
+    _current_admin(db, actor)
+    user = _locked_user(db, user_id)
     if user is None:
         raise AuthError(404, "No such account.")
     if user.is_admin:
+        db.rollback()
         raise AuthError(409, "Transfer administrator rights to someone else before removing this profile.")
     db.delete(user)
     db.flush()

@@ -311,6 +311,7 @@ install_docker() {
 # ----------------------------------------------------- 2. NVIDIA graphics ---
 
 USE_GPU=0
+GPU_CHECK_FAILED=0
 
 has_nvidia_card() {
     if command -v lspci >/dev/null; then
@@ -432,6 +433,7 @@ gpu_container_check() {
         USE_GPU=1
         info "Yes: video conversion will use the graphics card (NVENC)."
     else
+        GPU_CHECK_FAILED=1
         warn "Containers can't reach the card, so video conversion uses the processor."
         warn "Everything else works. docs/troubleshooting.md explains how to check this."
     fi
@@ -524,6 +526,7 @@ write_settings() {
         info "Keeping your existing .env and only adding what's missing."
         if [ -n "$(env_get POSTGRES_PASSWORD)" ] || [ -z "$saved_password" ]; then
             cp -p "$ENV_FILE" "$ENV_FILE.before-install"
+            chmod 600 "$ENV_FILE.before-install"   # has the same passwords as .env
             info "(Copy of the old one: .env.before-install)"
         fi
     fi
@@ -592,8 +595,9 @@ write_settings() {
         warn "The server reads your videos as user number 1000; make sure that user can read $media."
     fi
 
-    # Production settings for everyday use.
-    env_set FRONTEND_MODE production
+    # Production settings for everyday use (a "development" you chose on
+    # purpose, e.g. on the Mac while changing the page, is kept).
+    env_default FRONTEND_MODE production
     if [ -z "$(env_get TZ)" ]; then
         local tz=""
         if command -v timedatectl >/dev/null; then tz=$(timedatectl show -p Timezone --value 2>/dev/null || true); fi
@@ -605,6 +609,12 @@ write_settings() {
     # "docker compose up -d" later includes the NVIDIA add-on too.
     if [ "$USE_GPU" = 1 ]; then
         env_set COMPOSE_FILE "docker-compose.yml:docker-compose.nvidia.yml"
+    elif [ "$GPU_CHECK_FAILED" = 1 ] && case "$(env_get COMPOSE_FILE)" in *nvidia*) true ;; *) false ;; esac; then
+        # The card worked on an earlier run. The check can fail for reasons
+        # that have nothing to do with the card (Docker Hub refusing the test
+        # image's download for a while), so keep using it; conversions fall
+        # back to the processor by themselves if the card really is gone.
+        warn "Keeping the graphics card setting from the last run. Use ./install.sh --cpu to switch it off."
     else
         env_set COMPOSE_FILE "docker-compose.yml"
     fi
@@ -756,9 +766,13 @@ start_server() {
 }
 
 print_summary() {
-    local code accel
+    local code accel admin_code
     code=$("${DOCKER[@]}" compose logs --no-color backend 2>/dev/null \
         | sed -n 's/.*setup code: \([A-Za-z0-9]*\).*/\1/p' | tail -n 1)
+    # An administrator without a PIN (left by an early test version) is
+    # asked for this code to set one; the backend words that line differently.
+    admin_code=$("${DOCKER[@]}" compose logs --no-color backend 2>/dev/null \
+        | sed -n 's/.*setup code with a new PIN: \([A-Za-z0-9]*\).*/\1/p' | tail -n 1)
     accel=$(curl -fsS http://localhost:8000/health 2>/dev/null | sed -n 's/.*"transcode_hw_accel": *"\([^"]*\)".*/\1/p')
 
     say "Done. The media server is running."
@@ -775,6 +789,9 @@ print_summary() {
         printf '\n    \033[1mSetup code for the first (administrator) account: %s\033[0m\n' "$code"
         info "Open the page, create your account, and type this code when asked."
         info "(A new code is made each time the backend restarts.)"
+    elif [ -n "$admin_code" ]; then
+        printf '\n    \033[1mSetup code for the administrator to set a PIN: %s\033[0m\n' "$admin_code"
+        info "The administrator's profile has no PIN yet: tap it on the page and enter this code."
     else
         info "Accounts already exist: just sign in."
     fi

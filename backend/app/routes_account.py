@@ -160,6 +160,7 @@ def add_household_profile(body: HouseholdProfileIn, db: Session = Depends(get_db
     """Add a family profile from Who's watching (never an administrator)."""
     if not auth.has_users(db):
         raise auth.AuthError(409, "Create the first administrator profile first.")
+    auth.allow_public_profile()
     user = auth.create_user(
         db,
         body.pin,

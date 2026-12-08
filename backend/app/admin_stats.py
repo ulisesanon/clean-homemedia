@@ -21,12 +21,17 @@ def snapshot(db: Session) -> dict:
     now = datetime.now(UTC)
     week_ago = now - timedelta(days=7)
 
-    movies = db.scalar(select(func.count()).select_from(MediaItem).where(MediaItem.media_type == "movie")) or 0
-    episodes = db.scalar(select(func.count()).select_from(MediaItem).where(MediaItem.media_type == "episode")) or 0
+    # Videos whose file went missing are hidden everywhere else (kept for a
+    # while, see indexer.remove_missing_files), so they aren't counted here.
+    present = MediaItem.missing_since.is_(None)
+    movies = db.scalar(select(func.count()).select_from(MediaItem).where(present, MediaItem.media_type == "movie")) or 0
+    episodes = (
+        db.scalar(select(func.count()).select_from(MediaItem).where(present, MediaItem.media_type == "episode")) or 0
+    )
     shows = (
         db.scalar(
             select(func.count(func.distinct(MediaItem.show_title))).where(
-                MediaItem.media_type == "episode", MediaItem.show_title.is_not(None)
+                present, MediaItem.media_type == "episode", MediaItem.show_title.is_not(None)
             )
         )
         or 0
@@ -117,6 +122,7 @@ def snapshot(db: Session) -> dict:
         "recent_watching": recent_watching,
         "top_titles": top_titles,
         "requests": request_counts,
-        "live_tv": {"configured": bool(livetv.LIVE_TV_M3U_URL), "channels": int(channels)},
+        # A playlist added on the Live TV page counts too, not only .env's.
+        "live_tv": {"configured": livetv.playlist_source(db).origin != "none", "channels": int(channels)},
         "downloaders": media_requests.downloaders_status(),
     }

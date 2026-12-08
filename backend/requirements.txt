@@ -1,4 +1,4 @@
-fastapi>=0.165.1
+fastapi>=0.165.2
 uvicorn[standard]>=0.55.0
 sqlalchemy>=2.1.9
 psycopg[binary]>=3.3.9
@@ -29,9 +29,10 @@ starlette>=1.10.0
 # livetv.py.
 defusedxml>=0.7.1
 
-# FastAPI (0.165+) needs OpenTelemetry's API, but 1.46.0 changed how
-# get_logger is called and FastAPI 0.165.1 still uses the old way: every
-# request then fails with "TypeError: get_logger() takes 1 positional
-# argument" (seen on a fresh install, 2026-12-04). Remove the upper limit once
-# FastAPI supports 1.46.
+# FastAPI (0.165+) needs OpenTelemetry's API. OpenTelemetry 1.46.0 changed
+# how get_logger is called: with FastAPI 0.165.1 every request failed with
+# "TypeError: get_logger() takes 1 positional argument" (fresh install,
+# 2026-12-04). Dependabot then moved this to 1.46 (#49), which works with
+# FastAPI 0.165.2 (all tests pass), hence fastapi>=0.165.2 above. The upper
+# limit stays so the next OpenTelemetry change arrives as a Dependabot PR.
 opentelemetry-api>=1.46.0,<1.47
