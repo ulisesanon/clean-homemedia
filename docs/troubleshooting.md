@@ -73,7 +73,7 @@ Use this guide when something fails to build, start, or connect, on a Mac (OrbSt
      ```bash
      DUMP=~/before-upgrade-$(date +%Y%m%d-%H%M%S).dump
      docker run -d --name old-db --network none -v "$VOL":/var/lib/postgresql/data postgres:17-alpine \
-       && timeout 120 sh -c 'until docker exec old-db pg_isready -q -U mediauser; do sleep 2; done' \
+       && sh -c 'for i in $(seq 60); do docker exec old-db pg_isready -q -U mediauser && exit 0; sleep 2; done; exit 1' \
        && (umask 077; set -C; docker exec old-db pg_dump -U mediauser -d mediaserver -Fc > "$DUMP") \
        && docker exec -i old-db pg_restore --list < "$DUMP" > /dev/null \
        && echo "Backup OK: $DUMP"
