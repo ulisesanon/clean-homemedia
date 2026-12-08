@@ -7,7 +7,7 @@
 #
 # Needs: an up-to-date NVIDIA driver, and Docker with GPU support (Docker
 # Desktop on Windows with the WSL 2 engine has it built in; on Linux install
-# the "NVIDIA Container Toolkit"). See docs/install-razer.md.
+# the "NVIDIA Container Toolkit"). See docs/install-windows.md or docs/install-linux.md.
 #
 # If the card isn't reachable for some reason, conversions automatically fall
 # back to the processor (and the backend log says so), so playback still works.

@@ -63,6 +63,9 @@ services:
       # every LIBRARY_RESCAN_SECONDS as a safety net for drives that don't
       # report changes (network shares, Windows drives under WSL2/Docker Desktop).
       LIBRARY_RESCAN_SECONDS: ${LIBRARY_RESCAN_SECONDS:-600}
+      # false = don't watch for file changes, only re-check on the timer above
+      # (for a very large library that hits the system's limit on watched folders).
+      LIBRARY_WATCH: ${LIBRARY_WATCH:-true}
       # Posters, descriptions, cast, ratings, trailers, and searching for titles
       # you don't have yet (free key from themoviedb.org). Optional.
       TMDB_API_KEY: ${TMDB_API_KEY:-}
@@ -132,7 +135,7 @@ services:
       # Names other devices use to open the page (allowed by the dev server).
       PUBLIC_HOSTNAMES: ${PUBLIC_HOSTNAMES:-}
       # development (default; reloads when code changes) or production
-      # (faster; use it on the Razer, see docs/install-razer.md).
+      # (faster; for everyday use, the installers set it; see docs/install.md).
       FRONTEND_MODE: ${FRONTEND_MODE:-development}
       # Don't send anonymous usage statistics to the Next.js developers.
       NEXT_TELEMETRY_DISABLED: "1"
