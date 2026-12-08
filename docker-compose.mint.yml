@@ -1,0 +1,13 @@
+# Bare-metal Linux Mint / Dell home server overlay.
+# Keeps the stack running after reboot and after a crash.
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.mint.yml up -d --build
+services:
+  db:
+    restart: unless-stopped
+  backend:
+    restart: unless-stopped
+  frontend:
+    restart: unless-stopped
+  backup:
+    restart: unless-stopped

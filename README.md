@@ -3,7 +3,7 @@
 A self-hosted media server with its own web player, built step by step in
 small working pieces ("slices"). Free and open-source tools only, no subscriptions.
 
-👉 **New here? Follow the [installation guide](docs/install.md)** to run it on your Mac.
+👉 **New here?** Mac: [installation guide](docs/install.md). Dell / Linux Mint: [install-mint.md](docs/install-mint.md) (one-line install included).
 
 ## What's in it
 
@@ -52,6 +52,7 @@ The full build order is in [CLAUDE.md](CLAUDE.md).
 ## Docs
 
 - [Installation guide](docs/install.md)
+- [Installing on a Dell (Linux Mint)](docs/install-mint.md)
 - [Installing on the Razer](docs/install-razer.md)
 - [Workflow guide](docs/workflow-guide.md)
 - [Troubleshooting](docs/troubleshooting.md)
