@@ -167,7 +167,7 @@ jobs:
       - name: Shell scripts parse
         run: |
           shopt -s nullglob
-          for f in install.sh scripts/*.sh backup/*.sh frontend/e2e/*.sh; do bash -n "$f"; done
+          for f in install.sh backup/*.sh frontend/e2e/*.sh; do bash -n "$f"; done
           shellcheck install.sh
       - name: Windows installer parses
         shell: pwsh

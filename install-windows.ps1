@@ -161,9 +161,14 @@ $openLan = Ask-YesNo "Let phones, tablets and TVs at home open it (home Wi-Fi, p
 if ($openLan) {
     $ruleName = "Media server (ports 3000 and 8000)"
     if (-not (Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue)) {
-        New-NetFirewallRule -DisplayName $ruleName -Direction Inbound -Protocol TCP `
-            -LocalPort 3000, 8000 -Profile Private -Action Allow -ErrorAction Stop | Out-Null
-        Info "Allowed ports 3000 and 8000 on private (home) networks in Windows Firewall."
+        try {
+            New-NetFirewallRule -DisplayName $ruleName -Direction Inbound -Protocol TCP `
+                -LocalPort 3000, 8000 -Profile Private -Action Allow -ErrorAction Stop | Out-Null
+            Info "Allowed ports 3000 and 8000 on private (home) networks in Windows Firewall."
+        } catch {
+            # Stop-Install keeps the window open, so the reason can be read.
+            Stop-Install "couldn't add the Windows Firewall rule: $($_.Exception.Message)"
+        }
     }
     $netProfile = Get-NetConnectionProfile | Where-Object { $_.IPv4Connectivity -eq "Internet" } | Select-Object -First 1
     if ($netProfile -and $netProfile.NetworkCategory -ne "Private") {

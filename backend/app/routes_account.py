@@ -54,9 +54,6 @@ class OwnChangesIn(BaseModel):
 class UserChangesIn(BaseModel):
     display_name: str | None = Field(default=None, max_length=50)
     pin: str | None = Field(default=None, max_length=6)
-    # Accepted as an alias so older clients that still say "password" keep working
-    # until they are updated (value must still be a 4- or 6-digit PIN when set).
-    password: str | None = Field(default=None, max_length=6)
     clear_pin: bool | None = None
     is_admin: bool | None = None
     is_kid: bool | None = None
@@ -163,6 +160,7 @@ def add_household_profile(body: HouseholdProfileIn, db: Session = Depends(get_db
     """Add a family profile from Who's watching (never an administrator)."""
     if not auth.has_users(db):
         raise auth.AuthError(409, "Create the first administrator profile first.")
+    auth.allow_public_profile()
     user = auth.create_user(
         db,
         body.pin,
@@ -195,7 +193,7 @@ def setup(body: FirstAccountIn, request: Request, response: Response, db: Sessio
     token, device_token = auth.start_session(db, user.id)
     _set_session_cookie(response, token, request)
     _remember_device(db, response, request, device_token)
-    return {"user": _with_secret_fields(db, user.id), "must_set_pin": False}
+    return {"user": _with_secret_fields(db, user.id)}
 
 
 class AdminPinIn(BaseModel):
@@ -212,7 +210,7 @@ def set_admin_pin(body: AdminPinIn, request: Request, response: Response, db: Se
     token, device_token = auth.start_session(db, user.id)
     _set_session_cookie(response, token, request)
     _remember_device(db, response, request, device_token)
-    return {"user": _with_secret_fields(db, user.id), "must_set_pin": False}
+    return {"user": _with_secret_fields(db, user.id)}
 
 
 @router.post("/api/auth/login")
@@ -224,7 +222,7 @@ def login(body: PinLoginIn, request: Request, response: Response, db: Session = 
     _remember_device(db, response, request, device_token)
     response.delete_cookie(auth.ADMIN_UNLOCK_COOKIE, path="/")
     auth.clear_admin_unlock(request.cookies.get(auth.ADMIN_UNLOCK_COOKIE))
-    return {"user": _with_secret_fields(db, user.id), "must_set_pin": False}
+    return {"user": _with_secret_fields(db, user.id)}
 
 
 @router.post("/api/auth/logout")
@@ -296,7 +294,7 @@ def add_user(body: NewUserIn, _admin: Admin, db: Session = Depends(get_db)) -> d
 
 @router.patch("/api/users/{user_id}")
 def change_user(user_id: UserId, body: UserChangesIn, admin: Admin, db: Session = Depends(get_db)) -> dict:
-    if user_id == admin.id and (body.pin or body.password or body.clear_pin):
+    if user_id == admin.id and (body.pin or body.clear_pin):
         # Otherwise this would skip the current-PIN check of "Change my PIN".
         raise auth.AuthError(409, 'Change your own PIN with "Change my PIN".')
     auth.update_user(db, admin, user_id, body.model_dump(exclude_unset=True))

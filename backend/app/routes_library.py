@@ -242,7 +242,7 @@ def image(size: str, name: str, _user: User) -> FileResponse:
 
 
 # Set LIBRARY_WEBHOOK_TOKEN to let Sonarr/Radarr say "a download finished"
-# (see docs/install-razer.md). Without it, the webhook is off.
+# (see docs/install-windows.md or docs/install-linux.md). Without it, the webhook is off.
 WEBHOOK_TOKEN = os.environ.get("LIBRARY_WEBHOOK_TOKEN", "").strip()
 
 

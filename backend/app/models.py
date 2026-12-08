@@ -19,6 +19,8 @@ Tables:
 - "users" and "user_sessions": the people who can sign in, and their
   sign-ins (auth.py). "hidden_items": videos a person chose to hide.
 - "media_requests": titles someone asked to be downloaded (media_requests.py).
+- "sign_in_failures": recent wrong PINs, passwords and setup codes, so
+  lockouts survive a restart and repeated ones last longer (auth.py).
 
 All timestamps are stored with their time zone, and the server always writes
 them in UTC.
@@ -400,3 +402,19 @@ class MediaRequest(Base):
     requested_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class SignInFailure(Base):
+    """One wrong PIN, old password or setup code (see auth._check_secret).
+
+    Kept in the database, not in memory, so restarting the backend doesn't
+    give a guesser a fresh start, and so repeated lockouts can grow longer.
+    Rows older than auth.FAILURE_KEEP are deleted as new ones are added.
+    """
+
+    __tablename__ = "sign_in_failures"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    # Whose count it is: "account:<id>", "device:<id>" or "setup code:<address>".
+    key: Mapped[str] = mapped_column(String(120), index=True)
+    failed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

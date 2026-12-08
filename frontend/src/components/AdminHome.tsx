@@ -159,7 +159,7 @@ function AnalyticsPanel({
         <Stat
           label="Live TV"
           value={data.live_tv.configured ? data.live_tv.channels : "Off"}
-          hint={data.live_tv.configured ? "channels in playlist" : "Sample or connect a feed in .env"}
+          hint={data.live_tv.configured ? "channels in playlist" : "Add a playlist on the Live TV page"}
         />
       </div>
 

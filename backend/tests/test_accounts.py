@@ -184,3 +184,56 @@ def test_admin_dashboard_counts_watches_and_finishes(admin):
     stats = admin.get("/api/admin/analytics").json()
     assert stats["top_titles"] == [{"media_id": film, "title": "Film", "watches": 2, "completions": 1}]
     assert stats["requests"] == {"sent": 0, "pending": 0, "failed": 0, "available": 0}
+
+
+@pytest.fixture
+def fresh_profile_limit():
+    """The Who's watching limit counts in memory; start each test from zero."""
+    auth._public_profile_times.clear()
+    yield
+    auth._public_profile_times.clear()
+
+
+def test_open_profiles_need_no_slow_hash(admin, fresh_profile_limit):
+    # Only 2 slow hashes run at once, so adding open profiles mustn't use one.
+    answer = admin.post("/api/auth/profiles", json={"display_name": "Guest"}, headers=HEADERS)
+    assert answer.status_code == 201, answer.text
+    with SessionLocal() as db:
+        stored = db.scalar(select(User.password_hash).where(User.id == answer.json()["id"]))
+    assert not stored.startswith("scrypt$")
+    assert auth.verify_password("", stored) is False  # never matches anything
+    assert sign_in(admin, answer.json()["id"]).status_code == 200  # still opens with a tap
+
+
+def test_who_is_watching_limits_new_profiles(client, admin, fresh_profile_limit):
+    admin.post("/api/auth/logout", headers=HEADERS)
+    for n in range(auth.PUBLIC_PROFILES_PER_WINDOW):
+        answer = client.post("/api/auth/profiles", json={"display_name": f"p{n}"}, headers=HEADERS)
+        assert answer.status_code == 201, answer.text
+    answer = client.post("/api/auth/profiles", json={"display_name": "one too many"}, headers=HEADERS)
+    assert answer.status_code == 429
+
+
+def test_there_is_a_ceiling_on_profiles(admin, monkeypatch, fresh_profile_limit):
+    monkeypatch.setattr(auth, "MAX_PROFILES", 2)  # the administrator + one
+    _add_user(admin, "second")
+    assert admin.post("/api/users", json={"display_name": "third"}, headers=HEADERS).status_code == 409
+    answer = admin.post("/api/auth/profiles", json={"display_name": "third"}, headers=HEADERS)
+    assert answer.status_code == 409
+
+
+def test_admin_dashboard_sees_a_page_playlist_and_skips_missing_files(admin):
+    from app.models import LiveTvPlaylist, MediaItem
+
+    add_video("Here")
+    gone = add_video("Gone")
+    with SessionLocal() as db:
+        db.execute(update(MediaItem).where(MediaItem.id == gone).values(missing_since=datetime.now(UTC)))
+        db.commit()
+    stats = admin.get("/api/admin/analytics").json()
+    assert stats["library"]["movies"] == 1
+    assert stats["live_tv"]["configured"] is False
+    with SessionLocal() as db:
+        db.add(LiveTvPlaylist(id=1, kind="url", url="https://example.com/list.m3u", updated_at=datetime.now(UTC)))
+        db.commit()
+    assert admin.get("/api/admin/analytics").json()["live_tv"]["configured"] is True

@@ -221,18 +221,6 @@ export function canPlayDirect(item: Pick<MediaItem, "file_extension" | "video_co
   return document.createElement("video").canPlayType(codecs ? `${mime}; codecs="${codecs}"` : mime) !== "";
 }
 
-// Subtitles are fetched with the sign-in cookie and handed to the <track>
-// element as a local "blob:" address, because a <track> from another port
-// would need extra cross-site permissions to load.
-export async function subtitleBlobUrl(url: string, signal: AbortSignal): Promise<string> {
-  const res = await fetch(url, { credentials: "include", signal });
-  if (!res.ok) {
-    const body = (await res.json().catch(() => null)) as { detail?: unknown } | null;
-    throw new Error(typeof body?.detail === "string" ? body.detail : `HTTP ${res.status}`);
-  }
-  return URL.createObjectURL(await res.blob());
-}
-
 // Watching away from home (over Tailscale and Starlink), the upload from the
 // server is often only 5 to 25 Mbps and changes by the minute, while a
 // Blu-ray copy can need 30 to 80 Mbps. So away from home, a video whose

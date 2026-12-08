@@ -377,12 +377,6 @@ def subtitle_list(embedded: list[dict], sidecars: list[dict]) -> list[dict]:
     ]
 
 
-def title_from_filename(path: Path) -> str:
-    """Make a readable title from a file name: "My.Movie_2020.mkv" -> "My Movie 2020"."""
-    title = path.stem.replace(".", " ").replace("_", " ")
-    return " ".join(title.split()) or path.name
-
-
 def _identity(media_type: str, title: str | None, show: str | None, season, episode, year) -> tuple | None:
     """What a video *is*, independent of its file name: a show's episode, or a film and its year.
 

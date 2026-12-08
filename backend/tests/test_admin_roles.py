@@ -14,11 +14,11 @@ ORIGIN = {"Origin": FRONTEND_ORIGIN}
 
 
 @pytest.fixture(autouse=True)
-def forget_failures():
-    auth._failures.clear()
+def forget_failures(empty_db):
+    # Wrong tries are kept in the database, which empty_db starts empty.
+    auth.forget_failures()
     auth._admin_unlocks.clear()
     yield
-    auth._failures.clear()
     auth._admin_unlocks.clear()
 
 
