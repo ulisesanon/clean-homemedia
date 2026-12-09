@@ -3,8 +3,9 @@ __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
+.ruff_cache/
 
-# Slice 1: test videos stay local (only the README is saved)
+# Test videos stay local (only the README is tracked)
 test-media/*
 !test-media/README.md
 
@@ -31,6 +32,9 @@ frontend/e2e/.run/
 frontend/test-results/
 frontend/playwright-report/
 
-# Made by install.sh: the previous .env (has secrets) and a restart reminder
+# Installer settings backups and temporary copies can contain secrets.
 .env.before-install
+.env.??????
+
+# Installer restart reminder
 .install-nvidia-restart
