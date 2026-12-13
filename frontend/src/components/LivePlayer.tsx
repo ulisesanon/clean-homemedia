@@ -23,6 +23,7 @@ import type Hls from "hls.js";
 import { AlertTriangle, Info, Radio, SkipForward, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { DOCKED_FRAME, DockedBar } from "@/components/DockedBar";
+import { InfoBar, useInfoBar } from "@/components/InfoBar";
 import { apiUrl, type LiveChannel, liveStreamProblem, liveStreamUrl } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -41,6 +42,9 @@ type Props = {
   scrollRequest?: number;
 };
 
+// "6:00 – 7:30 PM" in the viewer's own time.
+const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
 // Seconds before auto-skipping after a hard playback failure.
 const ERROR_SKIP_COUNTDOWN = 5;
 // Only for channels that never get a playlist/frame at all (not slow starters).
@@ -56,6 +60,8 @@ export function LivePlayer({
   scrollRequest = 0,
 }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  // The TV-style bar: when a channel is tuned, and while paused.
+  const infoVisible = useInfoBar(videoRef, channel.id);
   const onSkipRef = useRef(onSkipChannel);
   const nextRef = useRef(nextChannel);
   const dockedRef = useRef(docked);
@@ -338,6 +344,23 @@ export function LivePlayer({
           playsInline
           className="aspect-video w-full bg-black"
         />
+        {!docked && (
+          <InfoBar
+            visible={infoVisible}
+            testId="live-info-bar"
+            picture={channel.logo_url}
+            pictureLabel={[channel.channel_number, channel.name].filter((part) => part != null).join(" ")}
+            title={channel.now?.title ?? channel.name}
+            details={
+              channel.now
+                ? [`${clock(channel.now.start_time)} – ${clock(channel.now.end_time)}`, channel.next ? `Next: ${channel.next.title}` : ""]
+                    .filter(Boolean)
+                    .join(" · ")
+                : null
+            }
+            description={channel.now?.description ?? "Programme details aren't available."}
+          />
+        )}
         {!docked && canSkip && skipCountdown === null && (
           <button
             type="button"

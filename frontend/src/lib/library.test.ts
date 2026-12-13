@@ -7,6 +7,7 @@ import {
   displayTitle,
   episodeLabel,
   groupShows,
+  infoBarText,
   introChapter,
   isWatched,
   nextEpisode,
@@ -83,6 +84,25 @@ describe("titles", () => {
     expect(episodeLabel(episode("Show", 1, 2, { episode_title: "Pilot" }))).toBe("S01E02 · Pilot");
     expect(episodeLabel(episode("Show", 1, 2, { title: "Show S01E02 - From file" }))).toBe("S01E02 · From file");
     expect(episodeLabel(episode("Show", 1, 2))).toBe("S01E02");
+  });
+});
+
+describe("infoBarText", () => {
+  it("names the show and the episode", () => {
+    expect(infoBarText(episode("Show", 1, 2, { episode_title: "Pilot", metadata_title: "The Show" }))).toEqual({
+      title: "The Show",
+      details: "S1 E2 · Pilot",
+    });
+    expect(infoBarText(episode("Show", 1, 2, { title: "Show S01E02 - From file" })).details).toBe("S1 E2 · From file");
+    expect(infoBarText(episode("Show", 1, 2)).details).toBe("S1 E2");
+  });
+  it("gives a film's year, age rating and length", () => {
+    expect(infoBarText(item({ metadata_title: "Film", year: 2023, certification: "PG-13", duration_seconds: 6720 }))).toEqual({
+      title: "Film",
+      details: "2023 · PG-13 · 1 h 52 min",
+    });
+    expect(infoBarText(item({ title: "Home video", year: null, duration_seconds: 300 })).details).toBe("5 min");
+    expect(infoBarText(item({ year: null, duration_seconds: null })).details).toBe("");
   });
 });
 
