@@ -35,16 +35,18 @@ import {
   startPlaybackSession,
   saveProgress,
   subtitleUrl,
+  tmdbImage,
   type MediaItem,
   type MediaTracks,
   type Progress,
   type Quality,
 } from "@/lib/api";
-import { displayTitle, introChapter, languageName, preferredSubtitle } from "@/lib/library";
+import { displayTitle, infoBarText, introChapter, languageName, preferredSubtitle } from "@/lib/library";
 import { attachHls, autoQuality, canPlayDirect, type CaptionCue, captionAt, loadSubtitleCues, tooBigForHere } from "@/lib/playback";
 import { useFullscreenCaptions } from "@/lib/useFullscreenCaptions";
 import { usePanelFocus } from "@/lib/usePanelFocus";
 import { cn, formatDuration } from "@/lib/utils";
+import { InfoBar, useInfoBar } from "@/components/InfoBar";
 import { DOCKED_FRAME, DockedBar } from "@/components/DockedBar";
 
 type Mode = "direct" | "hls";
@@ -121,6 +123,8 @@ function pickAutomaticPlayback(item: MediaItem): { mediaId: number; mode: Mode; 
 export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, docked = false, onExpand }: Props) {
   const mediaId = item.id;
   const videoRef = useRef<HTMLVideoElement>(null);
+  // The TV-style bar over the picture: on open and while paused.
+  const infoVisible = useInfoBar(videoRef, mediaId);
   // Focus moves to the player when it opens (or is brought back from the
   // corner) and back to the Play button when it closes. No Escape-to-close
   // here: Escape is how you leave full screen, and the film must keep going.
@@ -572,6 +576,7 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
   };
 
   const subtitles = (tracks?.subtitle_tracks ?? []).filter((t) => t.supported);
+  const info = infoBarText(item);
   const audioTracks = tracks?.audio_tracks ?? [];
   const chapters = tracks?.chapters ?? [];
 
@@ -657,7 +662,17 @@ export function Player({ item, onProgressSaved, nextItem, onPlayNext, onClose, d
             }
           }}
         />
-        {caption && (
+        {!docked && (
+          <InfoBar
+            visible={infoVisible}
+            picture={tmdbImage(item.poster_path, "w185")}
+            label="Now playing"
+            title={info.title}
+            details={info.details}
+            description={item.overview}
+          />
+        )}
+        {caption && !(infoVisible && !docked) && (
           <p
             data-testid="captions"
             className="pointer-events-none absolute inset-x-6 bottom-14 text-center text-lg leading-snug font-semibold whitespace-pre-line text-white"

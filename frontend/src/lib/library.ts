@@ -11,6 +11,25 @@ export const displayTitle = (item: MediaItem) =>
 
 export const showName = (item: MediaItem) => item.metadata_title ?? item.show_title ?? item.title;
 
+// What the player's info bar says: the film or show name, then one line of
+// details ("S1 E5 · Pilot", or "2023 · PG-13 · 1 h 52 min").
+export function infoBarText(item: MediaItem): { title: string; details: string } {
+  if (item.media_type === "episode") {
+    const code = [
+      item.season_number != null ? `S${item.season_number}` : "",
+      item.episode_number != null ? `E${item.episode_number}` : "",
+    ].join(" ").trim();
+    const name = item.episode_title ?? item.title.replace(/^.* S\d+E\d+( - )?/, "");
+    return { title: item.show_title ? showName(item) : displayTitle(item), details: [code, name].filter(Boolean).join(" · ") };
+  }
+  const minutes = item.duration_seconds ? Math.round(item.duration_seconds / 60) : 0;
+  const length = minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : minutes > 0 ? `${minutes} min` : "";
+  return {
+    title: displayTitle(item),
+    details: [item.year?.toString(), item.certification, length].filter(Boolean).join(" · "),
+  };
+}
+
 export function episodeLabel(item: MediaItem): string {
   const code =
     item.season_number != null && item.episode_number != null
