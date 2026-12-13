@@ -23,9 +23,12 @@ export const INFO_BAR_OPEN_MS = 5000;
  * what is playing (a video or channel id): a new key shows the bar again.
  */
 export function useInfoBar(videoRef: RefObject<HTMLVideoElement | null>, key: string | number): boolean {
-  // Stored with the key it belongs to, so a new video starts shown without
-  // setting state inside an effect.
+  // Stored with the key it belongs to (updated while rendering, the React
+  // way to reset state when a prop changes, not inside an effect).
   const [state, setState] = useState<{ key: string | number; visible: boolean }>({ key, visible: true });
+  // A new video or channel: start shown, and remember that (so going back to
+  // an earlier one doesn't bring back its old "hidden").
+  if (state.key !== key) setState({ key, visible: true });
 
   useEffect(() => {
     const video = videoRef.current;
@@ -40,8 +43,9 @@ export function useInfoBar(videoRef: RefObject<HTMLVideoElement | null>, key: st
         if (!video.paused) set(false);
       }, INFO_BAR_OPEN_MS);
     };
+    // Play hides it, except the very first start: then it stays a few seconds.
     const onPlay = () => {
-      if (!opening) set(false);
+      if (!opening || timer !== undefined) set(false);
     };
     // At the end, Next episode takes the space instead.
     const onPause = () => {
@@ -97,7 +101,7 @@ export function InfoBar({ visible, picture, pictureLabel, label = "Now", title, 
       <div className="flex items-end gap-5 sm:gap-8">
         {(picture || pictureLabel) && (
           <div className="hidden w-24 shrink-0 flex-col items-start gap-2 sm:flex">
-            <SafeImage src={picture ?? null} className="max-h-16 max-w-24 rounded-md object-contain" />
+            <SafeImage key={picture ?? ""} src={picture ?? null} className="max-h-16 max-w-24 rounded-md object-contain" />
             {pictureLabel && <span className="text-sm font-semibold text-white/80">{pictureLabel}</span>}
           </div>
         )}

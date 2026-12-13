@@ -1,5 +1,5 @@
-// The TV-style info bar over the player: showing when a video opens, gone a
-// few seconds after it starts playing, back on pause, gone again on play.
+// The TV-style info bar over the player: showing when a video opens (a few
+// seconds into playback), back on pause, gone again on play.
 // It never takes clicks: the video's own controls stay usable under it.
 
 import { expect, test } from "@playwright/test";
@@ -17,8 +17,13 @@ test("shows on open and on pause, hides while playing", async ({ page }) => {
   await expect(bar).toContainText("Alpha Test");
   await expect(bar).toHaveCSS("pointer-events", "none");
 
-  // Starts playing by itself; the bar fades after about five seconds.
-  await expect(bar).toHaveAttribute("data-visible", "false", { timeout: 15_000 });
+  // Pausing and playing again in the first seconds hides it at once, not
+  // only when the opening five seconds are up.
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime > 0.5 && !v.paused)).toBe(true);
+  await pause(video);
+  await expect(bar).toHaveAttribute("data-visible", "true");
+  await play(video);
+  await expect(bar).toHaveAttribute("data-visible", "false", { timeout: 2_000 });
 
   await pause(video);
   await expect(bar).toHaveAttribute("data-visible", "true");
