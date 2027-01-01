@@ -35,4 +35,4 @@ defusedxml>=0.7.1
 # 2026-12-04). Dependabot then moved this to 1.46 (#49), which works with
 # FastAPI 0.165.2 (all tests pass), hence fastapi>=0.165.2 above. The upper
 # limit stays so the next OpenTelemetry change arrives as a Dependabot PR.
-opentelemetry-api>=1.46.0,<1.47
+opentelemetry-api>=1.46.2,<1.47
