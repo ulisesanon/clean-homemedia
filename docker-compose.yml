@@ -126,7 +126,7 @@ services:
 
   frontend:
     restart: unless-stopped
-    image: node:25-alpine
+    image: node:26-alpine
     working_dir: /app
     environment:
       # "auto" = the backend is at the same address as the page, port 8000
